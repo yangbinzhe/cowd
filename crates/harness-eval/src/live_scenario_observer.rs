@@ -680,6 +680,17 @@ impl LiveScenarioObserver {
         elapsed_ms.saturating_sub(self.last_progress_elapsed_ms)
     }
 
+    /// Record durable execution progress the page observers could not see.
+    ///
+    /// Called when the evaluator itself observes the work moving - a Team
+    /// projection that changed between two readings - so the liveness clock
+    /// measures time since real work, not time since a cursor last advanced.
+    pub(crate) fn mark_observed_progress(&mut self, elapsed_ms: u64) {
+        if !matches!(self.phase, ObservationPhase::Terminal) {
+            self.mark_progress(elapsed_ms);
+        }
+    }
+
     pub(crate) fn mark_quiet(&mut self) {
         if !matches!(
             self.phase,

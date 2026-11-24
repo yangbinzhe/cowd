@@ -5541,6 +5541,7 @@ impl LiveScenarioRunner {
         let wait_started = Instant::now();
         let mut observations = 0_usize;
         let mut projection_cache = BTreeMap::new();
+        let mut previous_team_health: Option<ProjectedTeamHealth> = None;
         loop {
             actor.set_observation_deadline(timeout.observation_deadline(
                 scenario_started,
@@ -5759,6 +5760,15 @@ impl LiveScenarioRunner {
                 };
             };
             let health = projected_team_health(program);
+            // The watched channels only report progress when a page's cursor
+            // advances, and a Team working inside descendant subgraphs can run
+            // for an hour without one. Feed the observer the Team's own
+            // projection: it moved, so durable work moved, and the liveness
+            // clock belongs to the last time real work was seen.
+            if team_projection_advanced(previous_team_health.as_ref(), &health) {
+                observer.mark_observed_progress(scenario_started.elapsed().as_millis() as u64);
+            }
+            previous_team_health = Some(health.clone());
             if !health.has_pending_work() {
                 return DescendantTeamWait {
                     timeline,
@@ -8526,7 +8536,7 @@ fn synthesized_final_artifact_findings(
     (false, unsynthesized)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ProjectedTeamHealth {
     agent_count: usize,
     completed_agents: usize,
@@ -8536,6 +8546,39 @@ struct ProjectedTeamHealth {
     failed_teams: usize,
     pending_tasks: usize,
     completion_verdict_pending: bool,
+}
+
+impl ProjectedTeamHealth {
+    fn snapshot(&self) -> (usize, usize, usize, usize, usize, usize, usize, bool) {
+        (
+            self.agent_count,
+            self.completed_agents,
+            self.failed_agents,
+            self.team_count,
+            self.completed_teams,
+            self.failed_teams,
+            self.pending_tasks,
+            self.completion_verdict_pending,
+        )
+    }
+}
+
+/// Whether the Team's own projection moved since the previous reading.
+///
+/// The observer's progress counter is fed by page observers, which only see a
+/// new page when a channel's cursor advances. A Team that is genuinely working
+/// - and a live run proved this at scale: 738 node transitions and 180 model
+/// items across 69 minutes - can stay entirely inside descendant subgraphs
+/// whose progress never surfaces as a new page on the watched channels. The
+/// counter then stayed at zero and the evaluator stopped on
+/// `no_progress_before_nominal_wait` while every Agent was busy.
+///
+/// The Team projection is the evaluator's own evidence that the work moved, so
+/// a changed projection is observed progress. The first reading is the
+/// baseline for the same reason the page observers treat it as one: a baseline
+/// cannot prove anything changed after it.
+fn team_projection_advanced(previous: Option<&ProjectedTeamHealth>, current: &ProjectedTeamHealth) -> bool {
+    previous.is_some_and(|previous| previous.snapshot() != current.snapshot())
 }
 
 impl ProjectedTeamHealth {
@@ -9809,6 +9852,48 @@ fn summarize(value: &str, max_chars: usize) -> String {
     summary
 }
 
+
+#[cfg(test)]
+mod team_progress_observation_tests {
+    use super::{team_projection_advanced, ProjectedTeamHealth};
+
+    const BASE: ProjectedTeamHealth = ProjectedTeamHealth {
+        agent_count: 1,
+        completed_agents: 0,
+        failed_agents: 0,
+        team_count: 1,
+        completed_teams: 0,
+        failed_teams: 0,
+        pending_tasks: 3,
+        completion_verdict_pending: true,
+    };
+
+    #[test]
+    fn advancing_team_projection_counts_as_observed_progress() {
+        // The whole point: a Team that is really working changes its own
+        // projection even when the evaluator's page cursors stay quiet.
+        let advanced = ProjectedTeamHealth { completed_agents: 1, pending_tasks: 2, ..BASE };
+        assert!(team_projection_advanced(Some(&BASE), &advanced));
+    }
+
+    #[test]
+    fn a_verdict_clearing_is_progress() {
+        let settled = ProjectedTeamHealth { completion_verdict_pending: false, ..BASE };
+        assert!(team_projection_advanced(Some(&BASE), &settled));
+    }
+
+    #[test]
+    fn an_unchanged_team_projection_is_not_progress() {
+        assert!(!team_projection_advanced(Some(&BASE), &BASE));
+    }
+
+    #[test]
+    fn the_first_reading_is_the_baseline_not_progress() {
+        // Same rule the page observers use: the first observation establishes
+        // the baseline, so it cannot re-arm the liveness clock by itself.
+        assert!(!team_projection_advanced(None, &BASE));
+    }
+}
 
 #[cfg(test)]
 mod team_nominal_wait_tests {
