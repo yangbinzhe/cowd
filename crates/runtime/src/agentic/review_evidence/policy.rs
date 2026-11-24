@@ -3704,8 +3704,16 @@ fn collect_actual_acquisition(
 /// evidence does not exist); every other acquisition signal is reported, not
 /// enforced, so the reviewing model decides on the work that was actually done.
 pub(crate) fn hard_evidence_failure(reason: &str) -> bool {
-    const HARD: [&str; 6] = [
-        "missing", "does not exist", "not found", "artifact", "another Session", "Session mismatch",
+    const HARD: [&str; 9] = [
+        "receipt missing",
+        "receipt does not exist",
+        "intent missing",
+        "artifact does not exist",
+        "no canonical durable receipt",
+        "another Session",
+        "Session mismatch",
+        "stream is corrupt",
+        "carries no acquisition seal",
     ];
     HARD.iter().any(|needle| reason.contains(needle))
 }
@@ -12288,6 +12296,22 @@ mod read_auth_boundary_tests {
 #[cfg(test)]
 mod s1_fixture;
 
+
+#[cfg(test)]
+mod hard_evidence_failure_tests {
+    #[test]
+    fn only_missing_or_foreign_evidence_is_hard() {
+        let hard = super::hard_evidence_failure;
+        assert!(hard("original result primary receipt missing"));
+        assert!(hard("evidence artifact does not exist"));
+        assert!(hard("tool://call has no canonical durable receipt in Session s"));
+        assert!(hard("result effect receipt belongs to another Session"));
+        assert!(hard("execution graph stream is corrupt: artifact I/O failed"));
+        assert!(!hard("proof_actual_input_extent_unsupported: actual File input lacks complete original windows [code=fact_scope_incomplete; strategies=nested(missing=the composite)]"));
+        assert!(!hard("original discovery has invalid effect or incomplete output"));
+        assert!(!hard("original grep discovery page is incomplete"));
+    }
+}
 
 #[cfg(test)]
 mod truncated_preview_tests {
