@@ -282,12 +282,23 @@ pub(crate) fn stranded_task_refs(projection: &crate::AgenticProgramProjection) -
         .collect()
 }
 
+/// Whether Runtime's own dispatch machinery has already failed to place one Task
+/// past its bound, in either mode.
+///
+/// The recorder bounds starvation (`dispatch_starvation_bound`, default 12) and
+/// says so in its own words: "the SAME dispatch deferring past the limit is
+/// starvation, not transient busyness". The barrier read only `count > 0`, so a
+/// Task that was deferred once because every eligible member happened to be
+/// busy was already reported as unreachable. A live run then drove the barrier
+/// through `task_stranded` 21 times while four Reviews simply held the members -
+/// the root was offered a replan for work that was merely queued.
+///
+/// Both sides now ask the same question: past the bound, not ever deferred.
 pub(crate) fn dispatch_unplaced_for_task(program_id: &str, task_ref: &str) -> bool {
-    [DispatchMode::Execute, DispatchMode::Review]
-        .iter()
-        .any(|mode| {
-            dispatch_starvation_count(&dispatch_starvation_key(program_id, task_ref, *mode)) > 0
-        })
+    let bound = dispatch_starvation_bound();
+    [DispatchMode::Execute, DispatchMode::Review].iter().any(|mode| {
+        dispatch_starvation_count(&dispatch_starvation_key(program_id, task_ref, *mode)) > bound
+    })
 }
 
 /// Opt-in verbose tool-contract logging (`COWD_TOOL_CONTRACT_TRACE=1`). Only
@@ -3187,6 +3198,60 @@ mod lane_routing_tests {
         dispatch_starvation_clear(&key);
         dispatch_starvation_clear(&other);
         assert!(dispatch_starvation_bound() >= 1);
+    }
+
+    #[test]
+    fn a_task_deferred_once_is_queued_not_stranded() {
+        use super::{dispatch_starvation_clear, dispatch_starvation_key, dispatch_starvation_record,
+            dispatch_unplaced_for_task, DispatchMode};
+        // A deferral because every eligible member happened to be busy is
+        // transient busyness. The barrier used to read `count > 0` and call it
+        // unreachable, which drove one live run through `task_stranded` 21
+        // times while four Reviews held the members.
+        let program = "program-queued-not-stranded";
+        let task = "task:queued";
+        let key = dispatch_starvation_key(program, task, DispatchMode::Review);
+        dispatch_starvation_clear(&key);
+        assert_eq!(dispatch_starvation_record(&key), 1);
+        assert!(
+            !dispatch_unplaced_for_task(program, task),
+            "one deferral is a queued Task, not an unreachable one"
+        );
+        dispatch_starvation_clear(&key);
+    }
+
+    #[test]
+    fn a_task_deferred_past_the_bound_is_stranded() {
+        use super::{dispatch_starvation_bound, dispatch_starvation_clear, dispatch_starvation_key,
+            dispatch_starvation_record, dispatch_unplaced_for_task, DispatchMode};
+        let program = "program-past-bound";
+        let task = "task:starved";
+        let key = dispatch_starvation_key(program, task, DispatchMode::Review);
+        dispatch_starvation_clear(&key);
+        for _ in 0..=dispatch_starvation_bound() {
+            dispatch_starvation_record(&key);
+        }
+        assert!(
+            dispatch_unplaced_for_task(program, task),
+            "a dispatch deferred past the bound is starvation, per the recorder's own rule"
+        );
+        dispatch_starvation_clear(&key);
+    }
+
+    #[test]
+    fn a_successful_dispatch_clears_stranding() {
+        use super::{dispatch_starvation_bound, dispatch_starvation_clear, dispatch_starvation_key,
+            dispatch_starvation_record, dispatch_unplaced_for_task, DispatchMode};
+        let program = "program-recovered";
+        let task = "task:recovered";
+        let key = dispatch_starvation_key(program, task, DispatchMode::Review);
+        dispatch_starvation_clear(&key);
+        for _ in 0..=dispatch_starvation_bound() {
+            dispatch_starvation_record(&key);
+        }
+        assert!(dispatch_unplaced_for_task(program, task));
+        dispatch_starvation_clear(&key);
+        assert!(!dispatch_unplaced_for_task(program, task));
     }
 }
 
