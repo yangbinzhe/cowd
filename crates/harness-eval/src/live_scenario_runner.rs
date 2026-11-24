@@ -2793,7 +2793,7 @@ impl LiveScenarioRunner {
             );
         }
         let started = Instant::now();
-        let timeout = spec.timeout.with_cap(self.timeout_cap);
+        let timeout = spec.timeout.with_team_nominal_env().with_cap(self.timeout_cap);
         let deadline = started
             + timeout
                 .absolute_wait
@@ -3798,7 +3798,7 @@ impl LiveScenarioRunner {
         } else {
             None
         };
-        let timeout = spec.timeout.with_cap(self.timeout_cap);
+        let timeout = spec.timeout.with_team_nominal_env().with_cap(self.timeout_cap);
         let deadline = timeout.observation_deadline(started, started, Duration::ZERO, 0);
         // Resume mode reattaches to a retained session's in-flight turn instead
         // of creating a new session and posting a new prompt: the Runtime
@@ -6985,6 +6985,16 @@ impl LiveScenarioTimeout {
         }
     }
 
+    fn with_team_nominal_env(self) -> Self {
+        Self {
+            nominal_wait: team_nominal_wait(
+                self.nominal_wait,
+                env_duration_secs("COWD_EVAL_TEAM_NOMINAL_WAIT_SECS"),
+            ),
+            ..self
+        }
+    }
+
     fn with_cap(self, cap: Option<Duration>) -> Self {
         // An operator may tighten the isolated test window, but cannot make a
         // scenario less patient than its complexity needs by accident: a cap
@@ -9793,6 +9803,26 @@ fn summarize(value: &str, max_chars: usize) -> String {
         summary.push_str("...");
     }
     summary
+}
+
+
+#[cfg(test)]
+mod team_nominal_wait_tests {
+    use super::team_nominal_wait;
+    use std::time::Duration;
+
+    #[test]
+    fn team_nominal_wait_only_widens_and_is_bounded() {
+        let nominal = Duration::from_secs(1_800);
+        assert_eq!(team_nominal_wait(nominal, None), nominal);
+        assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(600))), nominal);
+        assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(2_700))), Duration::from_secs(2_700));
+        assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(999_999))), Duration::from_secs(3_600));
+    }
+}
+
+fn team_nominal_wait(nominal: Duration, requested: Option<Duration>) -> Duration {
+    nominal.max(requested.unwrap_or_default().min(Duration::from_secs(3_600)))
 }
 
 fn env_duration_secs(key: &str) -> Option<Duration> {
