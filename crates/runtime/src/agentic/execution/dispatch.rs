@@ -44,6 +44,14 @@ tokio::task_local! {
     pub(super) static BEFORE_REGISTRATION_393: AgentActionEnvelope;
 }
 
+/// Whether a startup followup failure may wait for its owner instead of failing
+/// the restoration. Only the Session owner being offline qualifies; corrupt or
+/// missing data stays fatal.
+pub(crate) fn startup_followup_is_deferred(error: &str) -> bool {
+    error.contains("original Session supervisor dispatch owner unavailable")
+        || error.contains("original Session policy unavailable")
+}
+
 // Accounting prediction only. `ParentExecutionBudgetLedger::reserve_provider`
 // records overruns and borrowing but never rejects or shrinks an Agent model
 // request, so this estimate cannot become a business-execution budget gate.
@@ -1549,6 +1557,7 @@ impl RuntimeServices {
             .map_err(|error| error.to_string())?;
         let mut receipts = Vec::new();
         let mut failures = Vec::new();
+        let mut deferred = Vec::new();
         for stream in streams {
             let Some(program_id) = stream.strip_prefix("agentic-program:") else {
                 continue;
@@ -1572,7 +1581,14 @@ impl RuntimeServices {
                     .await
                 {
                     Ok(dispatched) => receipts.extend(dispatched),
-                    Err(error) => failures.push(format!("{program_id}:{task_ref}:{error}")),
+                    Err(error) => {
+                        let named = format!("{program_id}:{task_ref}:{error}");
+                        if startup_followup_is_deferred(&error) {
+                            deferred.push(named);
+                        } else {
+                            failures.push(named);
+                        }
+                    }
                 }
             }
         }
@@ -1581,6 +1597,16 @@ impl RuntimeServices {
                 "Agent-first startup dispatch reconciliation failed for {} followup(s) after {} idempotent dispatch receipt(s): {}",
                 failures.len(), receipts.len(), failures.join("; "),
             ));
+        }
+        if !deferred.is_empty() {
+            // A followup whose Session owner is not live waits for that session's
+            // next root turn (continuation.rs); it must never keep the Runtime
+            // from starting (fork experiment 2026-11-24: three pending reviews
+            // made the gateway unbootable).
+            tracing::warn!(
+                deferred = deferred.len(),
+                "startup_followups_deferred_until_session_owner_returns"
+            );
         }
         Ok(receipts)
     }
@@ -3226,5 +3252,25 @@ mod root_terminal_fence_tests {
             DispatchMode::Coordination(1),
             AgenticTaskStatus::Submitted
         ));
+    }
+}
+
+#[cfg(test)]
+mod startup_followup_tests {
+    /// Fork experiment 2026-11-24: three pending reviews with their Session
+    /// owner offline made the gateway unbootable. An offline owner waits for
+    /// the session's next root turn; corrupt data still fails the restoration.
+    #[test]
+    fn only_an_offline_session_owner_defers_a_startup_followup() {
+        assert!(super::startup_followup_is_deferred(
+            "program:p:task:t,mode=review: original Session supervisor dispatch owner unavailable"
+        ));
+        assert!(super::startup_followup_is_deferred(
+            "program:p:task:t: original Session policy unavailable"
+        ));
+        assert!(!super::startup_followup_is_deferred(
+            "program:p:task:t: execution graph `g` stream is corrupt: artifact I/O failed"
+        ));
+        assert!(!super::startup_followup_is_deferred("program:p:task:t: original dispatch receipt missing"));
     }
 }
