@@ -4105,7 +4105,7 @@ impl AgentActionService {
             ));
         }
         let mut policy_sources = Vec::new();
-        if let Some(proof) = verification {
+        if let Some(proof) = verification.filter(|proof| proof.unverified_reason.is_none()) {
             let goal = envelope
                 .actor
                 .root_execution_id
