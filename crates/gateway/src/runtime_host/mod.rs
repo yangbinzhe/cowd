@@ -2894,6 +2894,7 @@ pub(crate) async fn restore_runtime_before_admission(
 ) -> Result<(), String> {
     const MAX_ATTEMPTS: u32 = 3;
     let mut retry_delay = Duration::from_millis(250);
+    let mut last_excluded = std::collections::BTreeSet::new();
     let mut last_failures = Vec::new();
     for attempt in 1..=MAX_ATTEMPTS {
         let mut summary = session_service
@@ -2901,6 +2902,7 @@ pub(crate) async fn restore_runtime_before_admission(
             .await
             .map_err(|error| format!("Session startup recovery failed: {error}"))?;
         let excluded_sessions = summary.failed_session_ids.clone();
+        last_excluded.clone_from(&excluded_sessions);
         let mut runtime_recovery_failed = false;
         if summary.global_failures == 0 {
             let execution_recovery_started_at = Instant::now();
@@ -2972,10 +2974,21 @@ pub(crate) async fn restore_runtime_before_admission(
             retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(2));
         }
     }
-    Err(format!(
-        "ordered Runtime restoration did not complete after {MAX_ATTEMPTS} attempts: {}",
-        last_failures.join("; ")
-    ))
+    // Startup never fails over data (ruling 2026-11-24): a partition that could not
+    // be restored stays excluded from admission and is reported with a repair path;
+    // every healthy partition serves. Only the Session service itself being
+    // unreachable stays fatal (nothing can be served without it).
+    for failure in &last_failures {
+        tracing::error!(
+            failure,
+            repair = "run `cowd gateway doctor` / `cowd gateway repair`, then re-enable the excluded Session partition",
+            "startup_restoration_degraded_partition_excluded"
+        );
+    }
+    runtime_services
+        .install_startup_recovery_exclusions(last_excluded)
+        .map_err(|error| format!("failed to install the degraded startup partition set: {error}"))?;
+    Ok(())
 }
 
 fn startup_recovery_pass_is_complete(
