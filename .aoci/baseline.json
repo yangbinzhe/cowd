@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-18T15:37:27Z",
-  "updated_at": "2026-11-24T16:45:01Z",
+  "updated_at": "2026-11-24T18:58:20Z",
   "files": {
     ".cargo/config.toml": {
       "role": "index",
@@ -35,15 +35,15 @@
     },
     "Cargo.lock": {
       "role": "observe",
-      "sha256": "983479e81172766ff70a60e188b2ea7b86371c7d7e9030c9bdc5ecd7d7c79767",
+      "sha256": "edaa71ed7108347481e9a102926b4566ab6df328b8510003a409a9ced657ae33",
       "size": 104981,
-      "normalized_sha256": "983479e81172766ff70a60e188b2ea7b86371c7d7e9030c9bdc5ecd7d7c79767"
+      "normalized_sha256": "edaa71ed7108347481e9a102926b4566ab6df328b8510003a409a9ced657ae33"
     },
     "Cargo.toml": {
       "role": "index",
-      "sha256": "983e4cdf8a569a2e0198350da04f4816380a9c5ed170c883d073071eccc6c20e",
+      "sha256": "8121cfe26aed72a4934f8707b056dc06f42bde6a09f66dbd9c59a0f614a457cf",
       "size": 2840,
-      "normalized_sha256": "983e4cdf8a569a2e0198350da04f4816380a9c5ed170c883d073071eccc6c20e"
+      "normalized_sha256": "8121cfe26aed72a4934f8707b056dc06f42bde6a09f66dbd9c59a0f614a457cf"
     },
     "LICENSE": {
       "role": "index",
@@ -71,9 +71,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "88bcab41ecc6c6092d79e37a6cf474642457f0bee6a0cc0ff69217f06e1edbd8",
-      "size": 383773,
-      "normalized_sha256": "88bcab41ecc6c6092d79e37a6cf474642457f0bee6a0cc0ff69217f06e1edbd8"
+      "sha256": "8295459c138df10d7da248393b48dca1875f936ea092a3a46d2da4865fc69a7e",
+      "size": 384201,
+      "normalized_sha256": "8295459c138df10d7da248393b48dca1875f936ea092a3a46d2da4865fc69a7e"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2861,9 +2861,9 @@
     },
     "crates/harness-eval/src/live_scenario_runner.rs": {
       "role": "index",
-      "sha256": "cb095c70444d45170c12fa94145a554f358ee8b0ea9ae55e9ecc5d19417bd89c",
-      "size": 475465,
-      "normalized_sha256": "cb095c70444d45170c12fa94145a554f358ee8b0ea9ae55e9ecc5d19417bd89c"
+      "sha256": "366c47e6a3849dafa3e4623a42e7adea8d41443b3cf3e543938538fff001ae2b",
+      "size": 476349,
+      "normalized_sha256": "366c47e6a3849dafa3e4623a42e7adea8d41443b3cf3e543938538fff001ae2b"
     },
     "crates/harness-eval/src/live_scenario_runner/tests.rs": {
       "role": "index",
@@ -5595,9 +5595,9 @@
     },
     "crates/runtime/src/conversation/host_presentation.rs": {
       "role": "index",
-      "sha256": "dd6bf7d79f95a3b5eb3ae4c1b592d98ce06b09653fdfc488d6a8b15d3ee0d925",
-      "size": 323731,
-      "normalized_sha256": "dd6bf7d79f95a3b5eb3ae4c1b592d98ce06b09653fdfc488d6a8b15d3ee0d925"
+      "sha256": "9a00b5c3a84f602d9a2152e4bdc6966dccf868287eec16e03d7d4eb2c86d94a6",
+      "size": 326853,
+      "normalized_sha256": "9a00b5c3a84f602d9a2152e4bdc6966dccf868287eec16e03d7d4eb2c86d94a6"
     },
     "crates/runtime/src/conversation/host_presentation_recovery_tests.rs": {
       "role": "index",
