@@ -1780,6 +1780,20 @@ pub(super) async fn execute_governed_runtime_tool_batch(
     })
 }
 
+fn completion_drive_applies(every_task_accepted: bool, unresolved_is_empty: bool) -> bool {
+    every_task_accepted && unresolved_is_empty
+}
+
+#[cfg(test)]
+mod completion_drive_tests {
+    #[test]
+    fn runtime_drives_completion_only_when_every_task_is_accepted_and_nothing_is_unresolved() {
+        assert!(super::completion_drive_applies(true, true));
+        assert!(!super::completion_drive_applies(false, true), "a task still open is neither a stall nor a completion");
+        assert!(!super::completion_drive_applies(true, false), "unresolved Program items still need the root");
+    }
+}
+
 impl<C, T> TurnSynthesizeBackend<C, T>
 where
     C: ApiClient + Send + Sync + 'static,
@@ -1859,6 +1873,42 @@ where
                     }));
                 }
                 if !live && program.completion_request.is_none() && program.objective_verdict.is_none() {
+                    let every_task_accepted = !program.tasks.is_empty()
+                        && program.tasks.values().all(|task| {
+                            task.status == crate::AgenticTaskStatus::Accepted
+                        });
+                    if completion_drive_applies(every_task_accepted, program.unresolved.is_empty()) {
+                        let (session_id, turn_id) = {
+                            let state = self.state.lock().await;
+                            (state.session_id.clone(), state.turn_id.clone())
+                        };
+                        match self.services.drive_agentic_objective_completion(&session_id, &turn_id, &ticket.graph_id).await {
+                            Ok(true) => {
+                                tracing::info!(
+                                    graph_id = %ticket.graph_id,
+                                    "all tasks accepted and the root only concluded in prose; Runtime submitted the completion request on its behalf"
+                                );
+                                self.abandon_published_terminal().await;
+                                let iteration = {
+                                    let mut state = self.state.lock().await;
+                                    state.terminal_override = None;
+                                    state.repeated_terminal_answers = 0;
+                                    state.iterations
+                                };
+                                let next = dynamic_node(ticket, iteration, "answer-completion-driven",
+                                    ExecutionNodeKind::InlineModel, "inline_model", "inline_model");
+                                return Ok(NodeExecutionOutcome::new(completed_result(
+                                    Some(format!("{}:answer-completion-driven", ticket.graph_id)), ExecutionUsage::default(),
+                                )).with_replan(ExecutionGraphReplan {
+                                    edges: dynamic_edges(&ticket.node_id, &[next.clone()]), nodes: vec![next],
+                                    reason: "All tasks accepted; completion request submitted on the root's behalf".into(),
+                                    framework_authored: true,
+                                }));
+                            }
+                            Ok(false) => {}
+                            Err(error) => tracing::warn!(%error, "completion drive after all tasks accepted declined"),
+                        }
+                    }
                     let identity = {
                         let state = self.state.lock().await;
                         runtime_observation_identity(&self.services, &state, ticket)
