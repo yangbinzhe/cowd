@@ -712,6 +712,24 @@ impl TurnCancellationControl {
         self.token.is_cancelled()
     }
 
+    /// Whether the turn this caller is serving was the cancelled one.
+    ///
+    /// The token belongs to one turn, but the control is shared. A run that
+    /// starts after a cancelled turn must not read that turn's cancellation as
+    /// its own: a live one-team run lost every `objective_review` to
+    /// `terminal_presentation_cancelled`, six outcome records at a time, and
+    /// each new run inherited a token that was already cancelled. The turn id
+    /// is the identity the token was minted for, so it is the identity the
+    /// question is asked with.
+    pub fn is_cancelled_for_turn(&self, turn_id: &str) -> bool {
+        self.turn_id == turn_id && self.token.is_cancelled()
+    }
+
+    /// The turn this control's cancellation belongs to.
+    pub fn turn_id(&self) -> &str {
+        &self.turn_id
+    }
+
     /// A provider step stopped. This wakes step-level waiters through the
     /// shared home; it is NOT a turn cancellation and never sets first_cause.
     pub fn notify_step_stop(&self) {
@@ -8192,6 +8210,37 @@ pub(crate) fn agentic_settled_graph_resolution_lane(
             })
         },
     ))
+}
+
+#[cfg(test)]
+mod turn_scoped_cancellation_tests {
+    use super::TurnCancellationControl;
+
+    #[test]
+    fn a_cancelled_turn_reports_itself_cancelled() {
+        let control = TurnCancellationControl::operational("session", "turn-a", "execution");
+        assert!(!control.is_cancelled_for_turn("turn-a"));
+        control.signal_operational();
+        assert!(control.is_cancelled_for_turn("turn-a"));
+    }
+
+    #[test]
+    fn a_later_turn_does_not_inherit_an_earlier_turns_cancellation() {
+        // The whole point: the token belongs to turn-a, and turn-b is a
+        // different turn. A live one-team run lost every `objective_review`
+        // to `terminal_presentation_cancelled` because each new run read the
+        // previous turn's cancellation as its own.
+        let control = TurnCancellationControl::operational("session", "turn-a", "execution");
+        control.signal_operational();
+        assert!(control.is_cancelled_for_turn("turn-a"));
+        assert!(!control.is_cancelled_for_turn("turn-b"));
+    }
+
+    #[test]
+    fn the_control_names_the_turn_its_cancellation_belongs_to() {
+        let control = TurnCancellationControl::operational("session", "turn-a", "execution");
+        assert_eq!(control.turn_id(), "turn-a");
+    }
 }
 
 #[cfg(test)]

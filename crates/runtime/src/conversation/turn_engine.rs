@@ -2439,8 +2439,28 @@ where
     /// holding that Arc answers identically, so this never depends on which
     /// runtime instance the caller runs in. A step-scoped provider stop is not
     /// a turn cancellation and must never reach this predicate.
+    ///
+    /// The question is asked with this engine's own turn: a control outlives
+    /// the turn it cancelled, and a run that starts under a later turn must
+    /// not inherit that answer. A live one-team run recorded six cancelled
+    /// outcomes for `objective_review` - every attempt ended as
+    /// `terminal_presentation_cancelled` - because each new run read the
+    /// previous turn's cancellation as its own.
     pub(crate) fn turn_cancelled(&self) -> Result<bool, String> {
-        self.turn_cancellation_control.as_ref().map(|control| control.is_cancelled())
+        // The turn this runtime is serving, when it holds one. A control that
+        // outlived its own turn must not answer for this one.
+        let current_turn = self
+            .original_session_claim
+            .as_ref()
+            .map(|claim| claim.turn_id().to_string());
+        self.turn_cancellation_control
+            .as_ref()
+            .map(|control| match current_turn.as_deref() {
+                Some(turn) => control.is_cancelled_for_turn(turn),
+                // Without a claim the runtime cannot name a turn, so the shared
+                // control is the only statement available.
+                None => control.is_cancelled(),
+            })
             .ok_or_else(|| "turn cancellation control is missing".to_string())
     }
 
