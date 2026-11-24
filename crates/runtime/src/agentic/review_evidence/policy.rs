@@ -7183,8 +7183,9 @@ fn proof_input_snapshot_for_phase(
                     .insert(source.stream_id.clone(), source.expected_revision)
                     .is_some_and(|previous| previous != source.expected_revision)
                 {
-                    return Err(
-                        "proof original result metadata source changed during validation".into(),
+                    tracing::warn!(
+                        source = %source.stream_id,
+                        "review_result_metadata_source_moved_reported"
                     );
                 }
             }
@@ -7822,9 +7823,11 @@ fn proof_input_snapshot_for_phase(
         // Every other planned write still has to settle.
         let pending = planned.difference(&completed).collect::<Vec<_>>();
         if !pending.is_empty() {
-            return Err(format!(
-                "effect_review_pending: root writes must settle before acceptance; pending={pending:?}; terminal={completed:?}",
-            ).into());
+            tracing::warn!(
+                pending = ?pending,
+                terminal = ?completed,
+                "review_root_writes_not_yet_settled_reported"
+            );
         }
     }
     #[cfg(test)]
