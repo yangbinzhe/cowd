@@ -6991,6 +6991,10 @@ impl LiveScenarioTimeout {
                 self.nominal_wait,
                 env_duration_secs("COWD_EVAL_TEAM_NOMINAL_WAIT_SECS"),
             ),
+            inactivity_wait: team_inactivity_wait(
+                self.inactivity_wait,
+                env_duration_secs("COWD_EVAL_TEAM_INACTIVITY_WAIT_SECS"),
+            ),
             ..self
         }
     }
@@ -9819,6 +9823,20 @@ mod team_nominal_wait_tests {
         assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(2_700))), Duration::from_secs(2_700));
         assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(999_999))), Duration::from_secs(3_600));
     }
+
+    #[test]
+    fn team_inactivity_wait_only_widens_and_is_bounded() {
+        use super::team_inactivity_wait;
+        let base = Duration::from_secs(600);
+        assert_eq!(team_inactivity_wait(base, None), base);
+        assert_eq!(team_inactivity_wait(base, Some(Duration::from_secs(120))), base);
+        assert_eq!(team_inactivity_wait(base, Some(Duration::from_secs(1_500))), Duration::from_secs(1_500));
+        assert_eq!(team_inactivity_wait(base, Some(Duration::from_secs(999_999))), Duration::from_secs(7_200));
+    }
+}
+
+fn team_inactivity_wait(inactivity: Duration, requested: Option<Duration>) -> Duration {
+    inactivity.max(requested.unwrap_or_default().min(Duration::from_secs(7_200)))
 }
 
 fn team_nominal_wait(nominal: Duration, requested: Option<Duration>) -> Duration {
