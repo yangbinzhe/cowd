@@ -1677,6 +1677,7 @@ mod tests {
                         reason_ref: "tool://evidence".into(),
                         // Mechanical transaction fixture, not physical-read acceptance evidence.
                         verification: Some(harness_contract::goal::ObjectiveReviewVerification {
+                        unverified_reason: None,
                             input_set: None,
                             result_source_revisions: Default::default(),
                             independence_required: true,

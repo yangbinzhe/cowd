@@ -1073,6 +1073,41 @@ pub(crate) struct IndependentReview {
     pub required_write_failures: Vec<serde_json::Value>,
 }
 
+pub(crate) use policy::hard_evidence_failure;
+
+pub(crate) fn unverified_review(
+    program: &AgenticProgramProjection,
+    actor: &AgentActorBinding,
+    reason: String,
+) -> IndependentReview {
+    IndependentReview {
+        producers: Vec::new(),
+        verification: ObjectiveReviewVerification {
+            input_set: None,
+            result_source_revisions: std::collections::BTreeMap::new(),
+            goal_spec_revision: None,
+            goal_spec_digest: None,
+            work_manifest_digest: proof_value_digest(&serde_json::json!({
+                "program_id": program.program_id,
+                "revision": program.revision,
+            })),
+            independence_required: true,
+            review_policy_digest: None,
+            effect_manifest_digest: None,
+            effect_source_refs: Vec::new(),
+            unverified_reason: Some(reason),
+            reviewer_execution_id: actor
+                .root_execution_id
+                .clone()
+                .unwrap_or_else(|| format!("unverified:{}", program.program_id)),
+            producer_execution_ids: Vec::new(),
+            reads: Vec::new(),
+            current_review_effect_key: None,
+        },
+        required_write_failures: Vec::new(),
+    }
+}
+
 fn retain_producer_material_cuts(
     material: &BTreeMap<String, u64>,
     snapshot: &[crate::ExpectedStreamRevision],
@@ -2364,6 +2399,7 @@ impl RuntimeServices {
                     state.proof
                 })
                 .collect(),
+            unverified_reason: None,
         };
         let mut root_materials = resolved
             .iter()

@@ -3703,7 +3703,7 @@ fn collect_actual_acquisition(
 /// that is missing, unreadable or from another Session is a hard failure (the
 /// evidence does not exist); every other acquisition signal is reported, not
 /// enforced, so the reviewing model decides on the work that was actually done.
-fn hard_evidence_failure(reason: &str) -> bool {
+pub(crate) fn hard_evidence_failure(reason: &str) -> bool {
     const HARD: [&str; 6] = [
         "missing", "does not exist", "not found", "artifact", "another Session", "Session mismatch",
     ];

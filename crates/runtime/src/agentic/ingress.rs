@@ -1035,6 +1035,18 @@ impl RuntimeServices {
                         // (A4, pending K4) returns unchanged here; the
                         // caller's existing typed settlement closes the
                         // attempt, and `failed_review_attempts` bounds it.
+                        if matches!(&envelope.action, AgentAction::TaskReview(_))
+                            && !crate::agentic::review_evidence::hard_evidence_failure(
+                                &error.to_string(),
+                            )
+                        {
+                            tracing::warn!(reason = %error, "review_evidence_unverified");
+                            break Some(crate::agentic::review_evidence::unverified_review(
+                                &program,
+                                &envelope.actor,
+                                error.to_string(),
+                            ));
+                        }
                         return Err(error.to_string());
                     }
                 }

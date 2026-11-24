@@ -3688,6 +3688,7 @@ mod tests {
                     reason_ref: "tool://decision-review".into(),
                     // Pure projection fixture: physical receipt ingress has separate tests.
                     verification: Some(harness_contract::goal::ObjectiveReviewVerification {
+                    unverified_reason: None,
                         input_set: None,
                         result_source_revisions: Default::default(),
                         independence_required: true,

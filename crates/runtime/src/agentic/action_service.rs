@@ -4080,12 +4080,21 @@ impl AgentActionService {
         let review_requires_proof = matches!(&envelope.action, AgentAction::TaskReview(_))
             || matches!(&envelope.action, AgentAction::ObjectiveReview(input)
                 if input.decision == harness_contract::agent_action::ObjectiveReviewDecision::Satisfied);
-        if (review_requires_proof && verification.is_none())
+        let unverified_review = verification
+            .and_then(|proof| proof.unverified_reason.clone());
+        if let Some(reason) = &unverified_review {
+            tracing::warn!(
+                reason = %reason,
+                "review_applied_unverified"
+            );
+        }
+        if (review_requires_proof && verification.is_none() && unverified_review.is_none())
             || verification.is_some_and(|proof| {
-                !proof
-                    .input_set
-                    .as_ref()
-                    .is_some_and(|inputs| inputs.version == 2)
+                proof.unverified_reason.is_none()
+                    && !proof
+                        .input_set
+                        .as_ref()
+                        .is_some_and(|inputs| inputs.version == 2)
             })
         {
             return Ok(rejected(

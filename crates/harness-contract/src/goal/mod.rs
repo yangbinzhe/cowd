@@ -152,6 +152,8 @@ pub struct ObjectiveReviewVerification {
     /// Runtime-resolved producer receipt streams, never supplied by the model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effect_source_refs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified_reason: Option<String>,
     pub reviewer_execution_id: String,
     pub producer_execution_ids: Vec<String>,
     pub reads: Vec<ObjectiveResultReadProof>,
