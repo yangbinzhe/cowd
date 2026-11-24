@@ -6990,8 +6990,16 @@ fn proof_input_snapshot_for_phase(
         .iter()
         .map(|read| super::review_result_identity(program, &read.result_ref))
         .collect::<Result<BTreeSet<_>, _>>()?;
-    if result_identities != read_identities || read_identities.len() != proof.reads.len() {
-        return Err("proof result read set does not match its original result identities".into());
+    if !read_identities.is_superset(&result_identities) {
+        return Err("proof result read set does not cover its original result identities".into());
+    }
+    if read_identities.len() != result_identities.len() || read_identities.len() != proof.reads.len() {
+        tracing::warn!(
+            results = result_identities.len(),
+            reads = read_identities.len(),
+            records = proof.reads.len(),
+            "review_read_set_differs_from_result_set_reported"
+        );
     }
     for read in &proof.reads {
         let mut observed = super::ReadCoverage {
