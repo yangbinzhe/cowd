@@ -1,8 +1,8 @@
 #AOCI-CODE-VOLUME: 1
 
 ===/<repository>/===
-.gitignore[FV5T]: F:忽略构建产物、IDE/OS 文件、本地 .cowd 数据、node_modules、运行时数据库、plan/ 与 .omo/ 本地资产、旧目录名、live-eval 产物与机器绑定的 opencode.json | R:- | A:plan/ 与 .omo/ 整体忽略；opencode.json 与备份文件按前缀忽略 | S:plan/ 被整体忽略但工作计划就放在 plan/ 下，交付核对要按显式路径；opencode.json 含机器绝对路径，必须保持忽略
-Cargo.toml[FV9S]: F:workspace 根：33 个成员 crate 与 default-members 清单、统一版本号、共享依赖版本、dev/release profile 与 workspace 级 lint 级别 | R:- | A:edition 2021；license MIT；publish=false；unsafe_code=forbid，unwrap_used/expect_used=warn | S:当前 workspace 版本 0.10.48。[workspace.package] version 是唯一版本源，发布只改它并由 cargo update --workspace --offline 同步 Cargo.lock；该文件在只读挂载上，sed -i 会因权限改不了属主而失败，必须用 python 重写；unsafe_code=forbid 是全 workspace 硬门禁；default-members 与成员清单必须同步增删
+.gitignore[FV5T]: F:忽略构建产物、IDE/OS 文件、本地 .cowd 数据与资源锁、node_modules、运行时数据库、plan/ 与 .omo/ 本地资产、旧目录名、live-eval 产物与机器绑定的 opencode.json | R:- | A:plan/ 与 .omo/ 整体忽略；opencode.json 与备份文件按前缀忽略 | S:plan/ 被整体忽略但工作计划就放在 plan/ 下，交付核对要按显式路径；opencode.json 含机器绝对路径，必须保持忽略
+Cargo.toml[FV9S]: F:workspace 根：33 个成员 crate 与 default-members 清单、统一版本号、共享依赖版本、dev/release profile 与 workspace 级 lint 级别 | R:- | A:edition 2021；license MIT；publish=false；unsafe_code=forbid，unwrap_used/expect_used=warn | S:当前 workspace 版本 0.10.51。[workspace.package] version 是唯一版本源，发布只改它并由 cargo update --workspace --offline 同步 Cargo.lock；该文件在只读挂载上，sed -i 会因权限改不了属主而失败，必须用 python 重写；unsafe_code=forbid 是全 workspace 硬门禁；default-members 与成员清单必须同步增删
 LICENSE[SZ3T]: F:MIT 许可证全文，附商业使用通知的说明与联系方式 | R:- | A:MIT License，Copyright (c) 2026 Cowd Project Authors；商业使用需主动通知作者 | S:-
 Makefile[OV6T]: F:本地构建入口：按 /proc/meminfo 动态计算安全并行度，提供 check/test/test-all/build/tui-smoke/release-gate 目标，并对 cargo clean 做交互确认 | R:code:scripts/validate.sh,code:scripts/scenarios/tui-smoke.sh | A:SAFE_BUILD_JOBS = 可用内存/3GB，SAFE_TEST_THREADS = 可用内存/2GB 且上限 8，CC_NUM_JOBS=2 | S:cargo clean 会销毁 SQLite 等原生编译缓存并引发数十 GB 级重编译，因此只保留交互确认入口；并行度只在本文件按内存探测，其他脚本不得另设一套
 PRODUCT.md[SU5T]: F:产品登记：目标用户、产品目的、品牌气质、反例清单、七条设计原则与无障碍要求 | R:- | A:单一事实源原则：Runtime 产生执行事实，Gateway 传输，Surface 只做投影与短暂传输态 | S:反例清单对实现有约束力（如不把 TUI 做成常驻仪表盘、不用不受控并发冒充加速），新增界面与交互先对照它再定方案
@@ -11,7 +11,6 @@ config-default.yaml[FC9L]: F:默认配置模板：权限与审批、PostgreSQL �
 .gitattributes[FV6T]: F:强制全仓文本按 LF 检出的 git 属性：* text=auto eol=lf，二进制自动识别不改 | R:- | A:单条规则覆盖全部路径 | S:AOCI 基线按原始字节比对，任何 autocrlf 重写都会让整棵树被判 stale，所以必须强制 LF 检出
 AGENTS.md[SG7S]: F:项目级 Agent 说明：AOCI 仓库认知层的接入规则、九个工具入口、建立/恢复/维护认知的流程与收尾约束 | R:code:aoci.txt | A:aoci:begin/aoci:end 包裹的单一区块，由 aoci init 生成 | S:该文件声明 AOCI 的权威边界：Guide 与工具 Schema 优先于任何文档；建索引必须走当前 Guide，不得自行重建状态机
 install.sh[FC6L]: F:一键安装脚本：从源码构建并交互式配置 API 端点、密钥、模型与工作目录，支持 release/no-config 模式 | R:code:crates/cli/Cargo.toml | A:--release 与 --no-config 参数 | S:安装须可重复执行
-ra-narrow-generation.json[FC4S]: F:RA 收窄生成记录：记录源码收窄的输入输出路径与被排除的测试模块数 | R:code:scripts/architecture/check-boundaries.sh | A:excluded_test_module_count 与模块清单 | S:生成记录含绝对路径，仅作本地记录
 
 ===/<repository>/.cargo/===
 config.toml[FV5T]: F:声明 cargo 别名 xtask、终端输出设置，并把沙箱协议测试的启动二进制固定为 target/debug/cowd | R:code:Cargo.toml,code:crates/xtask/src/main.rs | A:`cargo xtask` 等价于 `cargo run -p xtask --`；`COWD_SANDBOX_LAUNCHER_BINARY` 为相对路径 target/debug/cowd | S:libtest harness 自身无法承载沙箱内进程角色，所以 hardened sidecar/surface 测试必须指向真实 cowd 二进制，而不是测试进程本身
@@ -377,7 +376,7 @@ main.rs[EG9L]: F:网关二进制主入口：模块声明与动作解析、系统
 aggregate.rs[EG7M]: F:活跃会话聚合：运行时载体、中继租约、准备态会话与策略控制句柄 | R:code:crates/gateway/src/runtime/active_session/directory.rs | A:PreparedActiveSession 只在目录发布后可见 | S:策略切换走 policy_transition_lock，不能无锁改写
 directory.rs[EG8M]: F:活跃会话目录：发布、按 id 查询、列表、移除与观察计数，含容量上限 | R:code:crates/gateway/src/runtime/active_session/aggregate.rs | A:with_max_sessions 限定容量；transition_lock 按会话隔离 | S:目录容量有上限，锁注册表不得无限增长
 mod.rs[EG5T]: F:活跃会话模块根：导出 PreparedActiveSession、SessionRelayLease 与 ActiveSessionDirectory | R:code:crates/gateway/src/runtime/active_session/directory.rs | A:re-export aggregate 与 directory | S:-
-tests.rs[TQ6M]: F:活跃会话目录与聚合的并发测试 | R:code:crates/gateway/src/runtime/active_session/directory.rs | A:使用 Arc 与 Instant 观测并发 | S:覆盖发布与移除的竞争路径
+tests.rs[TQ6M]: F:活跃会话目录的契约与并发测试：排序查找与移除、容量内替换递增代际、发布/移除原子性、按 key 过渡锁与忽略的微基准门 | R:code:crates/gateway/src/runtime/active_session/directory.rs | A:使用 Arc、Barrier 与 Instant 观测并发；1/16/256 三种并发度 | S:微基准标 #[ignore]，需 tests/performance/run.sh 触发；它断言聚合注册/移除吞吐提升≥25%、激活 p95 提升≥15%
 transition.rs[EG6T]: F:会话目录切换结果：记录被替换的运行时载体 | R:code:crates/gateway/src/runtime/active_session/aggregate.rs | A:ActiveSessionTransition 提供 replaced_carrier | S:切换返回被替换载体，由调用方负责释放
 
 ===/<repository>/crates/gateway/src/runtime/===
@@ -405,14 +404,14 @@ evidence_support.rs[EW7L]: F:证据支持：工作区访问模式与前态、证
 reality_tools.rs[EW6T]: F:现实类工具的实现挂载点 | R:code:crates/gateway/src/runtime/gateway_tool_executor.rs | A:作为 impl 扩展实现现实工具 | S:工具结果以摘要绑定，便于事后校验
 runtime_host_impl.rs[EW8L]: F:运行时执行宿主实现：GatewayToolExecutor 作为 RuntimeExecutionHost | R:code:crates/gateway/src/runtime/gateway_tool_executor.rs | A:实现 runtime::RuntimeExecutionHost | S:宿主只暴露运行时需要的端口，不泄漏网关内部状态
 runtime_introspection.rs[EW7M]: F:运行时自省工具：查询运行时状态与配置的只读工具实现 | R:code:crates/gateway/src/runtime/gateway_tool_executor.rs | A:作为 impl 扩展提供自省工具 | S:只读，不改变运行时状态
-runtime_tools.rs[EW9L]: F:运行时工具集：字段强制转换、构造与绑定、Agent 动作批执行与能力拒绝 | R:code:crates/gateway/src/runtime/gateway_tool_executor/authorized_execution.rs | A:CoercedField 记录字段搬迁；execute_agent_action_batch 走授权路径 | S:批执行不得授予直接调用会被拒绝的权限；能力缺失时既不派发也不重排；同一不可变引用的重复读取必须回同一份持久信封（kind/available/chunks/bytes 原样保留），只把 already_served 与 notice 并进去，否则取不到 body seal、评审会被拒
+runtime_tools.rs[EW9L]: F:运行时工具集：字段强制转换与截断上报、构造与绑定、Agent 动作批执行、输入契约错误与单调用能力拒绝 | R:code:crates/gateway/src/runtime/gateway_tool_executor/authorized_execution.rs | A:CoercedField 记录字段搬迁与截断；execute_agent_action_batch 走授权路径；违反路径示例按 violated_path 只展示该字段 | S:批执行不得授予直接调用会被拒绝的权限；能力缺失时既不派发也不重排；同一不可变引用的重复读取必须回同一份持久信封（kind/available/chunks/bytes 原样保留），只把 already_served 与 notice 并进去，否则取不到 body seal、评审会被拒；单调用能力拒绝必须是 refused_before_effect：未派发即无未知后果，用 unknown 会把 tool_batch 节点留在 Blocked 并以 no terminal turn result 结束；violated_path 要从 pinned schema: 之后再取 $ 指针，否则 $.deliverable 会退化成不含该字段的整调用示例
 tests.rs[TQ5T]: F:工具执行器的测试挂载点 | R:code:crates/gateway/src/runtime/gateway_tool_executor.rs | A:单行 use super::* | S:-
 tool_executor_impl.rs[EW8M]: F:ToolExecutor trait 的网关实现 | R:code:crates/gateway/src/runtime/gateway_tool_executor.rs | A:实现 runtime::ToolExecutor | S:实现只做适配，授权与效果解析仍走执行器内部路径
 
 ===/<repository>/crates/gateway/src/runtime_host/===
 config_reload.rs[EC8L]: F:配置热重载：状态、监视器、一次性轮询、后台控制与 operator 权限校验、provider 重载 | R:code:crates/gateway/src/runtime_host/mod.rs | A:spawn_config_reload_watcher 与 poll_config_reload_once 两个入口 | S:热重载只由 operator 触发：模型写的 slash 或写入授权都不构成实例管理权限
 memory_governance.rs[EM6S]: F:记忆语义治理适配：把 RuntimeService 适配成 memory 的 SemanticGovernanceResolver | R:code:crates/gateway/src/runtime_host/mod.rs | A:GatewaySemanticGovernanceResolver 持弱引用 | S:适配器不延长运行时生命周期
-mod.rs[EG9L]: F:运行时宿主：启动、恢复、关闭协调，任务集、MCP 服务适配、鉴权 broker 子进程与 pid 文件守卫 | R:code:crates/gateway/src/runtime_host/task_set.rs,code:crates/gateway/src/runtime/runtime_service.rs | A:run_gateway_runtime 为入口；restore_runtime_before_admission 先恢复再准入 | S:启动必须先恢复再准入；关闭有回执与超时；pid 文件由守卫释放
+mod.rs[EG9L]: F:运行时宿主：启动与恢复协调（降级分区排除而非启动失败）、关闭回执、任务集、MCP 服务适配、鉴权 broker 子进程与 pid 文件守卫 | R:code:crates/gateway/src/runtime_host/task_set.rs,code:crates/runtime/src/execution_core/services.rs,code:crates/gateway/src/runtime/runtime_service.rs | A:run_gateway_runtime 为入口；restore_runtime_before_admission 先恢复再准入；恢复不完全时 install_startup_recovery_exclusions 把降级分区排除准入，健康分区照常服务 | S:启动不因数据失败（2026-11-24 裁决）：三次恢复后仍失败的分区只被排除准入并记 doctor/repair 修复路径，不再返回错误；仅 Session 服务本身不可达是致命的。关闭有回执与超时，pid 文件由守卫释放
 task_set.rs[EW8L]: F:网关任务集：任务种类与所有者、阶段、注册与派生、按会话与所有者排空、关闭报告与健康 | R:code:crates/gateway/src/runtime_host/mod.rs | A:spawn 与 spawn_owned；cancel_and_drain_kinds 按依赖序 | S:关闭按依赖顺序取消并排空；stop_accepting 之后拒绝新任务
 
 ===/<repository>/crates/gateway/src/server/===
@@ -513,7 +512,7 @@ refs.rs[DG6M]: F:通用引用与统一读取请求：范围化读取请求与引
 refusal_codes.rs[DG7M]: F:拒绝码与拒绝信封：结构化拒绝原因与载荷 | R:code:crates/harness-contract/src/agent_action.rs | A:RefusalEnvelope 承载拒绝码与载荷 | S:拒绝码稳定，新增码不得复用旧语义
 step.rs[DG8M]: F:步骤合同：严格 JSON 解析与规范字节/摘要、步骤与 provider 尝试身份、渲染引用、工具绑定、快照与调用来源 | R:code:crates/harness-contract/src/core/mod.rs | A:STEP_CONTRACT_VERSION=1；canonical_digest 带域 | S:严格解析拒绝非规范输入，摘要基于规范字节
 task.rs[DW9L]: F:Task 声明输入与持久聚合合同：id 与状态/种类/来源、会话焦点与路由、相位与执行策略、绑定与注册回执、创建命令 | R:code:crates/harness-contract/src/policy/mod.rs,code:crates/harness-contract/src/context/mod.rs | A:TaskExecutionPolicy 须先 bind 再 validate_bound | S:结构化注册只记录投递，图才是生命周期所有者
-tool_input_contract.rs[DQ7L]: F:工具输入的确定性翻译：从 JSON schema 生成模型可读示例与摘要、路径示例、降级标记与覆盖度判定 | R:code:crates/harness-contract/src/tool/mod.rs | A:DEGRADED_EXAMPLE_KEY 与 DEGRADED_BRANCH_RATIO 固定 | S:schema 是唯一真源；示例降级必须显式标记并给出原因，不得静默截断
+tool_input_contract.rs[DQ7L]: F:工具输入的确定性翻译：从 JSON schema 生成模型可读示例与摘要、违规路径示例、针对性纠正提示、降级标记与覆盖度判定 | R:code:crates/harness-contract/src/tool/mod.rs | A:DEGRADED_EXAMPLE_KEY 与 DEGRADED_BRANCH_RATIO 固定；原因文本先剥 pinned schema: 前缀；违规路径示例补非空字段 | S:schema 是唯一真源；示例降级必须显式标记并给出原因，不得静默截断；违规路径对象若无必填字段要示例非空字段，否则类型错误修不了
 turn.rs[DW9L]: F:轮次与输入合同：Turn 与 SessionInput id/游标、来源与载荷种类、状态与路由决定、会话交接与派发、输入信封与回执、取消回执、轮次状态与日志 | R:code:crates/harness-contract/src/task.rs,code:crates/harness-contract/src/input_disposition.rs | A:SESSION_INPUT_USER_SOURCE_KEY 为受信来源键 | S:用户输入由受信入口写来源键，运行时回读原始持久记录核对 id
 
 ===/<repository>/crates/harness-contract/src/agent/===
@@ -539,7 +538,7 @@ state.rs[DW8T]: F:节点状态迁移：apply_node_transition 与 legal_transitio
 validation.rs[DQ7S]: F:执行图校验：依赖策略、节点种类与图结构合法性 | R:code:crates/harness-contract/src/execution_graph/contract.rs | A:返回 ExecutionGraphValidationError 具体变体 | S:校验不宽松放行，错误必须具体
 
 ===/<repository>/crates/harness-contract/src/goal/===
-mod.rs[DW9L]: F:目标与观测合同：验收准则与豁免、目标完成与作用域、证据输入与证明范围、义务与终态、观测与增量及进展快照 | R:code:crates/harness-contract/src/policy/mod.rs,code:crates/harness-contract/src/context/mod.rs | A:ObjectiveReviewVerification 携带 input_set 等字段 | S:纯数据合同，持久化与图应用归 Runtime；评审的 input_set 版本是 v2 评审准入前提
+mod.rs[DW9L]: F:目标与观测合同：验收准则与豁免、目标完成与作用域、证据输入与证明范围、义务与终态、观测与增量及进展快照 | R:code:crates/harness-contract/src/policy/mod.rs,code:crates/harness-contract/src/context/mod.rs | A:ObjectiveReviewVerification 携带 input_set、effect_source_refs 与 unverified_reason；历史证明保持严格 | S:纯数据合同，持久化与图应用归 Runtime；unverified_reason 非空表示证据装配软失败，评审按未验证落地，不再要求 input_set v2；input_set 版本 v2 只约束无该原因的已验证证明
 
 ===/<repository>/crates/harness-contract/src/growth/===
 mod.rs[DM7L]: F:受控成长信号：信号种类与严重度、输入、学习记录、记忆候选、矩阵信号与成长事件 | R:code:crates/harness-contract/src/core/mod.rs,code:crates/harness-contract/src/reality/mod.rs | A:LearningRecord::from_input 与 GrowthEvent::from_input | S:成长合同不直接改策略：只把执行轨迹转成结构化学习记录供后续策略层检查
@@ -599,7 +598,7 @@ facet_gate.rs[DQ7L]: F:分面验收必须测到该分面：分面验收/结果/�
 facet_numeric_oracle.rs[DQ7L]: F:分面数值判据：从观测数值按阈值判定分面是否达标 | R:code:crates/harness-eval/src/facet_gate.rs | A:作为 facet_gate 的子模块编译 | S:数值判据只读观测，不做插值或补值
 lib.rs[DQ9L]: F:harness-eval 库入口：CowdBench 评测合同、轻量打分与各评测模块装配 | R:code:crates/harness-eval/src/main.rs | A:导出评测模块与打分入口 | S:评测只消费公共 API 与持久事实，不直接读运行时内部状态
 live_scenario_observer.rs[DQ8L]: F:实时场景观察者：消息与时间线分页观测、通道统计与进度跨度、阶段、静默/停滞/不可观测标记与完整性报告、时间线 body 观测计数 | R:code:crates/harness-eval/src/live_scenario_runner.rs | A:MAX_DRAIN_PAGES_PER_PROBE=64；finalize 返回消息与时间线摘要 | S:最后状态不可观测时必须显式标记 unobservable，不能停留在旧值；timeline_unobserved_bodies 与 timeline_body_observation 必须由观察者真实计数产出，读侧据此才肯承认 canonical usage
-live_scenario_runner.rs[DQ9L]: F:真实 Gateway 场景运行器：U5/U7/U8 场景、宿主与证据读取、接受判定、证据完整性与根业务观测 | R:code:crates/harness-eval/src/live_scenario_observer.rs,code:crates/harness-eval/src/outer_cleanup.rs | A:run_live_gateway_scenarios 为入口；ObservationStopKind 约束观察者取消 | S:结果只从公共 Gateway 响应与持久消息派生，不读运行时内部；成功与失败两条路径都必须在场景层给出 observation_integrity，否则读侧拿不到完整性证据
+live_scenario_runner.rs[DQ9L]: F:真实 Gateway 场景运行器：U5/U7/U8 场景、宿主与证据读取、接受判定、证据完整性与根业务观测、团队等待窗口 | R:code:crates/harness-eval/src/live_scenario_observer.rs,code:crates/harness-eval/src/outer_cleanup.rs | A:run_live_gateway_scenarios 为入口；ObservationStopKind 约束观察者取消；with_team_nominal_env 只放宽团队名义等待 | S:结果只从公共 Gateway 响应与持久消息派生，不读运行时内部；成功与失败两条路径都必须在场景层给出 observation_integrity，否则读侧拿不到完整性证据；COWD_EVAL_TEAM_NOMINAL_WAIT_SECS 只能放宽名义等待且上限 3600 秒，operator 的 cap 仍然收紧
 machine_reference.rs[DQ6S]: F:机器可读引用：按路径与摘要引用载荷，提供引用块、类型化失败与引用合并 | R:code:crates/harness-eval/src/certification.rs | A:canonical_bytes 与 sha256_hex 定义摘要口径 | S:报告引用载荷必须给路径与摘要，不得重新键入副本（副本可被截断或篡改）
 main.rs[XO7L]: F:harness-eval 二进制入口：解析选项并分派场景、配对性能、认证等评测 | R:code:crates/harness-eval/src/lib.rs | A:读取 PathBuf 与 Duration 选项 | S:入口只做参数与分派，逻辑在库模块
 measurement.rs[DQ7L]: F:度量：时钟、指标定义表、故障驱动计划、配对差异置信与首字节观测 | R:code:crates/harness-eval/src/paired_performance.rs | A:METRIC_DEFINITIONS 集中定义并校验 | S:TTFT 不得用持久响应延迟冒充
@@ -901,111 +900,6 @@ current_terminal_fixture.rs[TQ6S]: F:当前终端夹具：发布当前载荷、�
 .gitignore[FV4T]: F:runtime crate 忽略 SQLite 临时文件 *.db-shm 与 *.db-wal | R:- | A:两行忽略规则 | S:只忽略 WAL 临时文件，不忽略源码
 Cargo.toml[FV9T]: F:runtime crate 清单：聚合 harness-contract/fact-kernel/matrix/memory/session/storage/provider/tools 等；test-fixtures 只开给显式集成的测试 | R:code:crates/runtime/src/lib.rs | A:test-fixtures 特性；[[test]] cowd_full_capability_eval 需该特性 | S:生产消费者拿类型化端口，原始账本构造只对显式夹具开放
 
-===/<repository>/crates/runtime/20261022-r1-p3-after-namespace/case-00/scratch/cowd-runtime-resource-locks/2d5daaad3f3d79e40e5bef03/scope-locks/binding-owners-v1/===
-0da9b343fcf99bb457095282d235bcf006404b97262f6af90b9514c1b5912586.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本：binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-0de32ec2e29e58d3dfe9117ca90dba61b6e9510da5f452a9f60eb55e96c6ed94.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本：binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置
-11c5b5969a7092bc7f70f145cc2c09cc075d41104ec1b835d5c7c4f4896d1cfe.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本：binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置
-1e90521e6559f7be1bba413734051cfcbbdba06284e4a7c7821bc87c59c1e50f.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-20cf40c6a22431c245a2d10a3ecef67cd0c814ebaff10e6049e86c7e7cafe4f4.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-21967a2eb7b3437a3102083fe35c010509a196a99586b4737cab1d434462505e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-2df6a17357389901c4ef4efc59026146ed3ec1055e98275e429d77dadd814db7.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-37bc3ddbe4b2576338a88d7bd146556f2bc7759bcff05960e4c5686de71b2e40.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-37fe8cbaa374ab2d672aaa919d3ebb85020583f0fc0ca00b200b6669ce379d8e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-41bf4e4bb73fdb94f39831e2f15673ae85ae1c98c463043db2b9edf2ebfc6e41.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-453f27c38af07a5628ca422f98e827bbc60a3e0b0d24d21ee374381365cd2660.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-5c071235a53142325349971d2874b070294a2ca6e103a92299905bedcfbb1bea.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-5c9657d7558a230650bb0ea0d5cd5103fe5b5b292ff9554273679706775bd480.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-6a584ca597a4430b7d6debce2bb6f6467df8d9170c692138b9142bdb98d8507d.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-6b3aa95aee2e93ea144eef6cbb6830cca1545cf69ea1c481b3b979d66ca9d291.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-6e2ead5d8adaa8af37c39f8c8f8b8975f4c7cbec33965618677929be4c0f32bd.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-7df288e3ade392c4787989b0541de114324f6327907643bd4159d65998c499ca.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-9bdc0455dd5f66bb87e39ad17fc60d6088b9d3bda5e7c0a0ec0e6a7a9ca9140d.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-a71d4ce154268ca1a488ef744cdb2c9e3bd3ba5fad1fdfd4f010fb96f40270c3.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-a8f923e2957db3bc43e1abf428eba3de2dac0b155b3dbcc64d65e1fb66c301f6.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-b82ff207cb3878b5e7c1e301a42c8dec3854784b16d8db7615f49d5790df39a4.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-b9271ed34bbb280546e943c9904e8cca417e1e6a0f897b0ef111b952e778522a.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-bf6b31b6e95701a8af1ba3a7353ab1f8f184a0e9a73f0288afdb0909930b3a70.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-c4c7e6b8515d63bd6cc39e339240e7c26f6dcd32a89b41f6758abb14e772fb6b.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-cfd5ad07c7b48795bc7eab8a122b5e888ab37095b5fd22e24cdbbf87c9ba217e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d50adfd133bc3f4d4ddc60a50359a9cb3d6e977a9a75306c8ee3614d1b738b90.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d59b8d5b99888966ac0ccc732c870f8c55c6244a97df0a8f98641ee55f003bfe.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d5cc9c6a04020fe8afd212cb719a5a1abd791116e47324c7c26317aabcaf7137.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e23fb7dbc8feb3629263f88ce3d833ff4d47c0b09227e2a9098f328b5ecc505e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e7323c90b466a5d825351e37657f70285cad68ddfae39c7e22d2bfccf3a5aa72.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-ea764ceae4775a831bf1023762d9f0875a47aba2c69ce057425ff01a334a18a8.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-ea7a40f286aa385197d1df150bcabc9e28528c992c93f7374d925c9fb3b8360b.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-eefd99f428b974f90ec2515c4107ffd4133663d65bb251bef79f5951e74a69c4.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-efa3e1229b83d3ed8859689b79cb82fedca01859261f17700a9f0d786ed9cf8a.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-f2a400089b706e8c9f58043e38c9c6c03bc8c73fe99b54a2098fec78387a5b38.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-
-===/<repository>/crates/runtime/20261022-r1-p3-after-program-binding/case-00/scratch/cowd-runtime-resource-locks/1e6735c628cc1a85b2a1d617/scope-locks/binding-owners-v1/===
-0390e06a90fc3d77128c29459a267b91b8db04c44f31768cf925c304deedbf3c.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-048e642dcd0f141dcfeae52a154f6dd12d0d93d9ce52af513d956bc0bc59d74e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-05895992984c41f75027c010ba8f7641d39acf83be65961723f32631402406ae.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-063c8727e2123da061bd9f3c4455b0d44c5ab89f77037c193a8e8f619b80a11b.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-07ac173fa75c7b9d7c9dbfa14903f5940fa32c776ae67471fdc7d128d11a0e41.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-0e0000c04d4fade4f2f8a7017e813fa3a98281e3ad7f370b0af2f8f4257dd6b4.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-0f4260a7f3b0484694a579626e01cb351bef899f71847a21333c7e52785ed7cc.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-0fb9c2981f66d2b7d7b1c1bc28d593a6787b5dc0f9089fb6cd5801f2f78c66fd.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-15770e359c6fcad2a363f1cc92de8cdccc800042be70f377730fe3c4ec8471f4.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-208aeb0918d0d33b118a2ab256e02585975a97c55c1c400e9b17b28bbe37f72a.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-2eaa72d68742a40d56a1d6ef317a14d636d3dd5c9ab4dfe73963c3e33ed8cf38.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-2f43831b2f54291fba9fc0b342a669614ca525156054ab9fa5ec020a570226fd.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-32d831c74fc47a855b2c5919025db19d7ce9c37425374d025b8db9afb6aa42eb.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-379b14f59c97c46585299cc1729cfa465dd0378be5f9881d064882c3085dd7a3.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-37ff45f4ce54cbd6ab4009d9000bf2e76c9be6b14539f2cb0ab685c23f1d8120.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-38c52dea5beb92fa43e35f8d148514a183186e7c58fe2c261d2e33084e1cb2d5.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-3bbccc4da37d3bf5380df9192e5fcd3919eb42755bee0479e03ff072a47d2862.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-3ec7f4c65b57c951e602921829057b9b0e94711aca8f643ec6559244f0076b09.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-404cee25d5f34ebc6393f6ab4adb833c396dab04180dc53ac315411b0c2d26b7.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-42301f2bf39af4a843f01a99f6804cbe98752393c98f8f3a4a8b046fdb4ce920.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-43070dc0be7be035e0bdda23a17cc48f765e3a80010dd3266b6fd1dec37270f0.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-45f81a4b9ac6d54d3efe3866c622cc8d51f32a432271ee9618f92a8714df05dc.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-47796c94eda2f85f09d78d9e3a645ffc823bbc6b7c1efda3d8fc55492e033c03.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-4aefc3d4d5d7d82646d5bb4e356db407c87d619aa063a2f50da141cc558b79ac.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-4c92b07b4252b13a3d072ab68f666b0532c19992cc472ba42018ba1c39f77c06.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-4f45e4035968cde6bd026262c833db4f96f71968bf832e1acb9a6ef415e81902.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-509f1887c8ba140edd45aa5c0a661a67192666ecbf3b0cde3d7c2e033192ffe2.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-59ae04e6f86b78986f51343bd0d7ab4c2acfe1b258147d66e739b66441b4c4b2.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-5d34f6e1bca89154fcf0baede34f52030d6518e01a85d548723d8129d5661730.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-5eb25a84b1f85414296ae27034a7f9e42c9acf6f2918289b50d156e234beabee.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-628ee66fe2bef3b69f5ea54cbb49443df83218e388e1c63cb69dc3c62afa13e8.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-6323415fedf4b214b1e6ea505f5e1ae5b2afdd88b6d64b040545fcf2480a33ab.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-68dc75841f69df96b239583a312e06d18bc81a507458a44453f3e9229bdbc929.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-6bad4dd88ca5a8927ac627ecd12d9cfafc9058b106479e29caf1ffc5890c2a17.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-6d2f011e5cfe402b72827ba84b6c6cc75aa221c2190b9cfed9d0c18f93641479.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-74d07dbade4131d63a8d8e906f709f9f4aa8014e9b099bd7d14c2f41aa145730.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-7893afb1db3ffeafed002839f4b674cf25b10674057fb9bec1fa890c97b8c135.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-86bd798b74df9fd159a14123be1ada3b477ce60f845969788f51497f9a38fa86.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-a10251360e87bfcb904a08c7093e957639947dd8db6200892e1c2ef830ec8e80.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-a2c379772e1bd16082cb1b1d255a74ab3e9374db12bff1f301bafcdd1a5f96ed.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-a3b5c35f9f76732ca37eed8cb331a3dfc6f278b2d966421d1fa5d44e73752a98.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-a768a5b6f0d6b4a06c7bf2a0482765fb0904d36499d6323a0dd134ed12468319.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-ac675c785121d96884591e7203fd834a291d49bd15ef621f9fcf63f7be8944f2.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-b8ccc2e377181c7ff8e279a3791e6e265445cebf69dc4afe478048fe1d242638.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-bb0222d0820332b6530ce2bceaf6938b33642bf47414518416ad5e94f0e116f3.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-c147843c5bb6b56d23d8159efd2737b4ca83479b424f066c065472605a98c6a6.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-c8262264034cb5b3d1fae2f706a665bbcafecfcde86df8c5538bbe771b682f25.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-cc090159e83fcc4e72d015ef66f14b5fb966139be59ccb8d92cd7352c2eb7cf5.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-cc4fa4ceed59b2d89b707331a8d6cf15e1e4ed550dc6f026bb52caa8df866b2a.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-ce7864fda68a30643786de231336a4492bead15ae465d483386ee0041e9d1c67.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d2c387d136c768b99f6e8a77656e752541c5b79f9763114f42d63ed50360600e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d61d8ca5e0de1f56104c4a20ae7b61522bad4064d955e913fb87eca343d0f08e.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d8977473a0ad001de3af672b0f7abfd356b60c6c39d5e6659dca97b8d1c409fa.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-d8c588ae5ea84d787dc61249026617e13c7e90834a4c2b5b33d8af636cc06be6.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e10c51f0040e58ab19cf3b5a893499a99e3e26fc0835dd100a01971558e11764.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e245d87db77e7f44831d82c708be1f452dfb53d9c96afbbc28c9ec87091bd0c6.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e3a41ec9c1950b1e23df1d68357f7016684517fd73f020a6af751047f2118758.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e3b150014f0d05184dd7b4887cff8a3236886dc77af025419395560d3fa5ef6a.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e4f05ac4c427a0dad1f42d11fb0668d7539aaec5bbdc9f0da3c029334a75e9a8.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-e50f384f2ae67a34d8a1d97d7b64702e7d46241035c6228be22526b2d34accde.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-eaf4a93fbeb24412882ff380a79478105274e36b1f65bc43057477ec12411540.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-f3a3718477cc28ec533c4268f6b2b6e75cf8e1f849fa1e8ed5b10d64827efd80.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-f48b45167c14a66ddb9a952dc840e1391af93ad4b037c48c03adcf590118a2df.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-f8d5650150799fbcd0a7efe39869a4f286f70e5ae8c0c6cbe956b7a28bd8fba3.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-f9d3ed84116de2ed79f54b9da0b7504e5230cc91f04bc367c0d19fe4368d5253.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-fa699bc05543db62c484eb29d5c1fe8d834053e8157d4c0f7f8976f250e4252a.lock[FR3T]: F:运行时资源锁的 scratch 锁占位文件（binding-owner-v1 作用域锁），内容为锁名与哈希 | R:- | A:单行文本 binding-owner-v1:<sha256> | S:scratch 下的锁文件是测试或调试产物，不是运行配置，删除不影响代码
-
 ===/<repository>/crates/runtime/src/agent/===
 agent.rs[DW7M]: F:声明式子代理类型：进度回调与执行器 trait、角色与工具模式、配置与结果、错误与委派请求 | R:code:crates/runtime/src/agent/binding.rs | A:SubAgentExecutor 只声明接口 | S:本模块不含 provider 循环、进程派生或生命周期状态，真实执行归 AgentRuntime
 agent_capability.rs[DI8L]: F:团队 Agent 工具与权限能力解析：能力请求、解析结果、宿主绑定与能力映射判定 | R:code:crates/harness-contract/src/agent_action.rs | A:AGENT_ACTION_TOOL_IDS 决定可映射动作工具 | S:能力映射必须拒绝不合法的最小权限绑定以外的放行；工具权限按映射取而不是就近猜
@@ -1050,20 +944,20 @@ tool_turn.rs[DW8L]: F:工具回合执行器：作用域回执、效果恢复、A
 failure_evidence.rs[TQ7M]: F:失败证据收集：从事件存储取证据页并打包归档，含摘要写入 | R:code:crates/runtime/src/agent/test_support.rs | A:collect_failure_evidence 为入口；ArchiveWriter 与 DigestWriter | S:归档保留原始字节与摘要，便于事后复核
 
 ===/<repository>/crates/runtime/src/agentic/===
-action_invocation.rs[DW8L]: F:调用作用域能力与委派准入：委托原始会话所有者、Step 归属校验、已验证动作调用见证 | R:code:crates/runtime/src/agentic/action_service.rs,code:crates/runtime/src/agentic/review_evidence/results.rs | A:VerifiedActionInvocation 携带私有见证；execution_ids_agree 两侧走 graph_id_for_lookup | S:见证不可由调用方坐标构造；一个执行有两种拼写（裸 graph id 与 run: 前缀），比较 Step 归属必须用 execution_ids_agree 而非裸字符串等值，graph_id_for_lookup 只剥 run:，runner:/runs: 是独立命名空间不可误剥；委托签发只限原始 ToolBatch 宿主适配器
-action_service.rs[DW9L]: F:Agent 动作服务主体：动作应用与拒绝、原始成员提交与回执、重放、等待与恢复处置、事务 id 与幂等 | R:code:crates/harness-contract/src/agent_action.rs | A:RefusedCall 与 RefusalOutcome 表达拒绝；事务 id 含处置类型与修订 | S:拒绝必须写在会被读取的键上；同一 program 修订上的不同处置必须有不同事务 id，否则会被幂等去重吞掉；行动提示只可追加，不得覆盖同一响应里已写入的提示；等待处置事件 agentic.program_wait_disposition 必须带上 barrier_rejections，否则屏障的四个条件算出来也会被丢掉
+action_invocation.rs[DW8L]: F:调用作用域能力与委派准入：委托原始会话所有者、Step 归属校验、已验证动作调用见证与原始消费拒绝 | R:code:crates/runtime/src/agentic/action_service.rs,code:crates/runtime/src/agentic/review_evidence/results.rs | A:VerifiedActionInvocation 携带私有见证；execution_ids_agree 两侧走 graph_id_for_lookup；original_consumption_refusal 只对 read_ref 点名引用 | S:见证不可由调用方坐标构造；一个执行有两种拼写（裸 graph id 与 run: 前缀），比较 Step 归属必须用 execution_ids_agree 而非裸字符串等值，graph_id_for_lookup 只剥 run:，runner:/runs: 是独立命名空间不可误剥；委托签发只限原始 ToolBatch 宿主适配器；read_ref 只服务 tool:// 调用引用与 artifact:// 选择器，task:// 等不是工具输出，拒绝必须点名引用并给 way_out
+action_service.rs[DW9L]: F:Agent 动作服务主体：动作应用与拒绝、未验证评审落地、原始成员提交与回执、重放、等待与恢复处置、事务 id 与幂等 | R:code:crates/harness-contract/src/agent_action.rs,code:crates/runtime/src/agentic/review_evidence.rs | A:RefusedCall 与 RefusalOutcome 表达拒绝；事务 id 含处置类型与修订；unverified_reason 非空的评审跳过 v2 与 policy_sources | S:拒绝必须写在会被读取的键上；同一 program 修订上的不同处置必须有不同事务 id，否则会被幂等去重吞掉；行动提示只可追加，不得覆盖同一响应里已写入的提示；等待处置事件 agentic.program_wait_disposition 必须带上 barrier_rejections，否则屏障的四个条件算出来也会被丢掉；无证明且无 unverified_reason 的评审仍以 unsupported_review_inputs 拒绝
 continuation.rs[DW8L]: F:程序延续：读取延续目标并准备延续谱系，与新的根一起提交 | R:code:crates/runtime/src/agentic/program.rs | A:prepare 为唯一准备入口 | S:延续由运行时准备并随新根提交，业务数量不替代冻结的 actor 授权
 coordination.rs[DW8L]: F:协调查询：对原始程序日志的纯查询，无第二队列或写入者 | R:code:crates/runtime/src/agentic/program.rs | A:coordination_requests 与 coordination_wake 为查询 | S:协调只读 Program 日志
 coordination_test_fixtures.rs[TQ6T]: F:测试专用入口：在 test-fixtures 下暴露生产 apply/dispatch/settlement 入口而不放宽生产可见性 | R:code:crates/runtime/src/agentic/action_service.rs | A:apply_for_test 要求 actor 已由生产解析 | S:不构造或认证身份，只暴露入口
 execution.rs[DW8T]: F:Agent 执行模块根：派发上下文与回执、子模块 dispatch/helpers/reviewed_goal_fixture 与心跳导出 | R:code:crates/runtime/src/agentic/execution/dispatch.rs | A:AgenticDispatchContext 与 AgenticDispatchReceipt | S:模块只做装配
 fact_admission.rs[DR7M]: F:事实准入闸：统一的准入策略、结果与缺口，合并原先八个各自表述的闸门 | R:code:crates/harness-contract/src/refusal_codes.rs | A:FactAdmissionStrategy 枚举；refusal_message 保留既有措辞 | S:一次读取不应被下一个闸门再次拒绝，拒绝必须一次说清缺口
-ingress.rs[DW9L]: F:可信动作入口：校验引用是可读的持久证据后才变更 Program 日志；含评审截断结算、委托工具动作提交与证据引用修复 | R:code:crates/runtime/src/agentic/action_service.rs | A:validate_agent_action_evidence 为入口；MAX_REVIEW_CUT_REBUILDS=2 | S:网关与原生 Agent 可解析模型 DTO，但只有本入口校验持久证据；引用无法解析时按名拒绝而不是猜
+ingress.rs[DW9L]: F:可信动作入口：校验引用是可读的持久证据后才变更 Program 日志；含评审截断结算、软失败按未验证评审落地、委托工具动作提交与证据引用修复 | R:code:crates/runtime/src/agentic/action_service.rs,code:crates/runtime/src/agentic/review_evidence.rs,code:crates/runtime/src/agentic/review_evidence/policy.rs | A:validate_agent_action_evidence 为入口；MAX_REVIEW_CUT_REBUILDS=2；软失败落 unverified_review 并 warn review_evidence_unverified | S:网关与原生 Agent 可解析模型 DTO，但只有本入口校验持久证据；引用无法解析时按名拒绝而不是猜；只有 hard_evidence_failure（收据/意图/工件缺失、跨 Session、流损坏、无采集封印）才继续拒绝，其余完整性信号是观察不是拒绝
 issues.rs[DW8L]: F:议题视图与裁决：从程序投影生成议题、校验处置、完成缺口分类与阻塞项 | R:code:crates/runtime/src/agentic/program.rs | A:completion_gap_kind 一次分类；closure_step 给出收口步骤 | S:指向无法收口动作的缺口不如没有；缺口分类对所有层统一
 mod.rs[DW8T]: F:Agent 运行时模块根：唯一拥有模型协作变更的模块，消费语义动作并持久一条 Program 日志 | R:code:crates/runtime/src/agentic/action_service.rs | A:多个 pub(crate) mod 与 re-export | S:物理执行仍由既有调度器与 ToolHost 拥有
 order_contract.rs[DW8T]: F:唯一的 Agent 顺序契约：任务书写纪律、评审范围纪律、目标评审范围、报告提交契约与探索收口契约常量 | R:code:crates/runtime/src/agentic/action_service.rs | A:常量在各提示生成点被引用 | S:规则只在此定义一次，避免各层各自改写导致规则互不传递
 program.rs[DW9L]: F:Agent 程序投影：程序状态与延续、程序投影（团队/成员/任务/尝试/主题）、任务执行 id 映射与团队数量契约校验 | R:code:crates/harness-contract/src/agent_action.rs | A:execution_task_id 为认证与执行共用的身份映射 | S:身份映射必须唯一；未知的 legacy 下限不能变成精确上限或取消约束
 read_model.rs[DW7S]: F:Agent 读模型：为查询侧提供程序投影的读取视图 | R:code:crates/runtime/src/agentic/program.rs | A:AgenticReadModel 为 crate 内类型 | S:读模型只读投影，不参与写入
-review_evidence.rs[DW9L]: F:评审证据域根：结果身份、读来源、拒绝码与结果解析，含进程输入校验器与评审产物钉住 | R:code:crates/runtime/src/agentic/review_evidence/policy.rs | A:ProcessInputVerifier 与 ReviewArtifactPin 控制读取边界 | S:评审证据必须由已钉住的输入构造，不能由调用方现场补
+review_evidence.rs[DW9L]: F:评审证据域根：结果身份、读来源、拒绝码与结果解析，含进程输入校验器、评审产物钉住与 v2 未验证评审构造 | R:code:crates/runtime/src/agentic/review_evidence/policy.rs, code:crates/runtime/src/agentic/review_evidence/results.rs | A:ProcessInputVerifier 与 ReviewArtifactPin 控制读取边界；v2 软证据失败改写成 unverified_reason 的未验证评审 | S:评审证据必须由已钉住的输入构造，不能由调用方现场补；硬失败只有回执/意图/产物缺失、跨 Session、流损坏与无获取封印（hard_evidence_failure）；未重复读取、无回执的读记录、页不完整等只警告并从证明中剔除，不再拒绝
 roster.rs[DW8M]: F:团队花名册：建队、成员更新、团队更新与邀请，以及生命周期对账 | R:code:crates/runtime/src/agentic/program.rs | A:reconcile_lifecycle 不抹除在途工作所有权 | S:生命周期变更不得静默清除在途工作的归属
 supervision.rs[DW8L]: F:监督：完成缺口（含上下文）、可采纳结果产物、完成请求应用与对账、运行时停滞对账 | R:code:crates/runtime/src/agentic/issues.rs | A:reconcile_completion_request 只认裁决 | S:完成请求不能凭请求字段自我提升为完成
 topic.rs[DW7S]: F:主题：消息发布与产物提交的应用 | R:code:crates/runtime/src/agentic/program.rs | A:apply_message_publish 与 apply_artifact_commit | S:主题写入只经这两个入口
@@ -1079,7 +973,7 @@ tests.rs[TQ8L]: F:Agent 动作服务测试：动作应用、团队与成员、�
 
 ===/<repository>/crates/runtime/src/agentic/execution/===
 admission.rs[DW8L]: F:执行准入：能力与工具交集、技能工具贡献、能力缺口约束、目录项选择与权限下界 | R:code:crates/runtime/src/agentic/execution/dispatch.rs | A:effective_capabilities_after_intersection 为交集入口 | S:能力→工具→宿主三层交集决定可用工具，缺口必须显式报告；工具发现只验证已注册接口，作用域在调用时按租约判定，不得把发现当作授权
-dispatch.rs[DW9L]: F:Agent 任务派发：就绪判定、派发飞行锁、派发后续、恢复页准入与启动恢复、搁浅任务识别与工具契约里程碑 | R:code:crates/runtime/src/agentic/execution/admission.rs | A:dispatch_ready_agentic_work 为程序级单次扫描；admit_agentic_recovery_page 处理恢复页 | S:派发扫描是程序级的：一次派发可能同时认领同程序其它就绪任务；撞忙的派发飞行必须有界等待后重试，静默丢弃会丢掉释放动作；搁浅判定只认『无空闲可用成员』的延迟记账，一次成功放置即清除该记账，成员占用只来自真实 retained run
+dispatch.rs[DW9L]: F:Agent 任务派发：就绪判定、派发飞行锁、派发后续与启动恢复延后、恢复页准入、搁浅任务识别与工具契约里程碑 | R:code:crates/runtime/src/agentic/execution/admission.rs | A:dispatch_ready_agentic_work 为程序级单次扫描；admit_agentic_recovery_page 处理恢复页；startup_followup_is_deferred 只延后所有者离线的后续 | S:派发扫描是程序级的：一次派发可能同时认领同程序其它就绪任务；撞忙的派发飞行必须有界等待后重试，静默丢弃会丢掉释放动作；搁浅判定只认『无空闲可用成员』的延迟记账，一次成功放置即清除该记账，成员占用只来自真实 retained run；启动后续只有 original Session supervisor dispatch owner unavailable / original Session policy unavailable 可延后到该会话下一次根回合，损坏或缺失数据仍使恢复失败
 heartbeat.rs[DW8M]: F:领取心跳：领取者、图终态判定、驱动状态、心跳状态、续租与守卫 | R:code:crates/runtime/src/agentic/execution/dispatch.rs | A:start_agentic_claim_heartbeat 返回守卫 | S:成功、失败、取消或任务中止都停止续租
 helpers.rs[DW7L]: F:派发辅助：显示信息附着、派发模式、就绪与依赖判定、成员排序、实体引用与时间戳 | R:code:crates/runtime/src/agentic/execution/dispatch.rs | A:task_is_ready 与 dependencies_accepted 为判定 | S:就绪与依赖判定集中在此，派发与恢复共用
 plan736_tests.rs[TQ6S]: F:plan 736 的测试入口 | R:code:crates/runtime/src/agentic/execution/tests.rs | A:use super::* | S:-
@@ -1098,16 +992,16 @@ current_review.rs[DW9L]: F:当前评审控制调用的精确身份：评审动�
 current_review_applied_tests.rs[TQ6S]: F:当前评审已应用路径的测试 | R:code:crates/runtime/src/agentic/review_evidence/current_review.rs | A:测试模块 | S:覆盖已应用评审无存活调用的分支
 current_review_retirement.rs[DW8L]: F:评审退役：图尾部保留业务证据或判定为自身评审退役 | R:code:crates/runtime/src/agentic/review_evidence/current_review.rs | A:graph_tail_preserves_work 与 graph_tail_is_own_review_retirement | S:退役只对原始单评审节点保留证据，源修订 CAS 仍推进到实际头
 identity.rs[DW7T]: F:评审证据身份：材料身份与辅助引用、评审结果身份 | R:code:crates/runtime/src/agentic/review_evidence.rs | A:review_result_identity 为唯一身份构造 | S:身份按材料引用派生，不按文本
-policy.rs[DW9L]: F:评审策略快照：读既有运行时策略与工具日志，推导根评审策略、证明输入快照与历史会话切面 | R:code:crates/runtime/src/agentic/review_evidence/current_review.rs | A:禁止自造策略；历史切面只接受真实窗口 | S:伪造窗口或截断流必须拒绝；execution 一侧的归属比较一律走 execution_ids_agree（run: 前缀与裸 graph id 等价），覆盖 source 归属、unsealed acquisition 与 7750 处的 Agent tool output 三类位置；Provider 分支比 packet.run_id()、Process 分支比 packet.graph_id()，而 identity.run_ref 与 session/turn 必须保持精确比较，规范化它们会掩盖真实的 run 拼写不一致；评审实际输入被拒时，disposition 与 frame 归属必须落成 durable event 写在独立 stream 上
+policy.rs[DW9L]: F:评审策略快照：读既有运行时策略与工具日志，推导根评审策略、证明输入快照与历史会话切面，含 v2 硬失败判定 | R:code:crates/runtime/src/agentic/review_evidence/current_review.rs, code:crates/runtime/src/agentic/review_evidence.rs, code:crates/runtime/src/context/evidence/mod.rs | A:禁止自造策略；历史切面只接受真实窗口；采集拒绝分 disposition：硬失败为 incomplete_snapshot_not_published，其余为 reported_as_note | S:伪造窗口或截断流必须拒绝；execution 一侧归属比较一律走 execution_ids_agree（run: 前缀与裸 graph id 等价），identity.run_ref 与 session/turn 保持精确；硬失败仅 9 条：receipt missing/does not exist、intent missing、artifact does not exist、无 canonical durable receipt、another Session/Session mismatch、stream is corrupt、carries no acquisition seal；完整 grep 单页或 batch 与 glob 一样算 discovery，截断预览由 outcome_page_flags 判完备并取 delegated_outcome_content_v1 的全量体；source cut 变动、未结算 root writes、effect observation 不再拒绝，只 tracing::warn
 policy_control_identity_tests.rs[TQ6S]: F:策略控制身份测试 | R:code:crates/runtime/src/agentic/review_evidence/policy.rs | A:测试模块 | S:覆盖控制身份解析
 read_source.rs[DW7S]: F:读认证来源端口：原始存储边界与测试用键覆盖源 | R:code:crates/runtime/src/agentic/review_evidence.rs | A:ReadAuthSource trait | S:事件发现留给调用方，端口不承诺预算或切面
 reason_code.rs[DR7S]: F:评审拒绝码：六类稳定拒绝码与句子前缀映射 | R:code:crates/runtime/src/agentic/review_evidence.rs | A:REVIEW_REFUSAL_CODES 固定六项 | S:拒绝必须按码计数，不能按句子形状
 receipt_index_791_tests.rs[TQ6S]: F:评审证据回执索引测试 | R:code:crates/runtime/src/agentic/review_evidence.rs | A:测试模块 | S:覆盖回执索引路径
-results.rs[DW9L]: F:结果解析：经既有 Artifact/Program/Tool 所有者解析不透明结果，含结果来源强度与进程执行认证 | R:code:crates/runtime/src/agentic/review_evidence.rs | A:require_strong 强制强来源 | S:结果必须经真实所有者解析，弱来源不得充当结论；业务生命周期事件必须携带完整 RuntimeActivityBinding（含 parent_activity_id、tool_contract_id 与 generation>0）；plan.refs 是事件字段（Vec<RuntimeEventRef>）而非 payload，其中 execution 一侧与 Agent tool output 的 identity.execution_id 都用 execution_ids_agree 比较，session/turn/run_ref/attempt 保持精确
+results.rs[DW9L]: F:结果解析：经既有 Artifact/Program/Tool 所有者解析不透明结果，含结果来源强度与进程执行认证 | R:code:crates/runtime/src/agentic/review_evidence.rs | A:require_strong 强制强来源 | S:结果必须经真实所有者解析，弱来源不得充当结论；业务生命周期事件必须携带完整 RuntimeActivityBinding（含 parent_activity_id、tool_contract_id 与 generation>0）；plan.refs 是事件字段（Vec<RuntimeEventRef>）而非 payload，其中 execution 一侧与 Agent tool output 的 identity.execution_id 都用 execution_ids_agree 比较，session/turn/run_ref/attempt 保持精确；效果回执认证以 replay.session_id 对 packet.session_id() 认证父会话，不再以 parent_execution.execution_id 对 graph_id
 work_contract_tests.rs[TQ6S]: F:工作契约测试 | R:code:crates/runtime/src/agentic/review_evidence/policy.rs | A:测试模块 | S:覆盖工作契约校验
 
 ===/<repository>/crates/runtime/src/agentic/review_evidence/policy/===
-s1_fixture.rs[TQ7S]: F:S1 内核夹具：一次委托子读取加一次评审实际读回执 | R:code:crates/runtime/src/agentic/review_evidence/policy.rs | A:夹具重建子回执未结算与未知效果提升两条链 | S:夹具走真实工具面路径；被拒的评审实际输入落在 agentic-review-acquisition-rejected stream 上，可断言其 disposition 与 frame 归属
+s1_fixture.rs[TQ7L]: F:S1 内核夹具：一次委托子读取加一次评审实际读回执 | R:code:crates/runtime/src/agentic/review_evidence/policy.rs | A:夹具重建子回执未结算与未知效果提升两条链；v2 下不完整组合子采集记为 acquired_reported 事实 | S:夹具走真实工具面路径；硬失败仍落在 agentic-review-acquisition-rejected stream，可断言 disposition 与 frame 归属；软信号只产 acquired_reported 注记
 
 ===/<repository>/crates/runtime/src/approval/===
 approval_queue.rs[DW9L]: F:运行时全局审批队列：待处理请求、决定、超时策略与结果来源，含证明审批控制与准备态成员审批 | R:code:crates/runtime/src/approval/coordinator.rs | A:PreparedMemberApproval 不消耗或变更授权 | S:待处理与决定必须与来源绑定；准备不等于消费
@@ -1138,7 +1032,7 @@ fact_extraction.rs[DR7L]: F:上下文事实抽取：从上下文项抽取可入�
 knowledge_activation.rs[DR7L]: F:知识激活：按上下文激活知识包并记录激活结果 | R:code:crates/memory/src/knowledge/mod.rs | A:激活结果交运行时使用 | S:激活只选包，不改知识本体
 knowledge_compliance.rs[DR6T]: F:知识合规：检查激活与使用是否满足合规要求 | R:code:crates/runtime/src/context/knowledge_activation.rs | A:产出合规告警 | S:合规只报告，不静默降级
 occupancy.rs[DM6T]: F:共享上下文占用估算：按角色估算基础提示、证据与协调内容占用 | R:code:crates/runtime/src/context/ledger/mod.rs | A:estimate_role_occupancy 为纯估算 | S:估算只做预测，不拒绝执行
-path_identity.rs[DS9L]: F:工作区与仓库路径身份：把模型可见路径解析成唯一身份，再用于授权、回执比较与验收 | R:code:crates/runtime/src/context/acceptance_evaluator.rs | A:resolve_existing 与 compile_obligation 为入口 | S:多仓库场景下运行时绝不默认选第一个仓库
+path_identity.rs[DS9L]: F:工作区与仓库路径身份：把模型可见路径解析成唯一身份，再用于授权、回执比较与验收 | R:code:crates/runtime/src/context/acceptance_evaluator.rs | A:resolve_existing 与 compile_obligation 为入口 | S:多仓库场景下运行时绝不默认选第一个仓库；工作区根的绝对路径与 "." 解析为同一根目录身份（空相对余量合法），其父目录仍按越界拒绝
 reality_decision.rs[DR7M]: F:回合级现实决策：记忆、知识、事实与恢复的综合决策与预算计划 | R:code:crates/memory/src/kernel/kernel.rs | A:RealityRuntimeDecision::from_governance | S:决策只选源与预算，不写事实
 reality_discovery.rs[DR7L]: F:现实主动读取：复用被动召回租约解释，发现事实与矩阵目录并读取 | R:code:crates/runtime/src/context/reality_recall_port.rs | A:read_fact 只经当前已授权事实 | S:证据只能经已授权事实到达
 reality_recall_port.rs[DR8L]: F:现实召回与矩阵场景端口：按不可变绑定数据租约逐源校验后才成为上下文项 | R:code:crates/runtime/src/context/reality_discovery.rs | A:recall_for_binding 为入口 | S:网关可投影回执但不组装模型上下文；夹具复用共享数据库探测器，无可用服务器时跳过而非 panic
@@ -1159,7 +1053,7 @@ mod.rs[DR7L]: F:资源层：资源种类与投影、提示、证据、迁移与�
 
 ===/<repository>/crates/runtime/src/conversation/===
 compact.rs[DM7L]: F:会话压缩：估算、是否压缩、摘要格式化、压缩执行与计划应用 | R:code:crates/memory/src/compression/session.rs | A:compact_session 与 plan_session_compaction | S:压缩保留最近窗口与续接消息
-context_plane.rs[DW9L]: F:上下文平面：组装、激活、记忆投影与预算治理，含易变时钟哨兵与目标状态包前缀 | R:code:crates/runtime/src/conversation/conversation.rs | A:VOLATILE_CLOCK_SENTINEL 在渲染期替换 | S:渲染期替换易变段，避免破坏提示缓存；native tool source 的身份比对必须用该 runtime 自己的 execution_identity，不得用 bus.current_execution_context()（那是 root 作用域，会拒掉委派 agent 的调用），图 id 两侧须经 graph_id_for_lookup 规范化
+context_plane.rs[DW9L]: F:上下文平面：组装、激活、记忆投影与预算治理，含易变时钟哨兵与目标状态包前缀 | R:code:crates/runtime/src/conversation/conversation.rs | A:VOLATILE_CLOCK_SENTINEL 在渲染期替换 | S:渲染期替换易变段，避免破坏提示缓存；native tool source 比对优先用该 runtime 自己的 execution_identity，无 checkpoint identity 的 root Session 才回退 bus.current_execution_context()（root 作用域会拒掉委派调用）；图 id 两侧须经 graph_id_for_lookup 规范化
 conversation.rs[DW9L]: F:会话主体：轮次输入控制、审批等待、工具平面与取消站点，承载一次对话的完整执行 | R:code:crates/runtime/src/conversation/tool_plane.rs | A:OriginalTurnInputControl 提供审批等待唤醒 | S:输入控制与审批等待必须在原始轮次内闭环
 evidence_terminal_plane.rs[DW9L]: F:终态证据平面：策略账本、运行时事件、结果终结与会话读写入口 | R:code:crates/runtime/src/conversation/conversation.rs | A:record_turn_started 与 compact_session_with_checkpoint | S:终态写入与策略账本同事务；策略重定向方法属生产路径，不得加 test-only 门控，否则 cargo build --features full 会因 E0599 编不过而 --all-targets 编 test target 察觉不到
 frame_refusal.rs[DW8S]: F:帧拒绝：把未执行的工具调用统一成一种形状（工具结果、事件载荷与整帧理由） | R:code:crates/runtime/src/conversation/conversation.rs | A:FrameRefusal::new 与 wholly_refused_frame_reason | S:拒绝必须有可持久的事件与明确形状，不能只返回裸错误
@@ -1179,7 +1073,7 @@ static_tool_executor.rs[DW6S]: F:静态工具执行器：无图场景下的直�
 step_snapshot.rs[DW8L]: F:步骤快照：记录模型步骤与工具批次的准备态成员与原样输入，并解析调用的绑定 | R:code:crates/runtime/src/conversation/host_backend.rs | A:PreparedAgentBatchMember 为快照成员；StepCallBinding::resolve 解析活绑定 | S:快照保留原样输入，供事后复核；活绑定只能由它当初被授权的那一个宿主租约服务，宿主换掉快照而契约未变时必须报 step_binding_stale 而不是继续服务，契约真变了才继续
 summary_compression.rs[DM7L]: F:摘要压缩：把长对话压缩成摘要并保留续接点 | R:code:crates/memory/src/compression/deep.rs | A:压缩与摘要入口 | S:摘要必须保留可续接的语义锚点
 tool_plane.rs[DW9L]: F:受治理工具波次执行：计划事件持久化、根节点活动运行时、原始动作所有者与单次已校验输入 | R:code:crates/runtime/src/conversation/turn_engine.rs | A:VerifiedRootActionOwner 携带原始票据与生产者事件 | S:原始动作所有者只能由真实 tick 与生产者构造；根节点未真正启动时不得声称已有绑定；批次准入要求原票据、回合作用域、服务与提交所有者四者齐备，缺一即拒绝；回合策略重定向对每个受治理批次执行，不只 owner-less 批次；重建执行身份时图 id 必须经 graph_id_for_lookup 规范，run: 前缀不得写入 graph_id 字段；重复失败拒绝的 WARN 必须带 tool_name/failed_count/cause/way_out，只留 turn_id 会让采样后的日志无法定因
-turn_engine.rs[DW9L]: F:回合引擎：回合构造、策略、会话与压缩控制，单次生产者捕获与已校验输入 | R:code:crates/runtime/src/conversation/tool_plane.rs | A:OriginalSingleProducerCapture 绑定决定与权限上下文 | S:生产者与提交所有者必须逐字段认证后才能提交；缺少回合取消控制时取消查询必须报错而不是默认未取消
+turn_engine.rs[DW9L]: F:回合引擎：回合构造、策略、会话与压缩控制，单次生产者捕获与已校验输入 | R:code:crates/runtime/src/conversation/tool_plane.rs | A:OriginalSingleProducerCapture 绑定决定与权限上下文 | S:生产者与提交所有者必须逐字段认证后才能提交；缺少回合取消控制时取消查询必须报错而不是默认未取消；缺原消费时 read_ref 经 original_consumption_refusal 指出它只服务 tool:// 与 artifact://，并给出 way_out
 turn_inbox.rs[DW7M]: F:回合收件箱：检查点引导与上下文项、已认证的目标输入 | R:code:crates/runtime/src/conversation/turn_engine.rs | A:authenticated_goal_inputs 校验来源键 | S:目标输入必须与原始查询端口返回的会话记录一致
 workspace_scopes.rs[DS7L]: F:工作区资源作用域：按目标中的显式文件目标推导精确作用域 | R:code:crates/runtime/src/conversation/tool_plane.rs | A:explicit_workspace_resource_scopes 为入口 | S:作用域只防止工具越出工作区或悄悄放宽租约，不决定工作分解
 
@@ -1237,7 +1131,7 @@ program_completion.rs[DW8L]: F:程序完成：判定程序级完成与缺口 | R
 supervisor.rs[DW9L]: F:目标监督器：监督程序目标推进与终态 | R:code:crates/runtime/src/execution_core/goal/mod.rs | A:监督入口 | S:监督器不代写业务结论
 
 ===/<repository>/crates/runtime/src/execution_core/graph/===
-commit_pipeline.rs[DP8L]: F:图提交管线：把事件与状态变更组织成一次提交 | R:code:crates/runtime/src/execution_core/graph/compiler.rs | A:提交流水线 | S:一次提交内的状态与事件必须同源
+commit_pipeline.rs[DP8L]: F:图提交管线：把事件与状态变更组织成一次提交 | R:code:crates/runtime/src/execution_core/graph/compiler.rs | A:提交流水线；回执新增 outcome_page_flags：在预览截断前按全量输出记录工具页完备性，batch 成员各带 page | S:一次提交内的状态与事件必须同源；outcome_truncated 只表示 16 KiB 回执预览被截断，工具页是否完整由 outcome_page_flags 判定（scanComplete/truncated/nextRequest/nextOffset/continuationCursor）
 compiler.rs[DW8L]: F:图编译器：把计划编译成可执行图 | R:code:crates/runtime/src/execution_core/graph/commit_pipeline.rs | A:编译入口 | S:编译只产出图，不执行
 effect_authority.rs[DS8L]: F:效果权威：判定某效果是否被授权 | R:code:crates/runtime/src/execution_core/graph/commit_pipeline.rs | A:判定入口 | S:效果授权是执行前置，不得事后补；子效果要求父节点仍在该次尝试上运行
 events.rs[DP7L]: F:图事件：状态迁移与事件构造 | R:code:crates/runtime/src/execution_core/graph/commit_pipeline.rs | A:事件结构 | S:事件是唯一对外事实
@@ -1357,7 +1251,7 @@ delta.rs[EN7M]: F:投影增量：按事件窗口产出增量投影 | R:code:crat
 history.rs[EN9L]: F:投影历史：请求预算、终态预检与围栏、分页与检查点、流头与规范记录 | R:code:crates/runtime/src/projection/history_prefix.rs | A:INCOMPLETE 表示需快照续读 | S:历史不完整必须显式标记，不得充当完整历史；fresh 预算不得自动获得增量续读权，否则会借用别人发布的检查点绕过完整性判定
 history_prefix.rs[EN8M]: F:历史前缀：机器进展证明与前缀校验 | R:code:crates/runtime/src/projection/history.rs | A:machine_progress 产出校验证明 | S:前缀只在已校验范围内可信；从不完整读取发布出来的检查点不能充当完整答案的基座，未显式声明增量续读的请求续读它时必须报 canonical history incomplete at target
 history_prefix_tests.rs[TQ7L]: F:历史前缀测试 | R:code:crates/runtime/src/projection/history_prefix.rs | A:测试模块 | S:覆盖前缀与进展证明
-mod.rs[EN9T]: F:投影模块根：把图/目标/Agent/团队/关系/审批/上下文与事件存储翻译成统一公开投影，含缓存键与授权范围 | R:code:crates/runtime/src/projection/read_evidence.rs | A:模块不拥有持久状态 | S:投影只读既有存储，不写事实；历史请求预算是 256 条记录、预留 16 条提交检查点，夹具规模必须落在此预算内；预算耗尽时 load_scope_budgeted 返回 Ok 并标 incomplete 而非 Err，只有 charge 自身报错，断言不得期望 HistoryBudgetExceeded
+mod.rs[EN9L]: F:投影模块根：把图/目标/Agent/团队/关系/审批/上下文与事件存储翻译成统一公开投影，含缓存键与授权范围 | R:code:crates/runtime/src/projection/read_evidence.rs | A:模块不拥有持久状态 | S:投影只读既有存储，不写事实；历史请求预算是 256 条记录、预留 16 条提交检查点，夹具规模必须落在此预算内；预算耗尽时 load_scope_budgeted 返回 Ok 并标 incomplete 而非 Err，只有 charge 自身报错，断言不得期望 HistoryBudgetExceeded
 own818_tests.rs[TQ7M]: F:投影 own818 测试 | R:code:crates/runtime/src/projection/mod.rs | A:测试模块 | S:覆盖投影与终态结算；夹具分页加载，单次请求超预算会以 Invariant 报错；分页循环必须显式声明增量续读权
 read_evidence.rs[EN9L]: F:证据读取：按需鉴权交付分页，不写投影缓存或检查点 | R:code:crates/runtime/src/projection/snapshot.rs | A:ReadAuthSource 提供读取鉴权 | S:分页交付必须鉴权，且不落缓存
 reducer_support.rs[EN8L]: F:投影归约支撑：执行活动与终态轴、历史效果校验、健康实体、范围与谱系判定 | R:code:crates/runtime/src/projection/activity.rs | A:ExecutionProjectionScope 限定范围 | S:作用域不得退化为执行全域；运行成员集合只看真实 retained run，空集不等于无成员；Program 发现是图作用域且按 kind 过滤的，本作用域读不到开立时额外校验 Program 流完整性——有记录却无 agentic.program_opened 即报 program_not_found，不得以空协作呈现
@@ -1567,16 +1461,16 @@ background_jobs.rs[DR8L]: F:后台作业注册表：按工作区根登记后台�
 bash.rs[FS9L]: F:Bash 执行：经沙箱启动器执行工作区命令，输出头尾各 64KiB、超阈值落盘、IO 排空与进程静默各有 2s 上限 | R:code:crates/tools/src/execution/sandbox_exec.rs | A:reject_model_escalation_fields 拒绝模型抬高沙箱输入 | S:沙箱规格来自 SandboxLaunchSpec 与运行时配置，绝不来自模型输入
 builtin.rs[FI7L]: F:内建适配器：问答、LSP、MCP 资源读取与认证、远程触发、MCP 工具与视觉分析 | R:code:crates/tools/src/execution/dispatch.rs | A:mcp_service_unavailable 显式报不可用 | S:视觉工具只准备图像数据，分析归会话运行时
 dispatch.rs[DW7S]: F:内建工具派发表：按名派发并携带租约执行 | R:code:crates/tools/src/execution/executor.rs | A:execute_with_lease 为唯一入口 | S:派发必须带租约
-executor.rs[DW9L]: F:工具执行器：工作区所有权、检查点环境、文件指纹与有界内容哈希、批量工具有序执行 | R:code:crates/tools/src/execution/dispatch.rs | A:bounded_content_hash 只哈希首尾各 8KiB（需精确时用全量） | S:指纹必须有界，精确绑定处才用全量哈希
+executor.rs[DW9L]: F:工具执行器：工作区所有权、检查点环境、文件指纹与有界内容哈希、批量工具有序执行 | R:code:crates/tools/src/execution/dispatch.rs | A:bounded_content_hash 只哈希首尾各 8KiB（需精确时用全量）；read_file 无 offset/limit 即整文件，显式窗口才是窗口；grep 默认自行翻页到 scan 完成 | S:指纹必须有界，精确绑定处才用全量哈希；ReadFileInput.complete 为 Option<bool>，缺省 = 未给 offset 且未给 limit；grep 自行翻页上限 64 页/2 MiB，head_limit 或 cursor 或 offset 时不跟随
 orchestrate.rs[DW8L]: F:声明式编排：一次模型调用表达小型有界程序（顺序、map、filter/collect、repeat、when、compute），数据经 $ 引用流动 | R:code:crates/tools/src/execution/executor.rs | A:effect_preflight 逐子调用预检 | S:编排保持可审计，便于弱模型使用
 sandbox_exec.rs[FS8L]: F:沙箱内代码执行：准备与完成执行、取消、受预算写入器与临时区所有权 | R:code:crates/tools/src/execution/bash.rs | A:ToolExecutionCancellation 支持取消 | S:执行必须在受预算的沙箱内
 workspace_snapshot.rs[DR7M]: F:工作区快照：记录工作区状态供执行前后比对 | R:code:crates/tools/src/execution/executor.rs | A:快照入口 | S:快照只读工作区
 
 ===/<repository>/crates/tools/src/filesystem/===
-file_ops.rs[FC8L]: F:文件操作：读写编辑、结构化补丁块、glob/grep 搜索输出与读取窗口（物理身份、目录祖先、源摘要、行数） | R:code:crates/tools/src/filesystem/path_policy.rs | A:GrepReadWindow 携带物理身份与源摘要 | S:读窗口必须能定位到确切源内容
+file_ops.rs[FC8L]: F:文件操作：读写编辑、结构化补丁块、glob/grep 搜索输出与读取窗口（物理身份、目录祖先、源摘要、行数） | R:code:crates/tools/src/filesystem/path_policy.rs | A:GrepReadWindow 携带物理身份与源摘要 | S:读窗口必须能定位到确切源内容；单文件读取上限 10 MiB，搜索墙钟上限 30 秒、最多 10 万条目/深度 20/结果 100，超限降级为带 omissions 的结果而不是挂起
 path_policy.rs[FS8M]: F:租约作用域文件系统边界：解析路径与 glob，写入前解析已存在父目录，禁止穿越符号链接父目录 | R:code:crates/tools/src/filesystem/file_ops.rs | A:ensure_resolved_path 再次校验 | S:所有匹配结果都必须重新解析
 pdf_extract.rs[FC6M]: F:最小 PDF 文本抽取：定位 /Contents 流、按 /FlateDecode 解压、抽取 BT/ET 间文本算子 | R:code:crates/tools/src/filesystem/file_ops.rs | A:looks_like_pdf_path 判定 | S:抽取失败按空文本而非错误处理
-search.rs[FC8L]: F:有界可续的文件系统发现：项目忽略规则决定搜索范围，不得用文件名黑名单静默隐藏项目 | R:code:crates/tools/src/filesystem/path_policy.rs | A:glob_search_page 支持分页 | S:忽略规则由项目决定，不得静默隐藏
+search.rs[FC8L]: F:有界可续的文件系统发现：项目忽略规则决定搜索范围，不得用文件名黑名单静默隐藏项目 | R:code:crates/tools/src/filesystem/path_policy.rs | A:glob_search_page 支持分页；scan_complete 只把 symlink_not_followed 以外的 omission 视为缺口 | S:忽略规则由项目决定，不得静默隐藏；symlink_not_followed 是 walker 不跟随链接的按设计跳过，仍写入 omissions 但不判页不完整
 
 ===/<repository>/crates/tools/src/===
 host.rs[FS9L]: F:工作区工具宿主：工具实现的唯一状态所有者，钉住快照租约、缓存、LSP 注册表与授权租约校验 | R:code:crates/tools/src/state/tool_cache.rs | A:pin_snapshot 产生租约 | S:一个工作区只有一个工具宿主；路径读取工具在没有目标时不得声称有界，失败关闭为高危
@@ -1779,83 +1673,7 @@ gateway-api-reference.md[DD5L]: F:网关 API 参考：接口、请求与响应�
 
 ===/<repository>/docs/architecture/===
 README.md[DD4S]: F:架构文档索引：架构文档的目录与阅读顺序 | R:code:docs/README.md | A:索引结构 | S:-
-agent-first-model-framework-v0.9.722.md[DD5L]: F:v0.9.722 版 Agent 优先模型框架：模型只选语义动作、运行时拥有身份与终态的架构陈述 | R:code:docs/architecture/README.md | A:版本化架构陈述 | S:文档版本与代码版本对应
-agent-first-model-framework-v0.9.723.md[DD5M]: F:v0.9.723 版 Agent 优先模型框架修订 | R:code:docs/architecture/agent-first-model-framework-v0.9.722.md | A:版本化修订 | S:只增量修订，不覆盖旧版
-agent-first-model-framework-v0.9.724.md[DD5M]: F:v0.9.724 版 Agent 优先模型框架修订 | R:code:docs/architecture/agent-first-model-framework-v0.9.723.md | A:版本化修订 | S:只增量修订，不覆盖旧版
-agent-first-model-framework-v0.9.725.md[DD5M]: F:v0.9.725 版 Agent 优先模型框架修订 | R:code:docs/architecture/agent-first-model-framework-v0.9.724.md | A:版本化修订 | S:只增量修订，不覆盖旧版
-autonomous-collaboration-convergence-v0.9.713.md[DD5M]: F:v0.9.713 自治协作收敛：多 Agent 协作与收敛条件的架构陈述 | R:code:docs/architecture/README.md | A:收敛条件陈述 | S:-
-autonomous-objective-runtime-closure-repair-v0.9.719.md[DD5M]: F:v0.9.719 自治目标运行时闭包修复：闭包缺口与修复路径 | R:code:docs/architecture/README.md | A:闭包缺口清单 | S:修复须有测试支撑
-autonomous-objective-runtime-closure-repair-v0.9.720.md[DD5M]: F:v0.9.720 自治目标运行时闭包修复修订 | R:code:docs/architecture/autonomous-objective-runtime-closure-repair-v0.9.719.md | A:版本化修订 | S:只增量修订
-autonomous-objective-runtime-closure-repair-v0.9.721.md[DD5M]: F:v0.9.721 自治目标运行时闭包修复修订 | R:code:docs/architecture/autonomous-objective-runtime-closure-repair-v0.9.720.md | A:版本化修订 | S:只增量修订
-autonomous-objective-runtime-plan-audit-v0.9.716-718.md[DD5M]: F:v0.9.716-718 自治目标运行时计划审计：计划与实现偏差的审计结论 | R:code:docs/architecture/README.md | A:审计结论 | S:偏差必须显式列出
-autonomous-objective-runtime-source-manifest-v0.9.716-718.md[DD5M]: F:v0.9.716-718 自治目标运行时源清单：相关源码与所有者清单 | R:code:docs/architecture/README.md | A:源清单 | S:清单须与仓库路径一致
-autonomous-objective-runtime-unified-plan-v0.9.716-718.md[DD5L]: F:v0.9.716-718 自治目标运行时统一计划：目标运行时的整合实施计划与阶段划分 | R:code:docs/architecture/README.md | A:统一计划覆盖各阶段 | S:计划须可对照代码验证
-capability-modular-governance-v0.9.711.md[DD5M]: F:v0.9.711 能力模块化治理：能力边界与模块治理规则 | R:code:docs/architecture/README.md | A:治理规则 | S:规则须落到模块权威表
-collaboration-execution-obligation-v0.9.713.md[DD5M]: F:v0.9.713 协作执行义务：协作中的执行义务定义与兑现 | R:code:docs/architecture/README.md | A:义务定义 | S:义务须可被观测兑现
-collaboration-program-handoff-2026-08-27.md[DD5M]: F:协作 Program 交接（2026-08-27）：交接范围与遗留项 | R:code:docs/architecture/README.md | A:交接清单 | S:遗留项必须显式列出
-collaboration-program-hardening.md[DD5L]: F:协作 Program 硬化：协作链路的加固项与结论 | R:code:docs/architecture/README.md | A:硬化项清单 | S:-
-collaboration-semantic-harness-plan-audit.md[DD5M]: F:协作语义 Harness 计划审计：计划与实现的偏差审计 | R:code:docs/architecture/README.md | A:审计结论 | S:偏差须显式列出
-collaboration-semantic-harness-v0.9.705.md[DD5L]: F:v0.9.705 协作语义 Harness：语义层协作的测试与验证框架 | R:code:docs/architecture/README.md | A:版本化陈述 | S:-
-collaboration-semantic-harness-v0.9.706.md[DD5L]: F:v0.9.706 协作语义 Harness 修订 | R:code:docs/architecture/collaboration-semantic-harness-v0.9.705.md | A:版本化修订 | S:只增量修订
-collaboration-semantic-harness-v0.9.707.md[DD5L]: F:v0.9.707 协作语义 Harness 修订 | R:code:docs/architecture/collaboration-semantic-harness-v0.9.706.md | A:版本化修订 | S:只增量修订
-framework-core-hardening-v0.9.708.md[DD5M]: F:v0.9.708 框架核心硬化：核心链路的加固项 | R:code:docs/architecture/README.md | A:加固项清单 | S:-
-gateway-api-framework.md[DD5M]: F:网关 API 框架：网关接口的分层与契约约定 | R:code:docs/architecture/README.md | A:分层约定 | S:契约以 surface 为准
-high-quality-collaboration-terminal-v0.9.710.md[DD5M]: F:v0.9.710 高质量协作终态：协作终态的判定与呈现 | R:code:docs/architecture/README.md | A:终态判定 | S:终态须有物理闭包支撑
-model-observation-attestation-v0.9.710.md[DD5L]: F:v0.9.710 模型观测证明：模型观测与证明的机制说明 | R:code:docs/architecture/README.md | A:证明机制 | S:证明不得由被证明方自证
-provider-cache-economics-v0.9.715.md[DD5M]: F:v0.9.715 Provider 缓存经济性：前缀缓存复用与成本分析 | R:code:docs/architecture/README.md | A:缓存复用度量 | S:经济学结论须有测量支撑
-provider-prompt-cache-hardening-v0.9.714.md[DD5L]: F:v0.9.714 Provider 提示缓存硬化：前缀稳定与复用加固 | R:code:docs/architecture/provider-cache-economics-v0.9.715.md | A:前缀稳定约束 | S:硬化须有复用比证据
 skill-supply-chain.md[DD5M]: F:技能供应链：技能获取、检查与治理的供应链约束 | R:code:docs/architecture/README.md | A:供应链约束 | S:技能安装不得执行内容
-
-===/<repository>/docs/evidence/0821/===
-0821-file-ownership.tsv[DD4S]: F:0821 文件所有权表：路径到所有者的制表符清单 | R:code:docs/evidence/0821/completion-audit-2026-08-23.md | A:所有权表 | S:所有权须与模块权威表一致
-collaboration-baseline.json[DD4S]: F:0821 协作基线：协作相关基线快照数据 | R:code:docs/evidence/0821/completion-audit-2026-08-23.md | A:基线快照 | S:基线是比对基准，非结论
-completion-audit-2026-08-23.md[DD5L]: F:2026-08-23 完成度审计：0821 各项的完成度核对结论 | R:code:docs/evidence/0821/p0-baseline.md | A:审计结论 | S:完成度须逐项核对
-p0-baseline.md[DD4M]: F:0821 P0 基线：起点的证据记录 | R:code:docs/evidence/0821/completion-audit-2026-08-23.md | A:基线证据 | S:-
-p1-program-coordinator.md[DD4M]: F:0821 P1 Program 协调人：协调职责的证据记录 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:-
-p2-cross-team-edge-2026-08-23.md[DD4M]: F:0821 P2 跨队边界（2026-08-23）：跨团队边界的证据记录 | R:code:docs/evidence/0821/p2-facts.md | A:证据记录 | S:-
-p2-facts.md[DD4M]: F:0821 P2 事实：P2 阶段的事实清单 | R:code:docs/evidence/0821/p0-baseline.md | A:事实清单 | S:事实须可复核
-p2-fan-in-claim-fence-2026-08-23.md[DD4M]: F:0821 P2 扇入认领围栏（2026-08-23）：扇入认领的围栏证据 | R:code:docs/evidence/0821/p2-facts.md | A:围栏证据 | S:认领围栏须防重复认领
-p3-attested-patch-ingress-2026-08-23.md[DD4M]: F:0821 P3 已证明补丁入口（2026-08-23）：补丁入口的证明证据 | R:code:docs/evidence/0821/p0-baseline.md | A:证明证据 | S:入口证明须可验证
-p3-collaboration-snapshots.md[DD4M]: F:0821 P3 协作快照：协作状态的快照证据 | R:code:docs/evidence/0821/p0-baseline.md | A:快照证据 | S:-
-p3-narrow-objective-2026-08-23.md[DD4M]: F:0821 P3 收窄目标（2026-08-23）：目标收窄的证据记录 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:-
-p3-retire-team-2026-08-23.md[DD4M]: F:0821 P3 团队退役（2026-08-23）：团队退役的证据记录 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:退役须显式记录
-p3-template-selection-2026-08-23.md[DD4M]: F:0821 P3 模板选择（2026-08-23）：模板选择的证据记录 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:-
-p4-startup-program-recovery.md[DD4M]: F:0821 P4 启动期 Program 恢复：冷启动恢复的证据记录 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:恢复须依持久事实
-p5-public-projection-boundary.md[DD4M]: F:0821 P5 公开投影边界：对外投影边界的证据记录 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:投影只暴露安全字段
-p6-real-qwen-e2e.md[DD4M]: F:0821 P6 真实 Qwen 端到端：真实模型的端到端证据 | R:code:docs/evidence/0821/p0-baseline.md | A:真实运行证据 | S:真实场景须单独授权
-strike-ledger.md[DD4M]: F:0821 记账账本：问题与整改的记账记录 | R:code:docs/evidence/0821/completion-audit-2026-08-23.md | A:记账条目 | S:每条须有处置结论
-
-===/<repository>/docs/evidence/0824/===
-narrow-control-admission.md[DD4M]: F:0824 收窄控制准入：控制平面准入的证据 | R:code:docs/evidence/0821/p0-baseline.md | A:证据记录 | S:-
-root-control-microturn-repair.md[DD4M]: F:0824 根控制微回合修复：根控制微回合问题的修复证据 | R:code:docs/evidence/0821/p0-baseline.md | A:修复证据 | S:修复须有测试支撑
-
-===/<repository>/docs/evidence/===
-agent-first-model-framework-v0.9.723.md[DD4M]: F:v0.9.723 Agent 优先模型框架的证据记录 | R:code:docs/README.md | A:版本化证据 | S:证据须可复核
-agent-first-model-framework-v0.9.724.md[DD4M]: F:v0.9.724 Agent 优先模型框架的证据记录 | R:code:docs/README.md | A:版本化证据 | S:证据须可复核
-agent-first-model-framework-v0.9.725.md[DD4M]: F:v0.9.725 Agent 优先模型框架的证据记录 | R:code:docs/README.md | A:版本化证据 | S:证据须可复核
-autonomous-collaboration-convergence-v0.9.713.md[DD4M]: F:v0.9.713 自治协作收敛的证据记录 | R:code:docs/README.md | A:版本化证据 | S:-
-autonomous-objective-runtime-v0.9.716.md[DD4M]: F:v0.9.716 自治目标运行时的证据记录 | R:code:docs/README.md | A:版本化证据 | S:-
-autonomous-objective-runtime-v0.9.717.md[DD4M]: F:v0.9.717 自治目标运行时的证据记录 | R:code:docs/README.md | A:版本化证据 | S:-
-autonomous-objective-runtime-v0.9.718.md[DD4M]: F:v0.9.718 自治目标运行时的证据记录 | R:code:docs/README.md | A:版本化证据 | S:-
-autonomous-progress-observation-v0.9.712.md[DD4M]: F:v0.9.712 自治进展观测：进展观测的证据记录 | R:code:docs/README.md | A:证据记录 | S:观测不得替代判定
-capability-modular-governance-v0.9.711-p0.md[DD4M]: F:v0.9.711 能力模块化治理 P0 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711-p1.md[DD4M]: F:v0.9.711 能力模块化治理 P1 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711-p2.md[DD4M]: F:v0.9.711 能力模块化治理 P2 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711-p3.md[DD4M]: F:v0.9.711 能力模块化治理 P3 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711-p4.md[DD4M]: F:v0.9.711 能力模块化治理 P4 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711-p5.md[DD4M]: F:v0.9.711 能力模块化治理 P5 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711-p6.md[DD4M]: F:v0.9.711 能力模块化治理 P6 证据 | R:code:docs/README.md | A:分阶段证据 | S:-
-capability-modular-governance-v0.9.711.md[DD4M]: F:v0.9.711 能力模块化治理总结证据 | R:code:docs/README.md | A:总结证据 | S:-
-collaboration-capacity-surface-v0.9.706.md[DD4M]: F:v0.9.706 协作容量表面的证据记录 | R:code:docs/README.md | A:证据记录 | S:-
-collaboration-execution-obligation-v0.9.713.md[DD4M]: F:v0.9.713 协作执行义务的证据记录 | R:code:docs/README.md | A:证据记录 | S:义务须可观测兑现
-collaboration-semantic-compiler-v0.9.705.md[DD4M]: F:v0.9.705 协作语义编译器的证据记录 | R:code:docs/README.md | A:证据记录 | S:-
-collaboration-semantic-harness-baseline-v0.9.704.md[DD4M]: F:v0.9.704 协作语义 Harness 基线证据 | R:code:docs/README.md | A:基线证据 | S:-
-collaboration-semantic-harness-v0.9.707.md[DD4M]: F:v0.9.707 协作语义 Harness 的证据记录 | R:code:docs/README.md | A:证据记录 | S:-
-framework-core-hardening-v0.9.708.md[DD4M]: F:v0.9.708 框架核心硬化的证据记录 | R:code:docs/README.md | A:证据记录 | S:-
-high-quality-collaboration-terminal-v0.9.710.md[DD4M]: F:v0.9.710 高质量协作终态的证据记录 | R:code:docs/README.md | A:证据记录 | S:终态须有物理闭包支撑
-provider-cache-economics-v0.9.715.md[DD4M]: F:v0.9.715 Provider 缓存经济性的证据记录 | R:code:docs/README.md | A:测量证据 | S:-
-provider-prompt-cache-hardening-v0.9.714.md[DD4M]: F:v0.9.714 Provider 提示缓存硬化的证据记录 | R:code:docs/README.md | A:测量证据 | S:-
-qwen38-large-scale-collaboration-v0.9.709.md[DD4M]: F:v0.9.709 Qwen3-8B 大规模协作的证据记录 | R:code:docs/README.md | A:真实模型证据 | S:真实场景须单独授权
 
 ===/<repository>/docs/operator/===
 README.md[DD4M]: F:运维文档入口：部署与运维操作说明 | R:- | A:操作说明 | S:操作须可回滚
@@ -1933,7 +1751,7 @@ environment-unblock-test.py[DQ6M]: F:环境解阻测试：验证环境阻塞的�
 full-regression.sh[DQ7L]: F:全量回归：运行完整回归测试集 | R:code:scripts/test/quick.sh | A:回归入口 | S:全量回归须全绿
 gateway-global-env-gate.test.mjs[DQ6M]: F:网关全局环境门测试：验证网关全局环境门禁 | R:code:scripts/test/gateway-global-env.sh | A:测试入口 | S:-
 gateway-global-env.sh[DQ6M]: F:网关全局环境门：校验网关的全局环境设置 | R:code:scripts/test/pg-test-env.sh | A:门禁入口 | S:-
-governance-gate.sh[DQ6M]: F:治理门：校验治理规则是否满足 | R:code:scripts/test/full-regression.sh | A:门禁入口 | S:治理违反须非零退出
+governance-gate.sh[DQ6M]: F:测试治理门：核对 workspace 版本、治理清单版本/发布权威/证据三处元数据一致，枚举每个 #[ignore] 测试并要求其 marker 映射到规范 runner，拒绝已退役的目录与文件名复用 | R:code:scripts/test/full-regression.sh,code:tests/test-governance/test-inventory.yaml | A:reject_matches/require_match 用 rg 扫描，read_metadata 读元数据；任一扫描出错即失败（rg 退出码非 0/1 视为错误而非无匹配） | S:rg 扫描出错不得当作无匹配放过，扫描失败与治理违反同样非零退出；#[ignore] 的 marker 必须命中规范 runner 列表（gateway-global-env / live-provider / postgres-contract / *-performance / performance/run.sh / reference-app*）；静态前置全过才调 Cargo
 inventory.sh[DQ6S]: F:测试清单：列出可用的测试脚本与分组 | R:code:scripts/test/quick.sh | A:清单入口 | S:-
 lark-live.sh[DQ6M]: F:Lark 真实集成测试 | R:code:scripts/test/public-search-live.sh | A:真实集成入口 | S:真实服务需授权
 live-isolated-secrets.sh[DQ6M]: F:真实隔离密钥：为隔离真实测试准备密钥 | R:code:scripts/test/live-isolated-secrets.sh | A:密钥准备 | S:密钥不得落盘暴露
