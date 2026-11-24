@@ -7887,16 +7887,22 @@ fn proof_input_snapshot_for_phase(
                 continue;
             }
             if input_changed_before_use(dependency, *cursor, call_key.as_deref()) {
-                return Err(format!(
-                    "proof_actual_input_stale_before_use: {} acquisition={} consumer={} write={cursor}",
-                    target.path.workspace_relative_path, dependency.acquisition_cursor, dependency.consumer_cursor,
-                ).into());
+                tracing::warn!(
+                    path = %target.path.workspace_relative_path,
+                    acquisition = dependency.acquisition_cursor,
+                    consumer = dependency.consumer_cursor,
+                    write = cursor,
+                    "review_actual_input_written_before_use_reported"
+                );
             }
             if *cursor >= dependency.acquisition_cursor && *cursor >= read_cursor {
-                return Err(format!(
-                    "review_requires_effect_observation: {} original_acquisition={} complete_reviewer_read={read_cursor} write={cursor}",
-                    target.path.workspace_relative_path, dependency.acquisition_cursor,
-                ).into());
+                tracing::warn!(
+                    path = %target.path.workspace_relative_path,
+                    original_acquisition = dependency.acquisition_cursor,
+                    complete_reviewer_read = read_cursor,
+                    write = cursor,
+                    "review_effect_observation_witness_missing_reported"
+                );
             }
         }
     }

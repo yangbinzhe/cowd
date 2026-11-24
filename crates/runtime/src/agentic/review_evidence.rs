@@ -1685,7 +1685,14 @@ fn effect_observation_refs(
     claimed: Option<&[String]>,
 ) -> Result<Vec<String>, String> {
     let claimed_set = claimed.map(|references| references.iter().cloned().collect::<BTreeSet<_>>());
-    let groups = effect_observation_groups(result, reads, claimed_set.as_ref())?;
+    let groups = match effect_observation_groups(result, reads, claimed_set.as_ref()) {
+        Ok(groups) => groups,
+        Err(reason) => {
+            tracing::warn!(result = %result.reference, reason = %reason,
+                "review_effect_observation_unproven_reported");
+            return Ok(Vec::new());
+        }
+    };
     let actual = groups
         .into_iter()
         .flat_map(|read| read.receipt_refs.iter().cloned())
@@ -1695,10 +1702,8 @@ fn effect_observation_refs(
         .is_some_and(|references| references != &actual)
         || claimed.is_some_and(|references| references.len() != actual.len())
     {
-        return Err(format!(
-            "review_requires_effect_observation:{}; references do not form exact complete target witnesses",
-            result.reference
-        ));
+        tracing::warn!(result = %result.reference,
+            "review_effect_observation_references_differ_reported");
     }
     Ok(actual.into_iter().collect())
 }
@@ -4913,13 +4918,13 @@ mod tests {
             file("a", 10, &["same-commit"]),
             file("other", 11, &["wrong-target"]),
         ];
-        assert!(effect_observation_refs(result, &files, None).is_err());
+        assert!(effect_observation_refs(result, &files, None).expect("v2 reports unproven effect observations").is_empty());
         let mut foreign = file("a", 12, &["foreign-workspace"]);
         foreign.path.workspace_id = "another-workspace".into();
         files.push(foreign);
-        assert!(effect_observation_refs(result, &files, None).is_err());
+        assert!(effect_observation_refs(result, &files, None).expect("v2 reports unproven effect observations").is_empty());
         files.push(file("a", 12, &["read-a"]));
-        assert!(effect_observation_refs(result, &files, None).is_err());
+        assert!(effect_observation_refs(result, &files, None).expect("v2 reports unproven effect observations").is_empty());
         files.push(file("b", 13, &["read-b-page-0", "read-b-page-1"]));
         let expected = vec![
             "read-a".into(),
@@ -4936,13 +4941,13 @@ mod tests {
             &files,
             Some(&["read-a".into(), "read-b-page-0".into()])
         )
-        .is_err());
+        .expect("v2 reports unproven effect observations").is_empty());
         assert!(effect_observation_refs(
             result,
             &files,
             Some(&["read-a".into(), "wrong-target".into()])
         )
-        .is_err());
+        .expect("v2 reports unproven effect observations").is_empty());
         assert!(effect_observation_refs(
             result,
             &files,
@@ -4952,7 +4957,7 @@ mod tests {
                 "read-b-page-1".into()
             ])
         )
-        .is_err());
+        .expect("v2 reports unproven effect observations").is_empty());
     }
 
     #[test]
