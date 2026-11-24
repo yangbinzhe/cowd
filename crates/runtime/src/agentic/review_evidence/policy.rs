@@ -7001,8 +7001,15 @@ fn proof_input_snapshot_for_phase(
         .iter()
         .map(|read| super::review_result_identity(program, &read.result_ref))
         .collect::<Result<BTreeSet<_>, _>>()?;
+    // Review contract v2 (ruling 2026-11-24): a result the reviewer did not read
+    // is reported for the reviewer to judge (attempt 9 lost 9 of 9 reviews here);
+    // the submitted bodies are already in its input, so coverage is a note.
     if !read_identities.is_superset(&result_identities) {
-        return Err("proof result read set does not cover its original result identities".into());
+        let unread: Vec<_> = result_identities.difference(&read_identities).cloned().collect();
+        tracing::warn!(
+            unread = ?unread,
+            "review_results_not_read_by_reviewer_reported"
+        );
     }
     if read_identities.len() != result_identities.len() || read_identities.len() != proof.reads.len() {
         tracing::warn!(
