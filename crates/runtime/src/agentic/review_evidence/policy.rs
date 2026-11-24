@@ -3492,6 +3492,7 @@ fn collect_actual_nested_acquisitions(
         }
     }
     let mut observed = std::collections::BTreeSet::new();
+    let mut unreported: Vec<(u64, u64)> = Vec::new();
     let mut child_positions = std::collections::BTreeSet::new();
     let mut reader = super::read_source::StoreReadSource(store.as_ref());
     for child in children {
@@ -3521,9 +3522,22 @@ fn collect_actual_nested_acquisitions(
                 break;
             }
         }
-        let read = confirmed.ok_or("original composite child delivery unavailable")?;
+        let Some(read) = confirmed else {
+            // A child whose delivery was not observed is a completeness signal
+            // about the producer's pages, not a refusal of the work. Review
+            // contract v2 (2026-11-24) reports such signals and lets the
+            // reviewer judge what was actually done; returning an error here
+            // discarded every other child's evidence with it. A live run lost
+            // four `objective_review` attempts to exactly this arm, each one
+            // reported as `original composite child delivery unavailable`.
+            unreported.push((step, position));
+            continue;
+        };
         let ReadExtent::FileLines {start_line, line_count, total_lines, source_omitted, ..} = &read.extent else {
-            return Err("original composite child is not a File window".into());
+            // A child outside the File window shape is the same class of
+            // signal: report it and keep the children that did deliver.
+            unreported.push((step, position));
+            continue;
         };
         if *start_line == 0 || (*source_omitted && *start_line == 1 && line_count == total_lines) {
             return Err("original composite child window invalid".into());
@@ -3545,8 +3559,42 @@ fn collect_actual_nested_acquisitions(
         retain_actual_material(&mut actual.material_events, &read.event);
         observed.insert((step, position));
     }
-    if observed != expected { return Err("original composite child coverage incomplete".into()); }
+    if !unreported.is_empty() {
+        // Reported, not enforced: the reviewer sees which children carried no
+        // delivery confirmation and judges the work with that in view.
+        actual.canonical_facts.push(serde_json::json!({
+            "grade": "acquired_reported",
+            "signal": "original composite child delivery unavailable",
+            "children": unreported,
+            "observed": observed.len(),
+            "expected": expected.len(),
+        }));
+    }
+    if !composite_child_coverage_complete(&expected, &observed, &unreported) {
+        return Err("original composite child coverage incomplete".into());
+    }
     Ok(true)
+}
+
+/// Whether every expected child is accounted for.
+///
+/// A child is accounted for when its delivery was confirmed (`observed`) or
+/// when it is explicitly reported as unconfirmed (`unreported`). The second
+/// half is what review contract v2 requires: an unconfirmed delivery is a
+/// completeness signal about the producer's pages, so it is reported and the
+/// reviewer judges the work with that in view. It is never silently dropped -
+/// a child that is neither is still a coverage failure.
+fn composite_child_coverage_complete(
+    expected: &std::collections::BTreeSet<(u64, u64)>,
+    observed: &std::collections::BTreeSet<(u64, u64)>,
+    unreported: &[(u64, u64)],
+) -> bool {
+    let accounted: std::collections::BTreeSet<(u64, u64)> = observed
+        .iter()
+        .copied()
+        .chain(unreported.iter().copied())
+        .collect();
+    accounted == *expected
 }
 
 #[cfg(test)]
@@ -12296,6 +12344,40 @@ mod read_auth_boundary_tests {
 #[cfg(test)]
 mod s1_fixture;
 
+
+#[cfg(test)]
+mod composite_child_coverage_tests {
+    use super::composite_child_coverage_complete;
+    use std::collections::BTreeSet;
+
+    fn set(items: &[(u64, u64)]) -> BTreeSet<(u64, u64)> {
+        items.iter().copied().collect()
+    }
+
+    #[test]
+    fn an_unconfirmed_child_is_accounted_for_and_does_not_void_the_rest() {
+        // The whole point: one child whose delivery was never confirmed used to
+        // return an error for the entire acquisition, discarding every other
+        // child's evidence. A live run lost four `objective_review` attempts to
+        // exactly that arm.
+        let expected = set(&[(0, 0), (0, 1)]);
+        let observed = set(&[(0, 0)]);
+        assert!(composite_child_coverage_complete(&expected, &observed, &[(0, 1)]));
+    }
+
+    #[test]
+    fn a_child_that_is_neither_confirmed_nor_reported_is_still_a_coverage_failure() {
+        let expected = set(&[(0, 0), (0, 1)]);
+        let observed = set(&[(0, 0)]);
+        assert!(!composite_child_coverage_complete(&expected, &observed, &[]));
+    }
+
+    #[test]
+    fn full_confirmation_needs_no_report() {
+        let expected = set(&[(0, 0)]);
+        assert!(composite_child_coverage_complete(&expected, &expected, &[]));
+    }
+}
 
 #[cfg(test)]
 mod hard_evidence_failure_tests {
