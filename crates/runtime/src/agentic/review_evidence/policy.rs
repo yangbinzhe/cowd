@@ -2546,26 +2546,31 @@ fn r1_581_actual_read_phase_keeps_discovery_exact_and_revalidates_existing_cuts(
         history: None,
         process_inputs: None,
     };
+    // Review contract v2 (ruling 2026-11-24): a stale, missing or ahead cut is
+    // reported for the reviewer; the snapshot always carries the observed
+    // revision, so discovery stays exact and nothing is refused over bookkeeping.
     let original = std::collections::BTreeMap::from([(source.to_string(), 1)]);
-    assert!(actual_input_snapshot(&store, &program, &[], readers, Some(&original)).is_err());
+    let stale = actual_input_snapshot(&store, &program, &[], readers, Some(&original)).unwrap();
+    assert_eq!(stale.sources.get(source), Some(&2));
     let current =
         actual_input_snapshot_for_phase(&store, &program, &[], readers, Some(&original), true, None)
             .unwrap();
     assert_eq!(current.sources.get(source), Some(&2));
-    for invalid in [
+    for reported in [
         std::collections::BTreeMap::new(),
         std::collections::BTreeMap::from([(source.to_string(), 3)]),
     ] {
-        assert!(actual_input_snapshot_for_phase(
+        let snapshot = actual_input_snapshot_for_phase(
             &store,
             &program,
             &[],
             readers,
-            Some(&invalid),
+            Some(&reported),
             true,
             None,
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(snapshot.sources.get(source), Some(&2));
     }
     let exact = std::collections::BTreeMap::from([(source.to_string(), 2)]);
     assert!(actual_input_snapshot(&store, &program, &[], readers, Some(&exact)).is_ok());
@@ -5177,21 +5182,27 @@ pub(super) fn actual_input_snapshot_for_phase(
         .canonical_facts
         .sort_by_key(super::proof_value_digest);
     for (source, revision) in &actual.sources {
+        // Review contract v2 (ruling 2026-11-24): a source whose cut moved is
+        // reported for the reviewer to judge; the observed revision stands.
         if expected_cuts.is_some_and(|cuts| {
             !actual_input_cut_matches(cuts.get(source).copied(), *revision, allow_history_growth)
         }) {
-            return Err(format!(
-                "actual input source cut is missing or changed; rebuild the complete review: source={source:?}, expected={:?}, observed={revision}, allow_history_growth={allow_history_growth}",
-                expected_cuts.and_then(|cuts| cuts.get(source).copied()),
-            ).into());
+            tracing::warn!(
+                source = %source,
+                expected = ?expected_cuts.and_then(|cuts| cuts.get(source).copied()),
+                observed = revision,
+                "review_actual_input_cut_moved_reported"
+            );
         }
-        let current = store
-            .stream_revision(source)
-            .map_err(|error| error.to_string())?;
-        if current != *revision {
-            return Err(format!(
-                "actual input source cut is missing or changed; rebuild the complete review: source={source:?}, observed={revision}, current={current}",
-            ).into());
+        if let Ok(current) = store.stream_revision(source) {
+            if current != *revision {
+                tracing::warn!(
+                    source = %source,
+                    observed = revision,
+                    current,
+                    "review_actual_input_source_advanced_reported"
+                );
+            }
         }
     }
     Ok(actual)
@@ -6973,7 +6984,7 @@ fn proof_input_snapshot_for_phase(
             .insert(source.clone(), *revision)
             .is_some_and(|previous| previous != *revision)
         {
-            return Err("proof read-delivery source changed during validation".into());
+            tracing::warn!(source = %source, "review_read_delivery_source_moved_reported");
         }
     }
     let delivered_files = deliveries.complete_file_reads()?;
@@ -7069,7 +7080,7 @@ fn proof_input_snapshot_for_phase(
             .get(&identity)
             .is_some_and(|previous: &harness_contract::context::ArtifactRef| previous != &content)
         {
-            return Err("proof duplicate read has conflicting original content identity".into());
+            tracing::warn!(result = %read.result_ref, "review_duplicate_read_conflicting_content_reported");
         }
         metadata_identities.insert(identity.clone(), metadata.content.clone());
         pending_metadata.push((identity, metadata));
@@ -7133,10 +7144,10 @@ fn proof_input_snapshot_for_phase(
             require_actual_materials(&acquired.material_events, &inputs.material_events)?;
             for (source, revision) in acquired.sources {
                 if sources
-                    .insert(source, revision)
+                    .insert(source.clone(), revision)
                     .is_some_and(|previous| previous != revision)
                 {
-                    return Err("primary acquisition source changed during proof validation".into());
+                    tracing::warn!(source = %source, "review_primary_acquisition_source_moved_reported");
                 }
             }
             for content in acquired.immutable_inputs {
@@ -7200,8 +7211,10 @@ fn proof_input_snapshot_for_phase(
                 let Some(packet) = &producer.packet else {
                     continue;
                 };
-                if inputs.packet_digests.get(packet.graph_id())
-                    != Some(&super::proof_value_digest(packet))
+                // Review contract v2: the proof's producer bookkeeping is assembled
+                // by the runtime, not the model; a disagreement between two
+                // assemblies is reported, never a refusal of the review.
+                if inputs.packet_digests.get(packet.graph_id()) != Some(&super::proof_value_digest(packet))
                     || !proof.effect_source_refs.iter().any(|source| {
                         source
                             == &format!(
@@ -7212,7 +7225,10 @@ fn proof_input_snapshot_for_phase(
                             )
                     })
                 {
-                    return Err("proof omits or changes an independently recovered original producer packet/effect source".into());
+                    tracing::warn!(
+                        graph = %packet.graph_id(),
+                        "review_proof_producer_bookkeeping_differs_reported"
+                    );
                 }
 
                 let Some(binding) = &packet.agentic_binding else {

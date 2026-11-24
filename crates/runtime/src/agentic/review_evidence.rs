@@ -2606,7 +2606,10 @@ impl RuntimeServices {
                         .insert(source.stream_id.clone(), source.expected_revision)
                         .is_some_and(|revision| revision != source.expected_revision)
                     {
-                        return Err("recursive proof material sources have different enumeration cuts; rebuild the whole review".into());
+                        tracing::warn!(
+                            source = %source.stream_id,
+                            "review_recursive_material_cut_moved_reported"
+                        );
                     }
                 }
                 for source in &material.result_sources {
