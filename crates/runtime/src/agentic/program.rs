@@ -245,7 +245,16 @@ impl AgenticProgramProjection {
             // Goal semantic changes are applied by Runtime's Goal owner in
             // the same ingress path. Program journals the action for causal
             // visibility but does not become a competing Objective writer.
-            AgentAction::ObjectiveUpdate(_) | AgentAction::ObjectiveReview(_) => {}
+            // The reviewer's physical attempt is not a semantic verdict: an
+            // applied Objective review releases it exactly like a Task review,
+            // so a completed review can never be settled as a failure and
+            // re-dispatched just because the worker exit is late.
+            AgentAction::ObjectiveUpdate(_) => {}
+            AgentAction::ObjectiveReview(_) => {
+                if let Some(execution_id) = envelope.actor.execution_id.as_deref() {
+                    super::work_market::release_objective_reviewer_attempt(self, execution_id);
+                }
+            }
             AgentAction::MembershipUpdate(input) => {
                 super::roster::apply_membership_update(self, envelope, input)
             }

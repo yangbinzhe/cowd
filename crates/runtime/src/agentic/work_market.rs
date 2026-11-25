@@ -855,6 +855,35 @@ pub(crate) fn apply_task_supersede(
 
 /// Withdrawal preserves the Task and all downstream dependency diagnostics.
 /// It never converts removal into a successful dependency result.
+/// An applied Objective review is the reviewer's semantic result. Its physical
+/// attempt is done exactly like a Task review's: release the attempt in the same
+/// projection step, clear the claim, and leave the ticket task Submitted (not
+/// Rework, which would re-dispatch a review that already committed). This runs
+/// before the worker exits, so the later exit settlement sees no registration
+/// and cannot turn a completed review into a retry.
+pub(crate) fn release_objective_reviewer_attempt(
+    projection: &mut AgenticProgramProjection,
+    execution_id: &str,
+) {
+    for task in projection.tasks.values_mut() {
+        if task.active_attempts.remove(execution_id).is_none() {
+            continue;
+        }
+        if task.claim_execution_id.as_deref() == Some(execution_id) {
+            task.claim_execution_id = None;
+            task.claimant = None;
+            task.claimed_at_ms = None;
+            task.lease_expires_at_ms = None;
+        }
+        if task.status == AgenticTaskStatus::Claimed {
+            task.status = AgenticTaskStatus::Submitted;
+        }
+        if task.pending_retirement.is_some() {
+            finalize_pending_retirement(task);
+        }
+    }
+}
+
 pub(crate) fn apply_task_withdraw(
     projection: &mut AgenticProgramProjection,
     envelope: &AgentActionEnvelope,
