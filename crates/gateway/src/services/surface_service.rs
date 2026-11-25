@@ -662,11 +662,27 @@ mod tests {
         let connector_dir = root.join("feishu-bitable");
         fs::create_dir_all(&connector_dir).unwrap();
         let sidecar = connector_dir.join("cowd-edge-fixture-source");
+        // The Surface mailbox is matched by request id, so the connector must
+        // echo the id it was sent instead of a fixed literal.
         fs::write(
             &sidecar,
-            r#"#!/usr/bin/env sh
-read _line
-printf '%s\n' '{"type":"ok","id":"reply","payload":{"status":"ok","source_batch":{"adapter_id":"feishu_bitable","resource_ref":"feishu-bitable://app/table","table":"orders","schema":{"table_name":"orders","fields":[{"name":"sku","data_type":"string","nullable":false}],"primary_key":[]},"rows":[{"sku":"A1"}],"cursor":{"offset":0,"limit":100,"next_offset":null},"row_count":1,"checksum":"fixture","truncated":false}}}'
+            r#"#!/usr/bin/env python3
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"type": "ok", "id": request.get("id", "reply"), "payload": {
+    "status": "ok",
+    "source_batch": {
+        "adapter_id": "feishu_bitable",
+        "resource_ref": "feishu-bitable://app/table",
+        "table": "orders",
+        "schema": {"table_name": "orders", "fields": [{"name": "sku", "data_type": "string", "nullable": False}], "primary_key": []},
+        "rows": [{"sku": "A1"}],
+        "cursor": {"offset": 0, "limit": 100, "next_offset": None},
+        "row_count": 1,
+        "checksum": "fixture",
+        "truncated": False,
+    },
+}}))
 "#,
         )
         .unwrap();

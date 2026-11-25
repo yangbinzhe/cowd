@@ -766,7 +766,17 @@ impl MissionService {
         let reached_cursor = batches
             .last()
             .map_or(from_cursor, |batch| batch.commit_cursor);
-        if batches.len() == MAX_COMMITS && reached_cursor < snapshot.cursor {
+        // The reader applies its own page cap, which can be lower than
+        // MAX_COMMITS (it is 100 today), so `batches.len() == MAX_COMMITS`
+        // never detects truncation and a 10k-commit gap degraded into a
+        // huge delta instead of a resync request. Ask once whether anything
+        // remains after the last returned commit: if so the page was cut.
+        if reached_cursor < snapshot.cursor
+            && !self
+                .events()
+                .events_after_cursor(reached_cursor, 1)?
+                .is_empty()
+        {
             return Ok(resync_delta(from_cursor, from_revision, &snapshot));
         }
         let mut domains = BTreeSet::new();
@@ -1726,9 +1736,13 @@ mod tests {
 
         service
             .events()
+            // The summary cache subscribes to durable commits, not to a
+            // particular scope. Graph-scope streams now accept only typed
+            // ExecutionGraphEvent content, so this synthetic liveness row
+            // rides the Session stream instead.
             .append_fixture(runtime::RuntimeEventInput {
-                stream_id: "mission-live-projection".to_string(),
-                scope: runtime::RuntimeEventScope::ExecutionGraph,
+                stream_id: "session:mission-live-projection".to_string(),
+                scope: runtime::RuntimeEventScope::Session,
                 kind: "execution.node.running.v1".to_string(),
                 status: Some("running".to_string()),
                 actor: Some("test".to_string()),

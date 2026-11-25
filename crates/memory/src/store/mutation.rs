@@ -625,7 +625,7 @@ pub fn read_lifecycle_history(
     let events: Vec<MemoryLifecycleEvent> = raw
         .map(serde_json::from_str)
         .transpose()
-        .map_err(MemoryError::Serialisation)?
+        .map_err(|error| MemoryError::Store(format!("decode lifecycle history: {error}")))?
         .unwrap_or_default();
     let mut previous = None;
     for event in &events {
