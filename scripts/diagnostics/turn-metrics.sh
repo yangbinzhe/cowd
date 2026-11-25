@@ -11,7 +11,7 @@
 set -euo pipefail
 
 db="${1:?usage: turn-metrics.sh <database> [container]}"
-container="${2:-cowd-live-pg-031412}"
+container="${2:-cowd-eval-pg}"
 
 q() {
   docker exec "$container" psql -U postgres -d "$db" -t -A -F'|' -c "$1"
