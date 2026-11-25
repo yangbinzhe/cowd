@@ -1119,6 +1119,26 @@ providers:
         let invalid_config_home = invalid_root.join("home");
         std::fs::create_dir_all(&invalid_workspace).unwrap();
         std::fs::create_dir_all(&invalid_config_home).unwrap();
+        // The process must be able to start from a valid config; the reload
+        // then observes a file that has since become invalid. Writing the
+        // broken config before startup would make ConfigLoader refuse to boot
+        // and never reach the reload contract under test.
+        std::fs::write(
+            invalid_config_home.join("config.yaml"),
+            r#"
+model: "reload-model"
+providers:
+  reload:
+    base_url: "https://reload.example/v1"
+    api_key: "reload-secret-key"
+    models: ["reload-model", "reload-fast"]
+    protocol: "completions"
+"#,
+        )
+        .unwrap();
+
+        let invalid_state =
+            test_state_with_workspace(invalid_workspace, invalid_config_home.clone());
         std::fs::write(
             invalid_config_home.join("config.yaml"),
             r#"
@@ -1132,8 +1152,6 @@ providers:
 "#,
         )
         .unwrap();
-
-        let invalid_state = test_state_with_workspace(invalid_workspace, invalid_config_home);
         let invalid_registry = invalid_state
             .services
             .runtime
