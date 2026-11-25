@@ -889,7 +889,10 @@ impl GatewayToolExecutor {
                         // the generic wording alone hides the only
                         // actionable fact the run can report.
                         return Err(ToolError::unknown_with_agent_batch(
-                            &batch_member_error_message(&error.to_string()),
+                            &batch_member_error_message(
+                                &error.to_string(),
+                                &original_members.iter().map(|(member_index, _)| *member_index).collect::<Vec<_>>(),
+                            ),
                             carrier,
                         ));
                     }
@@ -2518,8 +2521,21 @@ mod unified_read_tests {
 /// The outer message of a failed batch member: the generic wording plus the
 /// member's own error, so a run reports the cause instead of the wrapper.
 /// The member's error text is carried verbatim; nothing here interprets it.
-pub(crate) fn batch_member_error_message(detail: &str) -> String {
-    format!("original batch has committed or unresolved members: {detail}")
+pub(crate) fn batch_member_error_message(detail: &str, committed_members: &[usize]) -> String {
+    if committed_members.is_empty() {
+        return format!("original batch has committed or unresolved members: {detail}");
+    }
+    // A model that only learns "some member failed" re-issues the whole batch and
+    // re-publishes work the owner already committed. Naming the committed indices
+    // is the one fact that lets it continue from the right member instead.
+    let listed = committed_members
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "original batch has committed member(s) [{listed}]; do not re-issue them. {detail}"
+    )
 }
 
 #[cfg(test)]
@@ -2532,6 +2548,7 @@ mod batch_member_error_tests {
     fn the_outer_message_carries_the_member_error() {
         let message = batch_member_error_message(
             "original_effect_admission_missing tool_use_id=call-1 effect_key=key-1",
+            &[],
         );
         assert!(
             message.contains("original batch has committed or unresolved members"),
@@ -2544,6 +2561,27 @@ mod batch_member_error_tests {
         );
     }
 
+    /// A committed member that the message omits forces the model to re-issue the
+    /// whole batch, which re-publishes work the owner already owns.
+    #[test]
+    fn the_outer_message_names_the_committed_member_indices() {
+        let message = batch_member_error_message("member 2 refused", &[0, 1]);
+        assert!(message.contains("[0, 1]"), "{message}");
+        assert!(message.contains("do not re-issue"), "{message}");
+        assert!(message.contains("member 2 refused"), "{message}");
+    }
+
+    /// With no committed member there is no index to name and no instruction to
+    /// give, so the message keeps its original shape.
+    #[test]
+    fn the_outer_message_stays_generic_without_committed_members() {
+        let message = batch_member_error_message("solo refusal", &[]);
+        assert!(
+            message == "original batch has committed or unresolved members: solo refusal",
+            "{message}"
+        );
+    }
+
     /// A member error with no typed failure renders as its bare message, and
     /// the outer wrapper must still carry it. This is the shape the admission
     /// refusals take today.
@@ -2552,7 +2590,7 @@ mod batch_member_error_tests {
         let member = runtime::ToolError::unknown(
             "original_effect_admission_missing tool_use_id=call-1 effect_key=key-1 attempt=2",
         );
-        let message = batch_member_error_message(&member.to_string());
+        let message = batch_member_error_message(&member.to_string(), &[]);
         assert!(message.contains("original_effect_admission_missing"), "{message}");
         assert!(message.contains("tool_use_id=call-1"), "{message}");
         assert!(message.contains("attempt=2"), "{message}");
@@ -2572,7 +2610,7 @@ mod batch_member_error_tests {
                 Vec::new(),
             ),
         );
-        let message = batch_member_error_message(&member.to_string());
+        let message = batch_member_error_message(&member.to_string(), &[]);
         assert!(message.contains("original batch has committed or unresolved members"), "{message}");
         assert!(
             message.contains("original_effect_admission_missing")

@@ -281,9 +281,21 @@ fn persist_observation(
         ResourceAdmissionObservationStatus::Deferred => "deferred",
         ResourceAdmissionObservationStatus::Overloaded => "overloaded",
     };
+    let stream_id = format!("resource-admission:{}", observation.request_id);
+    // A request that is still waiting is republished on every scheduling pass, and
+    // each republication reaches this function through its own wake. The stream is
+    // one request's state machine, so the current state is the last event on it: a
+    // record that repeats that state carries nothing and only inflates the trail.
+    if let Ok(Some(latest)) = store.latest_for_stream(&stream_id) {
+        if latest.kind == format!("resource.admission.{state}")
+            && latest.status.as_deref() == Some(state)
+        {
+            return Ok(());
+        }
+    }
     store
         .append(RuntimeEventInput {
-            stream_id: format!("resource-admission:{}", observation.request_id),
+            stream_id,
             scope: RuntimeEventScope::Schedule,
             kind: format!("resource.admission.{state}"),
             status: Some(state.to_string()),

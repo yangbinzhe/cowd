@@ -1382,6 +1382,7 @@ struct ModelStreamReducer {
     synthetic_index: u32,
     text: String,
     public_reasoning: String,
+    last_public_action_summary: Option<String>,
     private_reasoning: String,
     signature: String,
     calls: Vec<ModelToolCall>,
@@ -1604,6 +1605,7 @@ impl ModelStreamReducer {
             synthetic_index: u32::MAX,
             text: String::new(),
             public_reasoning: String::new(),
+            last_public_action_summary: None,
             private_reasoning: String::new(),
             signature: String::new(),
             calls: Vec::new(),
@@ -2034,6 +2036,9 @@ impl ModelStreamReducer {
         if summary.is_empty() {
             return Ok(());
         }
+        if self.last_public_action_summary.as_deref() == Some(summary.as_str()) {
+            return Ok(());
+        }
         let index = self.next_synthetic_index();
         self.start_item(
             index,
@@ -2041,6 +2046,7 @@ impl ModelStreamReducer {
             AssistantItemKind::PublicReasoning,
         );
         self.append_public_delta(index, &summary, true);
+        self.last_public_action_summary = Some(summary);
         Ok(())
     }
 
