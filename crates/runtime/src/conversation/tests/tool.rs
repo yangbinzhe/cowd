@@ -58,7 +58,6 @@ pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState
         terminal_override: None,
         delivery_envelope: None,
         terminal_presentation: None,
-        terminal_commit_owner: None,
         staged_terminal: None,
         authenticated_terminal_owner: None,
         last_verified_progress: false,
@@ -2274,24 +2273,20 @@ fn collaboration_team_slots_are_independent_of_tool_capacity() {
 
 #[test]
 fn terminal_commit_state_is_owned_by_the_exact_synthesize_attempt() {
-    let owner = ("graph:synthesize".to_string(), 2);
+    // Ownership and the staged payload are one value, so an attempt can only
+    // observe a terminal it staged at its own attempt number. The test that
+    // used to pin the plain owner tuple now pins the same invariant on the
+    // owned value that replaced it.
+    let staged = crate::host::StagedTerminal {
+        node_id: "graph:synthesize".to_string(),
+        attempt: 2,
+        answer: "the work is done".to_string(),
+        completion: harness_contract::goal::GoalCompletion::Satisfied,
+    };
 
-    assert!(terminal_commit_owned_by(
-        Some(&owner),
-        "graph:synthesize",
-        2
-    ));
-    assert!(!terminal_commit_owned_by(None, "graph:synthesize", 2));
-    assert!(!terminal_commit_owned_by(
-        Some(&owner),
-        "graph:post-input-replan",
-        2
-    ));
-    assert!(!terminal_commit_owned_by(
-        Some(&owner),
-        "graph:synthesize",
-        3
-    ));
+    assert!(staged.owned_by("graph:synthesize", 2));
+    assert!(!staged.owned_by("graph:post-input-replan", 2));
+    assert!(!staged.owned_by("graph:synthesize", 3));
 }
 
 #[test]

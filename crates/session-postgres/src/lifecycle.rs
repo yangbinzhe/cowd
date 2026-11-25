@@ -661,11 +661,14 @@ impl PostgresSessionStore {
         let now_ms = to_u64_i64(now_ms, "manifest rebuild time")?;
         transaction
             .execute(
+                // The sequence trigger advances this column with GREATEST;
+                // a rebuild must obey the same monotonicity or it can write a
+                // cursor back to a value the trigger already passed.
                 "UPDATE session_recovery_manifest
-                    SET event_cursor=COALESCE((
+                    SET event_cursor=GREATEST(event_cursor, COALESCE((
                             SELECT MAX(sequence)+1 FROM session_events
                              WHERE session_id=$1
-                        ),0),
+                        ),0)),
                         latest_checkpoint_sequence=(
                             SELECT MAX(sequence) FROM session_events
                              WHERE session_id=$1

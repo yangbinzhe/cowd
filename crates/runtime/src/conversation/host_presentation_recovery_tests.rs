@@ -2209,7 +2209,6 @@ fn publication_state(session_id: &str, goal_id: &str) -> TurnGraphState {
         terminal_override: None,
         delivery_envelope: None,
         terminal_presentation: None,
-        terminal_commit_owner: None,
         staged_terminal: None,
         authenticated_terminal_owner: None,
         

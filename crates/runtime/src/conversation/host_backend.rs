@@ -13630,7 +13630,6 @@ mod closed_host_continuity_475_tests {
             terminal_override: None,
             delivery_envelope: None,
             terminal_presentation: None,
-            terminal_commit_owner: None,
             staged_terminal: None,
             authenticated_terminal_owner: None,
             last_verified_progress: false,

@@ -9,8 +9,13 @@
 //! no terminal turn result", because the summary slot happened to be the one
 //! copy nobody wrote.
 //!
-//! This record is the one place a turn's terminal is written and the one place
-//! it is read. Everything else is a projection of it.
+//! This record is today a **diagnostic** of the committed terminal, not the
+//! authority: the terminal authority is the session terminal outbox row, whose
+//! fence and CAS are what the runtime actually gates on. The record is written
+//! once per (graph, turn) and read by the missing-terminal report in `host.rs`,
+//! so a turn that recorded a terminal can never be reported as having none.
+//! Promoting it to the authority (and demoting the summary slot) is v0.10.60
+//! work; until then it must not claim to be the one reader of everything.
 
 use std::sync::Arc;
 

@@ -885,7 +885,6 @@ fn prepare_turn_graph_state(
         terminal_override: None,
         delivery_envelope: None,
         terminal_presentation: None,
-        terminal_commit_owner: None,
         staged_terminal: None,
         authenticated_terminal_owner: None,
         last_verified_progress: false,
@@ -2140,6 +2139,7 @@ where
         if let Some(error) = state.failure.take() {
             return Err(RuntimeError::new(error));
         }
+        let turn_id_for_terminal_record = state.turn_id.clone();
         let summary = if let Some(summary) = state.summary.take() {
             *summary
         } else {
@@ -2181,8 +2181,26 @@ where
                 })
                 .collect::<Vec<_>>()
                 .join(",");
+            // This is the one place a missing terminal is reported, so it is
+            // also the one place the durable terminal record must be read.
+            // Without a reader the record is a slot with a writer and no
+            // consumer: a turn that did record a terminal would still be
+            // described as having none, and a publish failure would stay
+            // invisible.
+            let terminal_record = crate::conversation::turn_terminal_record::recorded(
+                services.event_store(),
+                &graph_id,
+                &turn_id_for_terminal_record,
+            )
+            .map(|record| {
+                record.map_or_else(
+                    || "absent".to_string(),
+                    |record| format!("recorded:{:?}", record.completion),
+                )
+            })
+            .unwrap_or_else(|error| format!("unreadable:{error}"));
             return Err(RuntimeError::new(format!(
-                "execution graph produced no terminal turn result; graph={graph_id}; nodes=[{statuses}]"
+                "execution graph produced no terminal turn result; graph={graph_id}; terminal_record={terminal_record}; nodes=[{statuses}]"
             )));
         };
         let projection = services
@@ -4864,6 +4882,28 @@ fn conversation_retarget_does_not_promote_non_authorizing_scopes() {
     }
 }
 
+/// The terminal one Synthesize attempt staged, together with the attempt
+/// that owns it.
+///
+/// Ownership and payload are ONE value on purpose. They used to be two
+/// parallel `Option`s whose clear points diverged - three for the payload and
+/// six for the owner - which left windows where an attempt still owned a
+/// terminal whose answer it could no longer read. A single value means the
+/// only way to drop ownership is to drop the terminal.
+#[derive(Clone, Debug)]
+pub(crate) struct StagedTerminal {
+    pub(crate) node_id: String,
+    pub(crate) attempt: u32,
+    pub(crate) answer: String,
+    pub(crate) completion: GoalCompletion,
+}
+
+impl StagedTerminal {
+    pub(crate) fn owned_by(&self, node_id: &str, attempt: u32) -> bool {
+        self.node_id == node_id && self.attempt == attempt
+    }
+}
+
 pub(crate) struct TurnGraphState {
     evaluation_scope_rejections: u8,
     content: String,
@@ -4931,7 +4971,6 @@ pub(crate) struct TurnGraphState {
     /// crosses the final-answer barrier; its `after_commit` must not consume
     /// another attempt's terminal state or require an answer that was never
     /// staged.
-    terminal_commit_owner: Option<(String, u32)>,
     /// The terminal a Synthesize node staged, before the turn published it.
     ///
     /// Staging and publishing happen at different moments: the synthesize node
@@ -4939,7 +4978,7 @@ pub(crate) struct TurnGraphState {
     /// Merging the two made the synthesize node read a summary that could not
     /// exist yet, and every attempt failed with "Synthesize terminal has no
     /// original answer".
-    staged_terminal: Option<(String, GoalCompletion)>,
+    staged_terminal: Option<StagedTerminal>,
     authenticated_terminal_owner: Option<Arc<crate::execution_core::services::OriginalTerminalCommitOwner>>,
     last_verified_progress: bool,
     /// Consecutive model steps with no new Runtime-verified evidence or state

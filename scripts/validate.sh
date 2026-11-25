@@ -204,6 +204,11 @@ run_contract() {
   run_step cargo_check_workspace cargo check --workspace --all-targets
   run_step cargo_test_boundary_workspace cargo test --workspace --all-targets \
     --exclude gateway --exclude runtime --exclude memory --exclude tui
+  # The workspace run above deliberately excludes the two largest crates;
+  # without these two steps the contract lane never executes the runtime or
+  # gateway suites, so a contract-lane pass says nothing about the core.
+  run_step cargo_test_runtime_lib cargo test -p runtime --lib
+  run_step cargo_test_gateway_lib cargo test -p gateway --lib
   run_step static_architecture_boundaries bash scripts/architecture/check-boundaries.sh
   run_step cargo_test_runtime_architecture cargo test -p runtime --test runtime_module_architecture
   run_step test_governance bash scripts/test/governance-gate.sh

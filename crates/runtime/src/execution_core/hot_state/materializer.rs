@@ -43,7 +43,7 @@ impl DerivedMaterializer {
     ) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<DerivedMaterialization>(capacity);
         let latest_enqueued = Arc::new(Mutex::new(HashMap::<String, u64>::new()));
-        let materialized = Arc::new(RwLock::new(HashMap::new()));
+        let materialized = Arc::new(RwLock::new(HashMap::<String, DerivedMaterialization>::new()));
         let pending = Arc::new(AtomicUsize::new(0));
         let latest_commit_cursor = Arc::new(AtomicU64::new(0));
         let worker_latest = Arc::clone(&latest_enqueued);
@@ -66,7 +66,20 @@ impl DerivedMaterializer {
                         .get(&key)
                         .copied()
                         .unwrap_or_default();
-                    if revision < current {
+                    // `latest_enqueued` drops a key once its item is
+                    // materialized, so a late older item sees the queue as
+                    // empty and would overwrite the newer projection. Compare
+                    // against the value actually materialized, not the queue.
+                    let materialized_revision = {
+                        let materialized = worker_materialized
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        materialized
+                            .get(&key)
+                            .map(|existing| existing.revision)
+                            .unwrap_or_default()
+                    };
+                    if revision < current || revision < materialized_revision {
                         worker_metrics.materializer_coalesced();
                         continue;
                     }

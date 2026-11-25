@@ -745,23 +745,22 @@ where
                     None,
                 )
             } else {
-                if !terminal_commit_owned_by(
-                    state.terminal_commit_owner.as_ref(),
-                    &ticket.node_id,
-                    ticket.attempt,
-                ) {
-                    return Err("Synthesize terminal has no original staging owner".into());
-                }
-                let answer = state.staged_terminal.as_ref().map(|(answer, _)| answer)
-                    .ok_or("Synthesize terminal has no original answer")?;
+                // One value carries both the payload and the ownership that
+                // staged it, so an attempt can never read a terminal it no
+                // longer owns (or own one whose answer is gone).
+                let staged = state
+                    .staged_terminal
+                    .as_ref()
+                    .filter(|staged| staged.owned_by(&ticket.node_id, ticket.attempt))
+                    .ok_or("Synthesize terminal has no original staging owner")?;
                 let message = ConversationMessage::assistant(vec![ContentBlock::Text {
-                    text: answer.clone(),
+                    text: staged.answer.clone(),
                 }]);
                 (
                     state.session_id.clone(),
                     state.turn_id.clone(),
                     vec![synthesize_message_value(&message)],
-                    state.staged_terminal.as_ref().map(|(_, completion)| *completion),
+                    Some(staged.completion),
                 )
             }
         };
@@ -825,7 +824,7 @@ where C: ApiClient + Send + Sync + 'static, T: ToolExecutor {
         let (session, turn, goal, iteration) = {
             let state = state.lock().await;
             if state.authenticated_terminal_owner.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &owner))
-                || !terminal_commit_owned_by(state.terminal_commit_owner.as_ref(), &ticket.node_id, ticket.attempt)
+                || !state.staged_terminal.as_ref().is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt))
             { return Err("original Synthesize state owner differs".into()); }
             (state.session_id.clone(), state.turn_id.clone(), state.goal_id.clone(), state.iterations)
         };
@@ -842,7 +841,7 @@ where C: ApiClient + Send + Sync + 'static, T: ToolExecutor {
         backend.stage_terminal_publication(ticket, &mut candidate).await?;
         let state = state.lock().await;
         if state.authenticated_terminal_owner.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &owner))
-            || !terminal_commit_owned_by(state.terminal_commit_owner.as_ref(), &ticket.node_id, ticket.attempt)
+            || !state.staged_terminal.as_ref().is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt))
             || state.session_id != session || state.turn_id != turn
         { return Err("original Synthesize state changed during retry preparation".into()); }
         candidate.original_terminal_owner = original.original_terminal_owner.clone();
@@ -861,13 +860,12 @@ where C: ApiClient + Send + Sync + 'static, T: ToolExecutor {
         let mut retired = self.retired.lock().map_err(|_| "original prepared artifact custody unavailable")?;
         if retired.transferred { return Ok(()); }
         if state.authenticated_terminal_owner.as_ref().is_none_or(|current| !Arc::ptr_eq(current, &owner))
-            || !terminal_commit_owned_by(state.terminal_commit_owner.as_ref(), &ticket.node_id, ticket.attempt)
+            || !state.staged_terminal.as_ref().is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt))
         { return Err("original terminal owner changed before retry commit".into()); }
         retired.artifact = state.pending_terminal_artifact.take();
         state.authenticated_terminal_owner = None;
         state.delivery_envelope = None;
         state.terminal_presentation = None;
-        state.terminal_commit_owner = None;
         state.staged_terminal = None;
         retired.transferred = true;
         Ok(())
@@ -3126,8 +3124,12 @@ where
             let mut state = self.state.lock().await;
             state.delivery_envelope = Some(envelope.clone());
             state.terminal_presentation = presentation.clone();
-            state.terminal_commit_owner = Some((ticket.node_id.clone(), ticket.attempt));
-            state.staged_terminal = Some((final_answer.clone(), completion));
+            state.staged_terminal = Some(crate::host::StagedTerminal {
+                node_id: ticket.node_id.clone(),
+                attempt: ticket.attempt,
+                answer: final_answer.clone(),
+                completion,
+            });
 
             // The observer for "the model stopped acting and started restating".
             //
@@ -3454,10 +3456,10 @@ where
             Ok(waited) => waited,
             Err(error) => {
                 let mut state = self.state.lock().await;
-                if terminal_commit_owned_by(state.terminal_commit_owner.as_ref(), &ticket.node_id, ticket.attempt) {
+                if state.staged_terminal.as_ref().is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt)) {
                     state.delivery_envelope = None;
                     state.terminal_presentation = None;
-                    state.terminal_commit_owner = None;
+                    state.staged_terminal = None;
                 }
                 return Err(error);
             }
@@ -3465,12 +3467,11 @@ where
         if waited {
             {
                 let mut state = self.state.lock().await;
-                if !terminal_commit_owned_by(state.terminal_commit_owner.as_ref(), &ticket.node_id, ticket.attempt) {
+                if !state.staged_terminal.as_ref().is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt)) {
                     return Err("original terminal presentation owner changed while waiting".into());
                 }
                 state.delivery_envelope = None;
                 state.terminal_presentation = None;
-                state.terminal_commit_owner = None;
                 state.staged_terminal = None;
             }
             let iteration = self.state.lock().await.iterations;
@@ -3859,8 +3860,8 @@ where
             None => {
                 let state = self.state.lock().await;
                 committed_terminal_publication(
-                    state.staged_terminal.as_ref().map(|(answer, _)| answer.clone()),
-                    state.staged_terminal.as_ref().map(|(_, completion)| *completion),
+                    state.staged_terminal.as_ref().map(|staged| staged.answer.clone()),
+                    state.staged_terminal.as_ref().map(|staged| staged.completion),
                 )
             }
         };
@@ -3880,17 +3881,16 @@ where
         }
         let (recovering, already_finalized) = {
             let state = self.state.lock().await;
-            let owns = terminal_commit_owned_by(
-                state.terminal_commit_owner.as_ref(),
-                &ticket.node_id,
-                ticket.attempt,
-            );
-            if state.terminal_commit_owner.is_some() && !owns {
+            let owns = state
+                .staged_terminal
+                .as_ref()
+                .is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt));
+            if state.staged_terminal.is_some() && !owns {
                 return Err("Synthesize publication conflicts with another active terminal".into());
             }
             if owns
-                && (state.staged_terminal.as_ref().map(|(answer, _)| answer) != Some(&final_answer)
-                    || state.staged_terminal.as_ref().map(|(_, completion)| *completion) != Some(terminal_completion))
+                && (state.staged_terminal.as_ref().map(|staged| &staged.answer) != Some(&final_answer)
+                    || state.staged_terminal.as_ref().map(|staged| staged.completion) != Some(terminal_completion))
             {
                 return Err("Synthesize cached terminal diverges from original publication".into());
             }
@@ -4105,7 +4105,7 @@ where
                 let _ = crate::conversation::turn_terminal_record::publish(
                     self.services.event_store(),
                     &crate::conversation::turn_terminal_record::TurnTerminalRecord {
-                        graph_id: state.session_id.clone(),
+                        graph_id: ticket.graph_id.clone(),
                         turn_id: state.turn_id.clone(),
                         answer: published.0.clone(),
                         completion: published.1,
@@ -4114,7 +4114,6 @@ where
                     },
                 );
             }
-            state.terminal_commit_owner = None;
             state.terminal_notify.notify_one();
         }
         Ok(())
@@ -4122,18 +4121,17 @@ where
     async fn after_abort(&self, ticket: &NodeExecutionTicket, reason: &str) -> Result<(), String> {
         let presentation = {
             let mut state = self.state.lock().await;
-            let owns_terminal_commit = terminal_commit_owned_by(
-                state.terminal_commit_owner.as_ref(),
-                &ticket.node_id,
-                ticket.attempt,
-            );
+            let owns_terminal_commit = state
+                .staged_terminal
+                .as_ref()
+                .is_some_and(|staged| staged.owned_by(&ticket.node_id, ticket.attempt));
             let presentation = if owns_terminal_commit {
                 state.terminal_presentation.take()
             } else {
                 None
             };
             if owns_terminal_commit {
-                state.terminal_commit_owner = None;
+                state.staged_terminal = None;
                 // A streamed narrator attempt that did not reach the graph
                 // commit boundary is no longer reusable. Do not let an abort
                 // from a sibling Synthesize node erase this owner's cache.
@@ -4175,7 +4173,7 @@ where
         let mut state = self.state.lock().await;
         state.delivery_envelope = None;
         state.terminal_presentation = None;
-        state.terminal_commit_owner = None;
+        state.staged_terminal = None;
     }
 
     /// `Finalizing` is a one-way terminal-preparation live status. Publish it
@@ -4455,15 +4453,6 @@ pub(super) fn root_terminal_owned_elsewhere(
     Ok(agentic_supervisor)
 }
 
-pub(super) fn terminal_commit_owned_by(
-    owner: Option<&(String, u32)>,
-    node_id: &str,
-    attempt: u32,
-) -> bool {
-    owner.is_some_and(|(owner_node_id, owner_attempt)| {
-        owner_node_id == node_id && *owner_attempt == attempt
-    })
-}
 
 pub(super) fn user_facing_blocked_answer(raw: &str, language: &str) -> String {
     let normalized = raw.to_ascii_lowercase();
