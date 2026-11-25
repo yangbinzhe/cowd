@@ -12,6 +12,9 @@ pub(crate) mod continuation;
 pub(crate) mod coordination;
 #[cfg(feature = "test-fixtures")]
 mod coordination_test_fixtures;
+#[cfg(test)]
+#[path = "chain_facts_tests.rs"]
+mod chain_facts_tests;
 pub(crate) mod execution;
 mod ingress;
 #[cfg(test)]

@@ -950,6 +950,23 @@ impl AgentRuntimeBackend for InProcessAgentWorker {
                     .unwrap_or_else(|| "delegated Agent failed".to_string()),
             ),
         }
+        if let Some(binding) = packet.agentic_binding.as_ref() {
+            let reason = format!(
+                "agent terminal {status:?}; the attempt it owned must not outlive it: {}",
+                failure.clone().unwrap_or_default()
+            );
+            if let Err(error) = services
+                .settle_agent_attempt_at_terminal(binding, packet.run_id(), &reason)
+                .await
+            {
+                tracing::warn!(
+                    target: "cowd::agentic",
+                    run_id = packet.run_id(),
+                    %error,
+                    "the attempt this Agent owned was not settled at its terminal"
+                );
+            }
+        }
         drop(child_execution_scope);
         drop(active_run_cleanup);
         Ok(AgentReturnPacket {

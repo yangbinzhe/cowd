@@ -341,6 +341,73 @@ fn runtime_supervisor_actor(
 }
 
 impl RuntimeServices {
+    /// End the Program attempt an Agent owned when that Agent reached a terminal.
+    ///
+    /// A delegated attempt is removed from `active_attempts` only by a
+    /// `TaskAttemptFail` action or by the attempt's own completion. An Agent that
+    /// ends any other way - a crash, a cancellation, a failed provider loop -
+    /// leaves the attempt in place, and the dispatcher then refuses every later
+    /// attempt for that mode with `flight_busy`. The Task sits `Submitted` and its
+    /// review is never dispatched: one live run recorded exactly that, with
+    /// `busy_members: 0` and `eligible_members: 0`, so nothing was ever going to
+    /// free it.
+    ///
+    /// The Runtime owns this settlement, which is why it submits as the
+    /// supervisor rather than as the Agent.
+    pub(crate) async fn settle_agent_attempt_at_terminal(
+        &self,
+        binding: &harness_contract::agent::AgenticExecutionBinding,
+        execution_id: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        let mode = match &binding.focus {
+            harness_contract::agent::AgenticExecutionFocus::TaskReview { .. } => {
+                harness_contract::agent_action::AgentAttemptMode::Review
+            }
+            // A claim attempt's lifecycle belongs to claim/release, which already
+            // end it. Settling it here would take the claim away from a run that
+            // is still holding it, so only a review attempt is settled at the
+            // terminal.
+            _ => return Ok(()),
+        };
+        let task_ref = match &binding.focus {
+            harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref } => {
+                task_ref.clone()
+            }
+            _ => return Ok(()),
+        };
+        let Ok(program) = self.agent_action_service().project(&binding.program_id) else {
+            return Ok(());
+        };
+        let settled = program
+            .tasks
+            .get(&task_ref)
+            .is_some_and(|task| task.active_attempts.contains_key(execution_id));
+        if !settled {
+            return Ok(());
+        }
+        let fail = AgentActionEnvelope {
+            action_id: format!(
+                "runtime-agent-terminal-settle:{}:{}:{execution_id}",
+                binding.program_id, task_ref
+            ),
+            actor: runtime_supervisor_actor(&program, Some(execution_id.to_string())),
+            expected_revision: None,
+            action: AgentAction::TaskAttemptFail(
+                harness_contract::agent_action::TaskAttemptFailInput {
+                    task_ref,
+                    execution_id: execution_id.to_string(),
+                    mode,
+                    reason: reason.to_string(),
+                    retryable: true,
+                },
+            ),
+        };
+        let _ = Box::pin(self.submit_agent_action_from_owner(&fail, false, true, None, None, None))
+            .await?;
+        Ok(())
+    }
+
     /// Pre-grant replay reads the original semantic transaction only. The
     /// Host must separately recover the original physical ToolBatch receipt.
     pub(crate) fn verify_original_root_replay(
