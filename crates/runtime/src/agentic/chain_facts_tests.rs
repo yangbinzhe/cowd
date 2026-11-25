@@ -114,9 +114,6 @@ fn f3_a_submitted_task_without_an_attempt_still_owes_its_review() {
 
 #[test]
 fn f4_the_review_can_be_placed_only_after_the_attempt_is_settled() {
-    // F4 is the dispatcher's view of F2. Stated on its own, a regression in
-    // either half fails here instead of waiting for a live run to report a
-    // `flight_busy` with no busy member and no eligible member.
     let before = task(AgenticTaskStatus::Submitted, &[("exec-1", AgentAttemptMode::Review)]);
     assert!(
         review_in_flight(&before),
@@ -139,4 +136,103 @@ fn f4_the_review_can_be_placed_only_after_the_attempt_is_settled() {
         !review_in_flight(&program.tasks["task:facts"]),
         "F4: once the owning Agent settles, the review has nothing left blocking it"
     );
+}
+
+#[test]
+fn f5_an_accepted_task_is_what_the_barrier_counts() {
+    // F5: the barrier's all_tasks_accepted reads exactly this status. An Accepted
+    // Task that still carried an attempt would be counted as work in flight, so
+    // the two facts are asserted together.
+    let accepted = task(AgenticTaskStatus::Accepted, &[]);
+    assert_eq!(accepted.status, AgenticTaskStatus::Accepted);
+    assert!(
+        !review_in_flight(&accepted),
+        "F5: an accepted Task owes no review and holds no attempt"
+    );
+}
+
+#[test]
+fn f6_a_terminal_turn_names_both_its_answer_and_its_completion() {
+    // F6: the answer and the completion are one fact, and the durable record is
+    // where both of them land. A terminal that named only one of them was the
+    // shape that let a published terminal read as absent.
+    use crate::conversation::turn_terminal_record::TurnTerminalRecord;
+    let record = TurnTerminalRecord {
+        graph_id: "graph-f6".to_string(),
+        turn_id: "turn-f6".to_string(),
+        answer: "the work is complete".to_string(),
+        completion: harness_contract::goal::GoalCompletion::Satisfied,
+        evidence_refs: Vec::new(),
+        commit_cursor: 0,
+    };
+    assert_eq!(record.answer, "the work is complete");
+    assert_eq!(record.completion, harness_contract::goal::GoalCompletion::Satisfied);
+}
+
+#[test]
+fn f7_the_ledger_answers_for_the_turn_that_wrote_it() {
+    // F7: the turn's terminal must be readable back from the one place that
+    // owns it, and a different turn must not read that record as its own. The
+    // live runs that reported "no terminal turn result" while a synthesized
+    // terminal existed were exactly this question asked of an empty slot.
+    use crate::conversation::turn_terminal_record::{self, TurnTerminalRecord};
+    let store = std::sync::Arc::new(crate::runtime_event_store::RuntimeEventStore::from_backend(
+        std::sync::Arc::new(crate::runtime_event_store::EphemeralRuntimeEventStore::new()),
+    ));
+    let record = TurnTerminalRecord {
+        graph_id: "graph-facts".to_string(),
+        turn_id: "turn-facts".to_string(),
+        answer: "the work is complete".to_string(),
+        completion: harness_contract::goal::GoalCompletion::Satisfied,
+        evidence_refs: Vec::new(),
+        commit_cursor: 0,
+    };
+    turn_terminal_record::publish(&store, &record).expect("publish the turn terminal");
+    let read = turn_terminal_record::recorded(&store, "graph-facts", "turn-facts")
+        .expect("reading a recorded terminal")
+        .expect("F7: a published terminal is readable back");
+    assert_eq!(read.answer, record.answer);
+    assert_eq!(read.completion, record.completion);
+    assert!(
+        turn_terminal_record::recorded(&store, "graph-facts", "turn-other")
+            .expect("reading another turn")
+            .is_none(),
+        "F7: one turn never reads another turn's terminal"
+    );
+}
+
+#[test]
+fn f8_the_recorded_class_follows_the_completion_it_carries() {
+    // F8: what the evaluator reads is derived from the completion, not restated
+    // beside it. A satisfied turn and a blocked turn must be distinguishable in
+    // the durable record itself.
+    use crate::conversation::turn_terminal_record::{self, TurnTerminalRecord};
+    let store = std::sync::Arc::new(crate::runtime_event_store::RuntimeEventStore::from_backend(
+        std::sync::Arc::new(crate::runtime_event_store::EphemeralRuntimeEventStore::new()),
+    ));
+    for (index, (completion, expected)) in [
+        (harness_contract::goal::GoalCompletion::Satisfied, "succeeded"),
+        (harness_contract::goal::GoalCompletion::Blocked, "blocked"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let record = TurnTerminalRecord {
+            graph_id: format!("graph-facts-{index}"),
+            turn_id: "turn-facts".to_string(),
+            answer: "an ending".to_string(),
+            completion,
+            evidence_refs: Vec::new(),
+            commit_cursor: 0,
+        };
+        turn_terminal_record::publish(&store, &record).expect("publish");
+        let stream = TurnTerminalRecord::stream_id(&record.graph_id, &record.turn_id);
+        let events = store.list_stream(&stream).expect("the stream exists");
+        let status = events.first().and_then(|event| event.status.as_deref());
+        assert_eq!(
+            status,
+            Some(expected),
+            "F8: the durable status is the one the completion names"
+        );
+    }
 }
