@@ -7168,6 +7168,7 @@ mod tests {
                 let write =
                     declared.operation == harness_contract::policy::PermissionOperation::Write;
                 harness_contract::goal::ProofEffectTarget {
+                    windows: Vec::new(),
                     path: harness_contract::context::WorkspacePathIdentity {
                         workspace_id: "workspace".into(),
                         repository_id: "repository".into(),

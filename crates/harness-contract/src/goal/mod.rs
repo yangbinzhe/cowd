@@ -273,9 +273,23 @@ impl ProofEffectScope {
     }
 }
 
+/// One acquired file extent: bytes `[begin, end)` out of a body of `total`
+/// bytes. The triple is what makes a partial read provable: the reviewer must
+/// cover these extents, not an unknowable "some part of the file".
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProofFileWindow {
+    pub begin: u64,
+    pub end: u64,
+    pub total: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofEffectTarget {
     pub path: crate::context::WorkspacePathIdentity,
+    /// The exact file extents a read actually acquired when it did not cover
+    /// the whole body. Empty means the target is not window-scoped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<ProofFileWindow>,
     pub declared_scope: crate::policy::PermissionScope,
     pub access_mode: crate::context::WorkspaceAccessMode,
     pub coverage: crate::context::EvidenceCoverageKind,

@@ -4917,6 +4917,7 @@ mod tests {
             effect_targets: ["a", "b"]
                 .into_iter()
                 .map(|target| harness_contract::goal::ProofEffectTarget {
+                    windows: Vec::new(),
                     path: serde_json::from_value(serde_json::json!({
                         "workspace_id":"workspace", "repository_id":"repository",
                         "workspace_relative_path":target, "repository_relative_path":target,

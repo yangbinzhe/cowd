@@ -1854,6 +1854,7 @@ pub(crate) fn admitted_effect_scope(
                     .map(
                         |physical_identity| harness_contract::goal::ProofEffectTarget {
                             path: identity.clone(),
+                            windows: Vec::new(),
                             declared_scope: scope.clone(),
                             access_mode: if scope.operation
                                 == harness_contract::policy::PermissionOperation::Write

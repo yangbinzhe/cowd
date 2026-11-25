@@ -11284,6 +11284,7 @@ mod tests {
     fn actual_dependency_fixture() -> ActualFileDependency {
         ActualFileDependency {
             target: harness_contract::goal::ProofEffectTarget {
+                windows: Vec::new(),
                 path: serde_json::from_value(serde_json::json!({
                     "workspace_id":"workspace", "repository_id":"repository",
                     "workspace_relative_path":"input.txt", "repository_relative_path":"input.txt", "object_kind":"file"

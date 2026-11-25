@@ -1841,7 +1841,7 @@ mod tests {
         let scope = ProofEffectScope {
             version:2, descriptor_hash:resolution.descriptor.descriptor_hash.clone(), complete:true,
             scope_purposes:resolution.scope_purposes,
-            targets:vec![ProofEffectTarget { path:path.clone(), declared_scope:resolution.descriptor.scopes[0].clone(),
+            targets:vec![ProofEffectTarget { windows:Vec::new(), path:path.clone(), declared_scope:resolution.descriptor.scopes[0].clone(),
                 access_mode:WorkspaceAccessMode::Read, coverage:EvidenceCoverageKind::ScopedContent,
                 exact:true, alias_checked:true, physical_identity:Some(admitted.clone()) }],
         };
@@ -1878,7 +1878,7 @@ mod tests {
         let file = resolution.descriptor.scopes.iter().find(|s| s.resource == PermissionResource::File).unwrap().clone();
         let scope = ProofEffectScope { version:2, descriptor_hash:resolution.descriptor.descriptor_hash.clone(),
             scope_purposes:resolution.scope_purposes, complete:false, targets:vec![ProofEffectTarget {
-                path, declared_scope:file, access_mode:WorkspaceAccessMode::Read,
+                windows:Vec::new(), path, declared_scope:file, access_mode:WorkspaceAccessMode::Read,
                 coverage:EvidenceCoverageKind::ScopedContent, exact:false, alias_checked:false, physical_identity:None,
             }] };
         let effect = lease.describe_effect("grep_search", &input["searches"][0]);
