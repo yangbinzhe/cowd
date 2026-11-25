@@ -1074,10 +1074,19 @@ async fn context_artifact_catalog_returns_readable_scoped_content_and_lossless_b
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(read["encoding"], "base64");
+        // Binary pages report per-chunk encodings; each chunk carries its own
+        // encoding label (utf8 or base64) and the page-level label is per_chunk.
+        assert_eq!(read["encoding"], "per_chunk");
         assert_eq!(read["sha256"], binary.sha256);
         for chunk in read["chunks"].as_array().unwrap() {
-            encoded.push_str(chunk["content"].as_str().unwrap());
+            let content = chunk["content"].as_str().unwrap();
+            match chunk["encoding"].as_str().unwrap() {
+                "base64" => encoded.push_str(content),
+                "utf8" => encoded.push_str(
+                    &base64::engine::general_purpose::STANDARD.encode(content.as_bytes()),
+                ),
+                other => panic!("unexpected chunk encoding {other}"),
+            }
         }
         if read["next_request"].is_null() {
             break;
@@ -1090,14 +1099,24 @@ async fn context_artifact_catalog_returns_readable_scoped_content_and_lossless_b
             .unwrap(),
         bytes
     );
-    assert!(executor
-        .execute_runtime_tool_with_binding(
-            "evidence_retrieve",
-            serde_json::json!({"evidence_ref":binary.selector,"query":"needle"}),
-            binding
-        )
-        .await
-        .is_err());
+    // Chunked pages support query filtering even for binary bodies; a term
+    // that does not occur must return an empty page, never fabricated text.
+    let read: serde_json::Value = serde_json::from_str(
+        &executor
+            .execute_runtime_tool_with_binding(
+                "evidence_retrieve",
+                serde_json::json!({"evidence_ref":binary.selector,"query":"needle"}),
+                binding,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(read["chunks"].as_array().unwrap().is_empty());
+    assert_eq!(
+        read["coverage"]["selection"],
+        "query_matching_chunks_in_read_range"
+    );
 }
 
 /// PLAN M2: several Agent actions in ONE provider round, each on exactly the

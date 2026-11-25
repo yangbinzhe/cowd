@@ -552,6 +552,13 @@ pub(crate) mod tests {
         let root = std::env::var_os("COWD_R1_06_POSIX_SCRATCH")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/run/user/1000/k16"));
+        // The scratch must live on a POSIX/tmpfs path, but the leaf directory
+        // is ours to create: /run/user/<uid> is the tmpfs mount, and a cleaned
+        // host legitimately has no k16 yet.
+        if !root.exists() {
+            std::fs::create_dir_all(&root)
+                .expect("create runtime POSIX scratch under the user tmpfs");
+        }
         tempfile::Builder::new()
             .prefix("maintenance-caller-")
             .tempdir_in(root)
