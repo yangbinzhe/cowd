@@ -231,7 +231,14 @@ impl AgenticProgramProjection {
                 super::work_market::apply_task_attempt_fail_with_origin(self, input, trusted_review_cut)
             }
             AgentAction::TaskSubmit(input) => {
-                super::work_market::apply_task_submit(self, envelope, input)
+                super::work_market::apply_task_submit(self, envelope, input);
+                // Submission is the worker's semantic result; its physical
+                // attempt is released with the action, exactly like a review.
+                // Waiting for the worker exit instead lets a lost response keep
+                // a Submitted task's attempt active forever.
+                if let Some(execution_id) = envelope.actor.execution_id.as_deref() {
+                    super::work_market::release_actor_attempt(self, execution_id);
+                }
             }
             AgentAction::TaskReview(input) => {
                 super::work_market::apply_task_review_with_round_rule(self, envelope, input, verdict_rule)?
@@ -252,7 +259,7 @@ impl AgenticProgramProjection {
             AgentAction::ObjectiveUpdate(_) => {}
             AgentAction::ObjectiveReview(_) => {
                 if let Some(execution_id) = envelope.actor.execution_id.as_deref() {
-                    super::work_market::release_objective_reviewer_attempt(self, execution_id);
+                    super::work_market::release_actor_attempt(self, execution_id);
                 }
             }
             AgentAction::MembershipUpdate(input) => {

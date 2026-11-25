@@ -935,6 +935,28 @@ impl RuntimeServices {
         }
     }
 
+    /// A committed withdraw can be the last precondition of objective
+    /// completion (it clears the last active attempt). Drive the same
+    /// authoritative completion owner after the withdraw applied; its own
+    /// gates still decide whether anything is actually complete.
+    async fn drive_completion_after_withdraw(&self, envelope: &AgentActionEnvelope) {
+        let AgentAction::TaskWithdraw(_) = &envelope.action else {
+            return;
+        };
+        let Some(root) = envelope.actor.root_execution_id.as_deref() else {
+            return;
+        };
+        let driven = Box::pin(self.drive_agentic_objective_completion(
+            &envelope.actor.session_id,
+            &envelope.actor.turn_id,
+            root,
+        ))
+        .await;
+        if let Err(error) = driven {
+            tracing::warn!(%error, "withdraw committed but completion drive failed; the durable lane retries");
+        }
+    }
+
     // Only the original Runtime dispatch/recovery owners call this entry.
     pub(super) async fn submit_runtime_supervisor_action(
         &self,
@@ -1285,7 +1307,7 @@ impl RuntimeServices {
                     Ok(OriginalIngressResult::SingleChecked(result))
                 });
             }
-            return capability.with_original_delegated_checked(self, &streams, |delegated| {
+            let outcome = capability.with_original_delegated_checked(self, &streams, |delegated| {
                 let original = crate::conversation::tool_plane::OriginalSingleCheckedInputs::Delegated(delegated);
                 let result = actions.apply_single_locked(envelope, goal, verification, required_write_failures, capability, tool, input, &original);
                 let result = result.and_then(|submission| {
@@ -1302,6 +1324,10 @@ impl RuntimeServices {
                 });
                 Ok(OriginalIngressResult::SingleChecked(result))
             });
+            if matches!(outcome.as_ref(), Ok(OriginalIngressResult::SingleChecked(Ok(_)))) {
+                self.drive_completion_after_withdraw(envelope).await;
+            }
+            return outcome;
         }
         if matches!(
             envelope.action,

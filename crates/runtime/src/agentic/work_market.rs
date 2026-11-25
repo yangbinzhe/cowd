@@ -861,7 +861,7 @@ pub(crate) fn apply_task_supersede(
 /// Rework, which would re-dispatch a review that already committed). This runs
 /// before the worker exits, so the later exit settlement sees no registration
 /// and cannot turn a completed review into a retry.
-pub(crate) fn release_objective_reviewer_attempt(
+pub(crate) fn release_actor_attempt(
     projection: &mut AgenticProgramProjection,
     execution_id: &str,
 ) {
@@ -875,6 +875,9 @@ pub(crate) fn release_objective_reviewer_attempt(
             task.claimed_at_ms = None;
             task.lease_expires_at_ms = None;
         }
+        // The actor already delivered its semantic result (submitted work or
+        // an applied review); only a still-Claimed task needs a schedulable
+        // state. Submitted/Accepted stay exactly as the action set them.
         if task.status == AgenticTaskStatus::Claimed {
             task.status = AgenticTaskStatus::Submitted;
         }
