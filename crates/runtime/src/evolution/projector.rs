@@ -2584,18 +2584,44 @@ mod tests {
             return;
         }
         let fixture = ObservationWorkerFixture::new(false, "informational", 0, None, false);
-        let source = fixture
-            .events
-            .append(RuntimeEventInput {
-                stream_id: "session:worker-session".into(),
-                scope: RuntimeEventScope::Tool,
-                kind: "tool.invocation.failed".into(),
-                status: Some("failed".into()),
-                actor: Some("fixture.tool".into()),
-                refs: vec![],
-                payload: serde_json::json!({}),
+        // A business lifecycle event is only durable with a Runtime Activity
+        // Binding; the replay fixture has to carry the same authenticated
+        // shape a real tool failure carries.
+        let input = RuntimeEventInput {
+            stream_id: "session:worker-session".into(),
+            scope: RuntimeEventScope::Tool,
+            kind: "tool.invocation.failed".into(),
+            status: Some("failed".into()),
+            actor: Some("fixture.tool".into()),
+            refs: vec![],
+            payload: serde_json::json!({}),
+        }
+            .with_activity_binding(harness_contract::projection::RuntimeActivityBinding {
+                root_execution_id: "evolution-fixture-graph".into(),
+                session_id: "worker-session".into(),
+                turn_id: "worker-turn".into(),
+                root_task_id: "worker-root-task".into(),
+                task_id: "worker-task".into(),
+                activity_id: "activity:tool:worker".into(),
+                node_id: None,
+                parent_activity_id: Some("activity:execution:evolution-fixture-graph".into()),
+                initiator_activity_id: None,
+                team_run_id: None,
+                agent_instance_id: None,
+                agent_run_id: None,
+                skill_id: None,
+                skill_revision: None,
+                skill_activation_id: None,
+                tool_contract_id: Some("fixture.tool".into()),
+                tool_call_id: Some("call-fixture-tool".into()),
+                approval_id: None,
+                parallel_group_id: None,
+                revision: 1,
+                fence: 1,
+                generation: 1,
             })
             .unwrap();
+        let source = fixture.events.append(input).unwrap();
         fixture.projector().run_once(128).unwrap();
         assert!(fixture.projector().cursor().unwrap() >= source.commit_cursor);
         fixture.assert_counts(1, 0, 1, 0);
