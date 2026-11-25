@@ -997,6 +997,7 @@ fn combine_process_cleanup<Output>(
 
 fn record_exit_and_cleanup(
     registry: &ProcessJsonlRegistry,
+    services: Option<&Weak<RuntimeServices>>,
     packet: &AgentTaskPacket,
     exit: ProcessLocalExitPhase,
     owned_process_group: Option<i32>,
@@ -1007,6 +1008,30 @@ fn record_exit_and_cleanup(
     if let Err(error) = &recorded {
         tracing::warn!(run_id = packet.run_id(), attempt = packet.attempt, phase,
             path = ?scratch, error = %error, "ProcessJsonl local exit recording failed");
+    }
+    // A process-backed Agent ending leaves the Program attempt it owned in
+    // `active_attempts`, and the dispatcher then refuses every later attempt for
+    // that mode as `flight_busy` - with no busy member and no eligible member,
+    // so nothing frees it. The in-process loop settles its own attempt on the way
+    // out; a process-backed run ends here instead, which is why the settlement
+    // lives at the one place every exit passes through.
+    if let Some(binding) = packet.agentic_binding.as_ref() {
+        if let Some(services) = services.and_then(Weak::upgrade) {
+            let binding = binding.clone();
+            let run_id = packet.run_id().to_string();
+            let reason = format!("process exit {phase} at {exit:?}");
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(error) = services
+                        .settle_agent_attempt_at_terminal(&binding, &run_id, &reason)
+                        .await
+                    {
+                        tracing::warn!(%run_id, %error,
+                            "the Program attempt this Agent owned was not settled at its process exit");
+                    }
+                });
+            }
+        }
     }
     let cleanup = scratch
         .map(|directory| cleanup_owned_scratch(packet, directory, phase))
@@ -1027,6 +1052,7 @@ impl Drop for PreparedProcessLaunch {
         if self.command.is_some() {
             if let Err(error) = record_exit_and_cleanup(
                 &self.adapter.registry,
+                self.adapter.services.as_ref(),
                 &self.packet,
                 ProcessLocalExitPhase::NotStarted,
                 None,
@@ -1604,6 +1630,7 @@ impl ProcessJsonlAdapter {
                         Err(error),
                         record_exit_and_cleanup(
                             &self.registry,
+                            self.services.as_ref(),
                             &packet,
                             ProcessLocalExitPhase::NotStarted,
                             None,
@@ -1628,6 +1655,7 @@ impl ProcessJsonlAdapter {
                 Err(error) => {
                     let mut cleanup = record_exit_and_cleanup(
                         &adapter.registry,
+                        adapter.services.as_ref(),
                         &packet,
                         ProcessLocalExitPhase::NotStarted,
                         None,
@@ -1739,6 +1767,7 @@ impl ProcessJsonlAdapter {
                 .ok_or("Process prepared command already consumed")?;
             execute_prepared_child(
                 &prepared.adapter.registry,
+                prepared.adapter.services.as_ref(),
                 &prepared.spec,
                 &prepared.packet,
                 prepared.tool_session.clone(),
@@ -2067,6 +2096,7 @@ fn execute_child_with_handshake_timeout(
         .map_err(|error| format!("prepare hardened ProcessJsonl sandbox failed: {error}"))?;
     execute_prepared_child(
         registry,
+        None,
         spec,
         packet,
         tool_session,
@@ -2079,6 +2109,7 @@ fn execute_child_with_handshake_timeout(
 
 fn execute_prepared_child(
     registry: &ProcessJsonlRegistry,
+    services: Option<&Weak<RuntimeServices>>,
     spec: &ProcessJsonlSpec,
     packet: &AgentTaskPacket,
     tool_session: Option<Arc<ProcessJsonlToolSession>>,
@@ -2097,6 +2128,7 @@ fn execute_prepared_child(
                 )),
                 record_exit_and_cleanup(
                     registry,
+                    services,
                     packet,
                     ProcessLocalExitPhase::NotStarted,
                     None,
@@ -2202,6 +2234,7 @@ fn execute_prepared_child(
                 active.tools_drained.store(true, Ordering::Release);
                 record_exit_and_cleanup(
                     registry,
+                    services,
                     packet,
                     if started {
                         ProcessLocalExitPhase::Reaped
@@ -2459,6 +2492,7 @@ fn execute_prepared_child(
     }
     let cleanup = record_exit_and_cleanup(
         registry,
+        services,
         packet,
         ProcessLocalExitPhase::Reaped,
         Some(process_group),
