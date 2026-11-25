@@ -393,6 +393,12 @@ impl SourceCheckBudget {
             ..defaults
         }
     }
+    /// Hard ceiling for a scaled source count. The transaction is already
+    /// authenticated and its sources are fixed before the check runs, so this
+    /// only bounds pathological inputs; it must not reject a legitimate
+    /// large tool batch (a live member action named 164 sources).
+    pub const MAX_SOURCES: usize = 4096;
+
     pub fn validate(&self) -> RuntimeEventStoreResult<()> {
         let ceiling = Self::default();
         if self.max_events == 0
@@ -402,13 +408,14 @@ impl SourceCheckBudget {
             || self.max_pages == 0
             || self.max_pages > ceiling.max_pages
             || self.max_sources == 0
-            || self.max_sources > ceiling.max_sources
+            || self.max_sources > Self::MAX_SOURCES
             || self.max_lock_millis == 0
             || self.max_lock_millis > ceiling.max_lock_millis
         {
-            return Err(RuntimeEventStoreError::InvalidTransaction(
-                "invalid cumulative source-check budget".into(),
-            ));
+            return Err(RuntimeEventStoreError::InvalidTransaction(format!(
+                "invalid cumulative source-check budget: sources={}, max_sources={}, events={}, bytes={}, pages={}",
+                self.max_sources, Self::MAX_SOURCES, self.max_events, self.max_bytes, self.max_pages
+            )));
         }
         Ok(())
     }
