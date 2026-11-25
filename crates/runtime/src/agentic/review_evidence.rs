@@ -6,6 +6,7 @@ mod policy;
 pub(crate) mod read_source;
 pub(crate) mod reason_code;
 mod results;
+pub(crate) mod shadow;
 
 // The rebuild record and its entry point belong to the review evidence domain,
 // but a refusal travels outward as a reason string, so the runner half of the

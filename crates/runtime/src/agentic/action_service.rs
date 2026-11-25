@@ -4088,6 +4088,36 @@ impl AgentActionService {
                 "review_applied_unverified"
             );
         }
+        // Shadow judgment: what the target contract would say if "cannot
+        // prove" were refused. The live decision below is unchanged in
+        // v0.10.57; this durable record is what v0.10.58 gates the close on.
+        if matches!(&envelope.action, AgentAction::TaskReview(_))
+            || matches!(&envelope.action, AgentAction::ObjectiveReview(_))
+        {
+            let shadow_reads = verification.map_or(0, |proof| proof.reads.len());
+            let shadow_verdict = crate::agentic::review_evidence::shadow::judge(
+                verification.is_some(),
+                verification.and_then(|proof| proof.unverified_reason.as_deref()),
+                shadow_reads,
+                verification.is_some_and(|proof| proof.independence_required),
+                verification
+                    .map(|proof| proof.reviewer_execution_id.as_str())
+                    .unwrap_or_default(),
+                verification
+                    .map(|proof| proof.producer_execution_ids.as_slice())
+                    .unwrap_or_default(),
+            );
+            if let Err(error) = crate::agentic::review_evidence::shadow::record(
+                &self.store,
+                &projection.program_id,
+                &envelope.action_id,
+                &shadow_verdict,
+                verification.and_then(|proof| proof.unverified_reason.as_deref()),
+                shadow_reads,
+            ) {
+                tracing::warn!(%error, "review shadow verdict was not recorded");
+            }
+        }
         if (review_requires_proof && verification.is_none() && unverified_review.is_none())
             || verification.is_some_and(|proof| {
                 proof.unverified_reason.is_none()
