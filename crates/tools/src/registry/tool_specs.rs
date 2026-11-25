@@ -273,7 +273,7 @@ pub fn mvp_tool_specs() -> Vec<ToolSpec> {
             family: ToolFamily::Read,
             tier: ToolTier::Direct,
             permission_key: "read",
-            description: "Read one workspace text file as a bounded line window (offset/limit), or the whole file with complete=true under the file-size safety ceiling. Prefer one substantial window over many small slices: a file that matters is worth reading widely. Boundary: the result is budgeted - on overflow you get head+tail plus truncated:true, nextOffset and a guidance block; continue from nextOffset, or narrow with grep_search first. complete=true is the only mode that yields a verifiable EOF receipt.",
+            description: "Read one workspace text file as a bounded line window (offset/limit), or the whole file with complete=true under the file-size safety ceiling. Prefer one substantial window over many small slices: a file that matters is worth reading widely. Boundary: the result is budgeted - on overflow you get head+tail plus truncated:true, nextOffset and a guidance block; continue from nextOffset, or narrow with grep_search first. complete=true is the only mode that yields a verifiable EOF receipt. A partial window cannot be certified as review evidence for the whole file: when this read will back a report or a review of the file, read it with complete=true (or read every window that covers the body), otherwise an independent review of your work refuses the evidence as an incomplete original window.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
