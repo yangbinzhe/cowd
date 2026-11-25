@@ -380,7 +380,7 @@ try:
     with open(root + '/shutdown-validation.json','x') as out:
         json.dump({'status':'passed','receipt_sha256':hashlib.sha256(raw).hexdigest(), 'selected_config_digest_only':True, 'identity':identity},out)
 except Exception as error:
-    print('shutdown receipt rejected: ' + type(error).__name__, file=sys.stderr)
+    print('shutdown receipt rejected: ' + type(error).__name__ + ': ' + str(error), file=sys.stderr)
     raise SystemExit(1)
 PY
 }
