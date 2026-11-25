@@ -2495,6 +2495,16 @@ where
             .ok_or_else(|| "turn cancellation control is missing".to_string())
     }
 
+    /// Whether the turn's cancellation is an authorized user request rather
+    /// than an operational stop. Only a requested cancellation may suppress
+    /// the honest terminal a provider block is trying to present.
+    pub(crate) fn turn_cancellation_requested(&self) -> Result<bool, String> {
+        self.turn_cancellation_control
+            .as_ref()
+            .map(|control| control.requested_source().is_some())
+            .ok_or_else(|| "turn cancellation control is missing".to_string())
+    }
+
     pub(super) fn governed_workspace_root(&self) -> Result<PathBuf, RuntimeError> {
         if let Some(root) = self
             .with_session_read_blocking(|session| session.workspace_root().map(Path::to_path_buf))

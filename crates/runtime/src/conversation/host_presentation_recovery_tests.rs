@@ -2210,6 +2210,7 @@ fn publication_state(session_id: &str, goal_id: &str) -> TurnGraphState {
         delivery_envelope: None,
         terminal_presentation: None,
         staged_terminal: None,
+        provider_block_terminal_pending: false,
         authenticated_terminal_owner: None,
         
         last_verified_progress: false,

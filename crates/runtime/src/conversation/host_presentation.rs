@@ -2845,7 +2845,23 @@ where
         // Only a turn-level cancellation aborts the terminal presentation:
         // a step-scoped provider stop is linked into the current token while
         // a model step runs and must not read as a turn cancellation.
-        if self.runtime.lock().await.turn_cancelled()? {
+        //
+        // One recovery must survive an operational cancellation. A provider
+        // protocol block cancels the turn operationally and schedules this
+        // synthesis specifically to present an honest blocked terminal. If
+        // that cancellation suppressed the synthesis, the turn would end with
+        // no terminal at all (one live run recorded exactly that:
+        // `provider-block-synthesize` cancelled with
+        // `terminal_presentation_cancelled`, and the host then reported
+        // `execution graph produced no terminal turn result`). An authorized
+        // user request still aborts.
+        let operational_terminal_recovery = if self.runtime.lock().await.turn_cancelled()? {
+            let pending = { self.state.lock().await.provider_block_terminal_pending };
+            pending && !self.runtime.lock().await.turn_cancellation_requested()?
+        } else {
+            false
+        };
+        if self.runtime.lock().await.turn_cancelled()? && !operational_terminal_recovery {
             #[cfg(feature = "test-fixtures")]
             eprintln!("k06_cancel_site=main_check turn_cancelled=true");
             if !delegated_leaf {
@@ -3130,6 +3146,8 @@ where
                 answer: final_answer.clone(),
                 completion,
             });
+            // The recovery this flag protected is now producing its terminal.
+            state.provider_block_terminal_pending = false;
 
             // The observer for "the model stopped acting and started restating".
             //

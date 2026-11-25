@@ -886,6 +886,7 @@ fn prepare_turn_graph_state(
         delivery_envelope: None,
         terminal_presentation: None,
         staged_terminal: None,
+        provider_block_terminal_pending: false,
         authenticated_terminal_owner: None,
         last_verified_progress: false,
         consecutive_unverified_model_steps: 0,
@@ -4979,6 +4980,13 @@ pub(crate) struct TurnGraphState {
     /// exist yet, and every attempt failed with "Synthesize terminal has no
     /// original answer".
     staged_terminal: Option<StagedTerminal>,
+    /// Set when a provider protocol block scheduled `provider-block-synthesize`
+    /// to present an honest blocked terminal. An operational cancellation
+    /// raised by that same provider failure must not abort the recovery that
+    /// exists to close the turn: a blocked provider is exactly the situation
+    /// that needs a terminal, not one that forbids it. A user-requested
+    /// cancellation still aborts, and this flag never outlives the turn.
+    provider_block_terminal_pending: bool,
     authenticated_terminal_owner: Option<Arc<crate::execution_core::services::OriginalTerminalCommitOwner>>,
     last_verified_progress: bool,
     /// Consecutive model steps with no new Runtime-verified evidence or state

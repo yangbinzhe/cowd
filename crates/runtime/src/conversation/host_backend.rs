@@ -4567,6 +4567,13 @@ where
                             }
                             state.terminal_override =
                                 Some((GoalCompletion::Partial, blocked_reason));
+                            // The provider failure that chose this branch also
+                            // cancels the turn operationally. The synthesize
+                            // scheduled below is the recovery that turns that
+                            // failure into an honest terminal, so it must be
+                            // allowed to run: only a user-requested
+                            // cancellation may suppress it.
+                            state.provider_block_terminal_pending = true;
                             let mut node = dynamic_node(
                                 ticket,
                                 iteration,
@@ -13631,6 +13638,7 @@ mod closed_host_continuity_475_tests {
             delivery_envelope: None,
             terminal_presentation: None,
             staged_terminal: None,
+            provider_block_terminal_pending: false,
             authenticated_terminal_owner: None,
             last_verified_progress: false,
             consecutive_unverified_model_steps: 0,
