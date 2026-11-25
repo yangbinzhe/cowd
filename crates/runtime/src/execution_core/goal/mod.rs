@@ -2369,14 +2369,13 @@ impl GoalStore {
             expected_revision: source.stream_revision,
         };
         let Some(binding) = source.goal.execution_binding.as_ref() else {
-            // A tool-progress revalidation observes a Goal that is not bound to
-            // an execution graph yet. There is no write obligation to settle or
-            // recover for this observation, so it stays pending; only the
-            // terminal answer path requires the binding fence.
-            if matches!(&checkpoint, GoalWriteCheckpoint::ToolProgress { .. }) {
-                return Ok((GoalWriteDisposition::Pending, cut));
-            }
-            return Err("write recovery binding missing".into());
+            // A Goal that is not bound to an execution graph has no write
+            // obligation to settle or recover: the binding is what makes a
+            // workspace write part of this execution's contract. Every
+            // checkpoint therefore stays pending rather than failing the
+            // caller, which also keeps branch/child graphs (which never own a
+            // binding) from inventing an obligation they cannot satisfy.
+            return Ok((GoalWriteDisposition::Pending, cut));
         };
         if binding.root_execution_id != ticket.graph_id || ticket.attempt == 0 {
             return Err("write recovery Graph binding mismatch".into());
@@ -3964,6 +3963,31 @@ mod tests {
             .unwrap();
         let source = goals.projection("goal-test").unwrap().unwrap();
         (events, goals, source, ticket)
+    }
+
+    #[test]
+    fn an_unbound_goal_keeps_every_write_checkpoint_pending() {
+        let (_, goals, source, ticket) = current_write_goal_fixture();
+        let workspace = tempfile::tempdir().unwrap();
+        let resolver =
+            crate::path_identity::WorkspacePathIdentityResolver::discover(workspace.path())
+                .unwrap();
+        let mut unbound = source.clone();
+        unbound.goal.execution_binding = None;
+        for checkpoint in [
+            GoalWriteCheckpoint::FinalAnswer,
+            GoalWriteCheckpoint::ToolProgress {
+                bounded_role: false,
+                saturated: false,
+                write_attempted: true,
+            },
+        ] {
+            let (disposition, cut) = goals
+                .assess_write_checkpoint(&unbound, &ticket, &resolver, checkpoint, None, &[])
+                .expect("an unbound Goal has no write obligation to fail");
+            assert!(matches!(disposition, GoalWriteDisposition::Pending));
+            assert_eq!(cut.expected_revision, unbound.stream_revision);
+        }
     }
 
     #[test]
