@@ -75,7 +75,8 @@ pub(crate) fn original_consumption_refusal(tool_name: &str, input: &str) -> Stri
          cause: read_ref serves `tool://` call references and `artifact://` selectors only; `task://`, \
          `team://`, `goal://`, `topic://` and `issue://` objects are not tool output. way_out: use the \
          Task statement already returned by your task_claim, or reference a `tool://tool-raw-call_...` \
-         id from an earlier call's output."
+         id from an earlier call's output. Directory entries such as issue://, criterion:// and \
+         obligation:// are inspected with state_inspect in a delegated role."
     )
 }
 

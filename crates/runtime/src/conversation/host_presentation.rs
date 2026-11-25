@@ -4138,12 +4138,17 @@ where
                 // superseded publication generations accumulate the same way.
                 // The sweep is best-effort: a failure must never fail the turn
                 // that just closed.
-                let artifacts = Arc::clone(self.services.artifact_store());
-                tokio::task::spawn_blocking(move || {
-                    if let Err(error) = artifacts.collect_garbage(128) {
-                        tracing::warn!(%error, "artifact garbage collection skipped");
-                    }
-                });
+                // Only the root presentation quiesces the Program; an agent
+                // terminal runs while sibling agents may still publish, so
+                // sweeping there would contend with live writers for no gain.
+                if state.execution_role.owns_root_presentation() {
+                    let artifacts = Arc::clone(self.services.artifact_store());
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(error) = artifacts.collect_garbage(128) {
+                            tracing::warn!(%error, "artifact garbage collection skipped");
+                        }
+                    });
+                }
             }
             state.terminal_notify.notify_one();
         }
