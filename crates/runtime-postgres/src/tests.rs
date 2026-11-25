@@ -4306,3 +4306,82 @@ fn original_member_preparation_and_checked_decisions_share_one_winner() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires isolated PostgreSQL"]
+fn activity_bindings_are_stored_once_and_hydrated_back() {
+    let fixture = PostgresTestScope::new();
+    let store = RuntimeEventStore::from_backend(Arc::new(
+        PostgresRuntimeEventStore::new(fixture.reconnect()).unwrap(),
+    ));
+    let binding = harness_contract::projection::RuntimeActivityBinding {
+        root_execution_id: "graph-binding".into(),
+        session_id: "session-binding".into(),
+        turn_id: "turn-binding".into(),
+        root_task_id: "root-task".into(),
+        task_id: "task-binding".into(),
+        activity_id: "activity:binding".into(),
+        node_id: Some("node-binding".into()),
+        parent_activity_id: Some("activity:parent".into()),
+        initiator_activity_id: None,
+        team_run_id: None,
+        agent_instance_id: None,
+        agent_run_id: None,
+        skill_id: None,
+        skill_revision: None,
+        skill_activation_id: None,
+        tool_contract_id: Some("read_file".into()),
+        tool_call_id: Some("call-binding".into()),
+        approval_id: None,
+        parallel_group_id: None,
+        revision: 1,
+        fence: 1,
+        generation: 1,
+    };
+    for kind in ["activity.first", "activity.second"] {
+        store
+            .append(
+                input("session:binding-once", RuntimeEventScope::Session, kind)
+                    .with_activity_binding(binding.clone())
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    let stream = store.list_stream("session:binding-once").unwrap();
+    assert_eq!(stream.len(), 2);
+    for event in &stream {
+        assert_eq!(
+            event.payload["_runtime_activity_binding"]["activity_id"].as_str(),
+            Some("activity:binding"),
+            "readers must see the hydrated binding"
+        );
+        assert_eq!(event.payload["_runtime_activity_binding"]["fence"].as_u64(), Some(1));
+    }
+    drop(store);
+    let mut connection = fixture.reconnect().checkout_critical().unwrap();
+    let inline: i64 = connection
+        .query_one(
+            "SELECT COUNT(*) FROM runtime_events WHERE stream_id='session:binding-once' AND payload ? '_runtime_activity_binding'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(inline, 0, "the durable payload must not repeat the binding");
+    let digests: i64 = connection
+        .query_one(
+            "SELECT COUNT(*) FROM runtime_events WHERE stream_id='session:binding-once' AND activity_binding_digest IS NOT NULL",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(digests, 2, "both events must reference the digest");
+    let bindings: i64 = connection
+        .query_one(
+            "SELECT COUNT(*) FROM runtime_event_activity_bindings WHERE digest IN (SELECT activity_binding_digest FROM runtime_events WHERE stream_id='session:binding-once')",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(bindings, 1, "identical bindings must be stored once");
+}
+

@@ -1,6 +1,7 @@
 //! PostgreSQL Runtime event-store adapter and migration pipeline.
 
 use super::*;
+use sha2::{Digest as _, Sha256};
 
 pub(crate) const RECENT_EVENT_LINE_METADATA_SQL: &str =
     "SELECT commit_cursor,transaction_index,
@@ -345,6 +346,8 @@ impl PostgresRuntimeEventStore {
     pub fn new(executor: PostgresExecutor) -> RuntimeEventStoreResult<Self> {
         validate_clean_domain_catalog(&executor, RUNTIME_EVENT_DOMAIN, RUNTIME_EVENT_MIGRATIONS)?;
         executor.apply_migrations(RUNTIME_EVENT_DOMAIN, RUNTIME_EVENT_MIGRATIONS)?;
+        validate_clean_domain_catalog(&executor, ACTIVITY_DOMAIN, ACTIVITY_MIGRATIONS)?;
+        executor.apply_migrations(ACTIVITY_DOMAIN, ACTIVITY_MIGRATIONS)?;
         Ok(Self {
             executor,
             #[cfg(test)]
@@ -1090,7 +1093,7 @@ impl RuntimeEventStoreBackend for PostgresRuntimeEventStore {
                 }
                 if kind == "execution_node.transitioned" {
                     let row = connection.query_opt(
-                        "SELECT kind,scope,schema_version,CASE WHEN octet_length(payload#>>'{_runtime_activity_binding,session_id}')<=1024 THEN payload#>>'{_runtime_activity_binding,session_id}' END,CASE WHEN octet_length(payload#>>'{result,result_ref}')<=16384 THEN payload#>>'{result,result_ref}' END FROM runtime_events WHERE stream_id=$1 AND idempotency_key=$2",
+                        "SELECT kind,scope,schema_version,CASE WHEN octet_length(session_id)<=1024 THEN session_id END,CASE WHEN octet_length(payload#>>'{result,result_ref}')<=16384 THEN payload#>>'{result,result_ref}' END FROM runtime_events WHERE stream_id=$1 AND idempotency_key=$2",
                         &[&stream_id, &idempotency_key],
                     ).map_err(|error| RuntimeEventStoreError::Corrupt(error.to_string()))?;
                     return Ok(match row {
@@ -1119,7 +1122,7 @@ impl RuntimeEventStoreBackend for PostgresRuntimeEventStore {
                         'bytes',CASE WHEN octet_length((e->'bytes')::TEXT)<=20 THEN e->'bytes' END,
                         'body',CASE WHEN octet_length(((e->'body')-'value')::TEXT)<=8192 THEN (e->'body')-'value' ELSE NULL END),
                      CASE WHEN kind='goal.observation' AND octet_length(payload->>'session_id')<=1024 THEN payload->>'session_id'
-                        WHEN kind<>'goal.observation' AND octet_length(payload#>>'{_runtime_activity_binding,session_id}')<=1024 THEN payload#>>'{_runtime_activity_binding,session_id}' END
+                        WHEN kind<>'goal.observation' AND octet_length(session_id)<=1024 THEN session_id END
                      FROM runtime_events CROSS JOIN LATERAL (SELECT CASE WHEN kind='goal.observation' THEN payload->'observation_body' ELSE payload END AS e) selected
                      WHERE stream_id=$1 AND idempotency_key=$2", &[&stream_id,&idempotency_key]).map_err(|error| RuntimeEventStoreError::Corrupt(error.to_string()))?;
                 match row {
@@ -3870,6 +3873,30 @@ fn append_transaction_in_tx_checked_charged(
         *offset += 1;
         let sequence = expected[stream_id] + *offset;
         let event_id = format!("runtime-event-{}", uuid::Uuid::new_v4());
+        let binding_value = input
+            .event
+            .activity_binding()
+            .map(serde_json::to_value)
+            .transpose()?;
+        let binding_digest = binding_value
+            .as_ref()
+            .map(|value| {
+                Ok::<String, RuntimeEventStoreError>(format!(
+                    "sha256:{:x}",
+                    Sha256::digest(serde_json::to_vec(value)?)
+                ))
+            })
+            .transpose()?;
+        let stored_payload = match binding_value {
+            Some(_) => {
+                let mut payload = input.event.payload.clone();
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("_runtime_activity_binding");
+                }
+                payload
+            }
+            None => input.event.payload.clone(),
+        };
         let encoded_bytes = serde_json::to_vec(&DurableRuntimeEvent {
             event_id: event_id.clone(),
             stream_id: input.event.stream_id.clone(),
@@ -3915,8 +3942,9 @@ fn append_transaction_in_tx_checked_charged(
         pg(tx.execute(
             "INSERT INTO runtime_events (event_id, stream_id, sequence, scope, kind, status, actor,
                 payload, refs, created_at_ms, commit_cursor, transaction_id, transaction_index,
-                schema_version, idempotency_key, root_execution_id, activity_id, encoded_bytes, session_id)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+                schema_version, idempotency_key, root_execution_id, activity_id, encoded_bytes, session_id,
+                activity_binding_digest)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)",
             &[
                 &event_id,
                 &input.event.stream_id,
@@ -3925,7 +3953,7 @@ fn append_transaction_in_tx_checked_charged(
                 &input.event.kind,
                 &input.event.status,
                 &input.event.actor,
-                &input.event.payload,
+                &stored_payload,
                 &refs,
                 &to_i64(created_at_ms, "created_at_ms")?,
                 &to_i64(commit_cursor, "commit_cursor")?,
@@ -3937,8 +3965,15 @@ fn append_transaction_in_tx_checked_charged(
                 &activity_id,
                 &encoded_bytes,
                 &session_id,
+                &binding_digest,
             ],
         ))?;
+        if let (Some(digest), Some(value)) = (&binding_digest, &binding_value) {
+            pg(tx.execute(
+                "INSERT INTO runtime_event_activity_bindings (digest, binding) VALUES ($1,$2) ON CONFLICT (digest) DO NOTHING",
+                &[digest, value],
+            ))?;
+        }
         event_ids.push(event_id);
     }
     let mut stream_revisions = Vec::with_capacity(request.expected_streams.len());
@@ -4165,7 +4200,11 @@ fn rows_to_events(rows: Vec<Row>) -> RuntimeEventStoreResult<Vec<DurableRuntimeE
 
 fn row_to_event(row: &Row) -> RuntimeEventStoreResult<DurableRuntimeEvent> {
     let scope: String = pg(row.try_get(3))?;
-    Ok(DurableRuntimeEvent {
+    let activity_binding = row
+        .try_get::<_, Option<Value>>(16)
+        .ok()
+        .flatten();
+    let mut event = DurableRuntimeEvent {
         event_id: pg(row.try_get(0))?,
         stream_id: pg(row.try_get(1))?,
         sequence: from_i64(pg(row.try_get(2))?, "sequence")?,
@@ -4186,7 +4225,17 @@ fn row_to_event(row: &Row) -> RuntimeEventStoreResult<DurableRuntimeEvent> {
             |_| RuntimeEventStoreError::Corrupt("schema_version exceeds u32".to_string()),
         )?,
         idempotency_key: pg(row.try_get(14))?,
-    })
+    };
+    // The stored payload omits the binding; restore the shape every reader
+    // expects. Synthetic rows without the digest keep their payload as is.
+    if let Some(binding) = activity_binding {
+        if let Some(object) = event.payload.as_object_mut() {
+            object
+                .entry("_runtime_activity_binding".to_string())
+                .or_insert(binding);
+        }
+    }
+    Ok(event)
 }
 
 fn row_to_projection_checkpoint(row: &Row) -> RuntimeEventStoreResult<RuntimeProjectionCheckpoint> {
@@ -4422,7 +4471,7 @@ impl PostgresRuntimeEventStore {
         node: bool,
     ) -> RuntimeEventStoreResult<Option<DurableRuntimeEvent>> {
         let projection = if node {
-            "jsonb_build_object('_runtime_activity_binding',payload->'_runtime_activity_binding',
+            "jsonb_build_object('_runtime_activity_binding',(SELECT b.binding FROM runtime_event_activity_bindings b WHERE b.digest = runtime_events.activity_binding_digest),
                 'graph_id',payload->'graph_id','node_id',payload->'node_id',
                 'from',payload->'from','to',payload->'to','graph_revision',payload->'graph_revision',
                 'result',jsonb_build_object('status',payload#>'{result,status}',
@@ -4431,7 +4480,7 @@ impl PostgresRuntimeEventStore {
                         THEN payload#>'{result,evidence_refs}' ELSE '[]'::JSONB END) AS selected(reference)
                         WHERE reference->>'retrieval_selector'=$4)))"
         } else {
-            "jsonb_build_object('_runtime_activity_binding',payload->'_runtime_activity_binding')"
+            "jsonb_build_object('_runtime_activity_binding',(SELECT b.binding FROM runtime_event_activity_bindings b WHERE b.digest = runtime_events.activity_binding_digest))"
         };
         let predicate = if node {
             "kind='execution_node.transitioned'"

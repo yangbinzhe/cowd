@@ -114,7 +114,26 @@ fn validate_clean_domain_catalog(
 const MAX_TRANSACTION_BYTES: usize = 32 * 1024 * 1024;
 const EVENT_COLUMNS: &str =
     "event_id, stream_id, sequence, scope, kind, status, actor, payload, refs, created_at_ms, \
-    commit_cursor, transaction_id, transaction_index, schema_version, idempotency_key";
+    commit_cursor, transaction_id, transaction_index, schema_version, idempotency_key, \
+    activity_binding_digest, \
+    (SELECT b.binding FROM runtime_event_activity_bindings b WHERE b.digest = activity_binding_digest) AS activity_binding_json";
+
+/// The Runtime Activity Binding is stored once per digest instead of being
+/// repeated inside every event payload (a live run carried 1.27 MB of exact
+/// duplicates). Events keep `activity_binding_digest`; readers hydrate the
+/// binding back into the payload, so every consumer keeps seeing the same
+/// shape it always saw.
+const ACTIVITY_DOMAIN: &str = "runtime_activity";
+const ACTIVITY_MIGRATIONS: &[PostgresMigrationSpec] = &[PostgresMigrationSpec {
+    id: "runtime_activity.current-baseline",
+    domain: ACTIVITY_DOMAIN,
+    version: 1,
+    description: "store runtime activity bindings once per digest",
+    statements: &[
+        r#"ALTER TABLE runtime_events ADD COLUMN activity_binding_digest TEXT"#,
+        r#"CREATE TABLE runtime_event_activity_bindings (digest TEXT PRIMARY KEY, binding JSONB NOT NULL)"#,
+    ],
+}];
 
 const RUNTIME_EVENT_MIGRATIONS: &[PostgresMigrationSpec] = &[PostgresMigrationSpec {
     id: "runtime_event.current-baseline",
