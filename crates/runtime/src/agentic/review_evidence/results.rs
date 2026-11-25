@@ -5057,7 +5057,19 @@ fn authenticate_effect_receipt(
         || primary.payload["outcome"]["status"] != "executed"
         || primary.payload["outcome"]["error"].as_str().is_some()
         || primary.payload["replay"]["session_id"].as_str() != Some(packet.session_id())
-        || primary.payload["replay"]["parent_execution"]["node_id"] != packet.node_id()
+        // The effect receipt must come from the producer's own graph. It need
+        // not name the packet's dispatch node: a tool batch runs in a child
+        // node of that graph (a live `objective_review` failed six times
+        // because `parent_execution.node_id` is the `:N:tools-1` batch node
+        // while the packet names the agent node). Graph prefix + the packet's
+        // session/attempt bindings still identify one physical execution, and
+        // per-node authentication is already enforced by the store.
+        || !primary.payload["replay"]["parent_execution"]["node_id"]
+            .as_str()
+            .is_some_and(|node| {
+                node.strip_prefix(packet.graph_id())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+            })
         || !event.refs.iter().any(|reference| {
             reference.kind == "agent_attempt" && reference.id == packet.attempt.to_string()
         })
