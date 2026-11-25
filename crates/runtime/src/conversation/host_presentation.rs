@@ -65,6 +65,54 @@ impl TerminalPresentationValidation {
     }
 }
 
+/// The terminal a publication falls back to when it carries none of its own.
+///
+/// `synthesize_original` records the committed terminal answer and completion
+/// before `after_commit` runs, and a precommitted terminal path reaches
+/// `after_commit` without a terminal in the document. The publication's own
+/// silence is not the turn's answer in that case: one live run reported
+/// "execution graph produced no terminal turn result" about a turn whose
+/// synthesize node had recorded `status: completed`, a `turn-result:`
+/// reference and a 13,736-byte host transcript.
+///
+/// Both halves are required. An answer without a canonical completion cannot
+/// say whether the work succeeded, and an empty answer is not a turn result.
+fn committed_terminal_publication(
+    answer: Option<String>,
+    completion: Option<harness_contract::goal::GoalCompletion>,
+) -> Option<(String, harness_contract::goal::GoalCompletion)> {
+    match (answer, completion) {
+        (Some(answer), Some(completion)) if !answer.trim().is_empty() => Some((answer, completion)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod committed_terminal_publication_tests {
+    use super::committed_terminal_publication;
+    use harness_contract::goal::GoalCompletion;
+
+    #[test]
+    fn a_committed_terminal_closes_a_publication_that_carries_none() {
+        let closed = committed_terminal_publication(
+            Some("the work is done".into()),
+            Some(GoalCompletion::Satisfied),
+        );
+        assert_eq!(closed, Some(("the work is done".to_string(), GoalCompletion::Satisfied)));
+    }
+
+    #[test]
+    fn an_answer_without_a_canonical_completion_is_not_a_terminal() {
+        assert!(committed_terminal_publication(Some("words".into()), None).is_none());
+    }
+
+    #[test]
+    fn an_empty_answer_is_not_a_turn_result() {
+        assert!(committed_terminal_publication(Some("   ".into()), Some(GoalCompletion::Satisfied)).is_none());
+        assert!(committed_terminal_publication(None, Some(GoalCompletion::Satisfied)).is_none());
+    }
+}
+
 #[cfg(test)]
 mod terminal_validation_tests {
     use super::*;
@@ -3802,6 +3850,26 @@ where
                 return Err("Synthesize publication belongs to another Session/turn".into());
             }
         }
+        // A publication that carries no terminal of its own may still belong to
+        // a turn that already owns one: `synthesize_original` records the
+        // committed terminal answer and completion before this callback, and a
+        // precommitted terminal path reaches here without a terminal in the
+        // document. Returning silently then left the turn summary empty while
+        // the turn's result was durably published - one live run reported
+        // "execution graph produced no terminal turn result" about a turn whose
+        // synthesize node had recorded `status: completed`, a `turn-result:`
+        // reference and a 13,736-byte host transcript. Reuse the committed
+        // terminal so the turn closes once, through the one path that writes it.
+        let terminal = match terminal {
+            Some(terminal) => Some(terminal),
+            None => {
+                let state = self.state.lock().await;
+                committed_terminal_publication(
+                    state.committed_terminal_answer.clone(),
+                    state.committed_terminal_completion,
+                )
+            }
+        };
         let Some((final_answer, terminal_completion)) = terminal else {
             return Ok(());
         };
