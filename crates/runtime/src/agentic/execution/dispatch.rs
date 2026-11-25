@@ -760,26 +760,7 @@ impl RuntimeServices {
             }
             Err(error) => return Err(error.to_string()),
         };
-        // A terminal graph whose worker never published its run exit (lost
-        // commit response, killed owner) would otherwise keep the attempt
-        // active forever. Settlement here is a physical failure, never a
-        // success: the terminal graph is the durable fact, and the missing
-        // exit is exactly why the attempt must be closed as abandoned.
-        let graph_terminal = self
-            .graph_state_store()
-            .load(packet.graph_id())
-            .ok()
-            .is_some_and(|graph| {
-                graph.nodes.iter().all(|node| {
-                    graph
-                        .node_statuses
-                        .get(&node.id)
-                        .is_some_and(|status| status.is_terminal())
-                })
-            });
-        if crate::agent_runtime::confirmed_run_exit(self.event_store(), &original)?.is_none()
-            && !graph_terminal
-        {
+        if crate::agent_runtime::confirmed_run_exit(self.event_store(), &original)?.is_none() {
             return Err("Agent attempt awaits exact durable local exit".into());
         }
         if let AgenticExecutionFocus::Coordination { wake_ref } = &binding.focus {
