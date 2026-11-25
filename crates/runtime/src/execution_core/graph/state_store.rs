@@ -1682,6 +1682,20 @@ mod tests {
     }
 
     impl RuntimeEventStoreBackend for GraphFaultBackend {
+        // The retained-transaction probes belong to the backend, not to the
+        // fault wrapper: forwarding them keeps the canonical-history
+        // fixtures able to prove (or fail to prove) a committed original
+        // effect exactly like the wrapped store does.
+        fn original_transaction_receipt(&self, transaction_id: &str)
+            -> RuntimeEventStoreResult<Option<crate::AppendTransactionReceipt>> {
+            self.inner.original_transaction_receipt(transaction_id)
+        }
+
+        fn original_checked_transaction_receipt(&self, transaction_id: &str)
+            -> RuntimeEventStoreResult<Option<crate::CheckedAppendReceipt>> {
+            self.inner.original_checked_transaction_receipt(transaction_id)
+        }
+
         fn bounded_event_by_idempotency_key(
             &self, stream: &str, key: &str, through: u64, max_bytes: usize,
         ) -> RuntimeEventStoreResult<crate::RuntimeBoundedEventLookup> {
