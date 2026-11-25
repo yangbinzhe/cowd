@@ -1611,10 +1611,20 @@ async fn requested_cancellation_recovers_without_process_local_turn_control() {
     assert_eq!(response.status(), StatusCode::OK);
     let receipt: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
-    assert_eq!(receipt["status"], "cancelled");
-    assert_eq!(
-        services.execution_live(execution_id).unwrap().status,
-        harness_contract::projection::ExecutionLiveStatus::Cancelled
+    // `RuntimeServices::replay_or_resolve_inactive_cancellation` deliberately
+    // leaves a Requested receipt with a non-empty execution/turn pending: a
+    // missing process-local control is not proof the execution is inactive.
+    // The durable request is recorded; only an authorized reconciliation may
+    // turn it into a terminal Cancelled receipt.
+    assert_eq!(receipt["cancellation_id"], "cancel-crash-id");
+    assert_eq!(receipt["status"], "requested");
+    let live = services
+        .execution_live(execution_id)
+        .expect("the recorded live execution must stay visible");
+    assert_ne!(
+        live.status,
+        harness_contract::projection::ExecutionLiveStatus::Cancelled,
+        "without inactivity proof the execution must not be marked cancelled"
     );
 }
 
