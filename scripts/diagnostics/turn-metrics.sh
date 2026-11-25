@@ -28,6 +28,9 @@ q "select kind, count(*), (sum(encoded_bytes)/1024)::bigint, round(100.0*sum(enc
 echo "-- activity bindings: bound_rows|distinct_digests|binding_table_bytes|inline_payload_copies"
 q "select count(*) filter (where activity_binding_digest is not null), count(distinct activity_binding_digest), (select coalesce(sum(length(binding::text)),0) from runtime_event_activity_bindings), count(*) filter (where payload ? '_runtime_activity_binding') from runtime_events"
 
+echo "-- step_bound tool catalog: rows|tools_text_bytes|share_of_payload_pct"
+q "select count(*), coalesce(sum(length((payload->'tools')::text)),0), round(100.0*coalesce(sum(length((payload->'tools')::text)),0)/nullif((select sum(length(payload::text)) from runtime_events),0),1) from runtime_events where kind='model.step_bound'"
+
 echo "-- embedded-base64 duplication (writes|distinct|blob_bytes|distinct_bytes|redundant_bytes)"
 q "with m as (select m[1] as blob from runtime_events, regexp_matches(payload::text,'([A-Za-z0-9+/=]{200,})','g') m), d as (select md5(blob) h, max(blob) blob from m group by 1) select (select count(*) from m), (select count(*) from d), (select sum(length(blob)) from m), (select sum(length(blob)) from d), (select coalesce(sum(length(blob)),0) from m) - (select coalesce(sum(length(blob)),0) from d)"
 
