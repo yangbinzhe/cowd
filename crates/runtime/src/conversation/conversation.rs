@@ -25,6 +25,8 @@ use provider_plane::TurnProviderState;
 pub(crate) mod tool_plane;
 #[path = "turn_engine.rs"]
 mod turn_engine;
+#[path = "turn_terminal_record.rs"]
+pub(crate) mod turn_terminal_record;
 pub(crate) use turn_engine::{capture_member_consumption, original_memory_authorization_identity, OriginalHostPreparedMember, OriginalReadRefTarget,
     PreparedHostMemberAssessment, SharedPolicyOwner};
 

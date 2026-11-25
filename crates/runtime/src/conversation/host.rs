@@ -887,8 +887,7 @@ fn prepare_turn_graph_state(
         terminal_presentation: None,
         terminal_commit_owner: None,
         authenticated_terminal_owner: None,
-        committed_terminal_answer: None,
-        committed_terminal_completion: None,
+        terminal: None,
         last_verified_progress: false,
         consecutive_unverified_model_steps: 0,
         closure_ready_steps: 0,
@@ -4865,6 +4864,17 @@ fn conversation_retarget_does_not_promote_non_authorizing_scopes() {
     }
 }
 
+pub(crate) struct StagedTurnTerminal {
+    pub(crate) answer: String,
+    pub(crate) completion: GoalCompletion,
+}
+
+impl StagedTurnTerminal {
+    pub(crate) fn new(answer: String, completion: GoalCompletion) -> Self {
+        Self { answer, completion }
+    }
+}
+
 pub(crate) struct TurnGraphState {
     evaluation_scope_rejections: u8,
     content: String,
@@ -4934,8 +4944,15 @@ pub(crate) struct TurnGraphState {
     /// staged.
     terminal_commit_owner: Option<(String, u32)>,
     authenticated_terminal_owner: Option<Arc<crate::execution_core::services::OriginalTerminalCommitOwner>>,
-    committed_terminal_answer: Option<String>,
-    committed_terminal_completion: Option<GoalCompletion>,
+    /// How this turn ended, recorded once.
+    ///
+    /// The answer and the canonical completion were two separate fields, and
+    /// the summary was a third copy of the same fact elsewhere. A turn could
+    /// publish one and not the others - one live run published its terminal
+    /// (synthesize node `completed`, a `turn-result:` reference and a
+    /// 13,736-byte transcript) while the summary slot stayed empty and the turn
+    /// was reported as having no terminal at all.
+    terminal: Option<StagedTurnTerminal>,
     last_verified_progress: bool,
     /// Consecutive model steps with no new Runtime-verified evidence or state
     /// transition. Total iterations remain observability telemetry only.

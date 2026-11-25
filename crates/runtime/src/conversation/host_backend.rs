@@ -1954,7 +1954,7 @@ where
                 let progress = TurnProgress {
                     committed_receipts: state.tool_receipts_observed,
                     saw_terminal_marker: false,
-                    committed_terminal: state.committed_terminal_answer.is_some(),
+                    committed_terminal: state.terminal.is_some(),
                 };
                 if !state.terminal_tracker.is_armed()
                     && !progress.committed_terminal
@@ -13632,8 +13632,7 @@ mod closed_host_continuity_475_tests {
             terminal_presentation: None,
             terminal_commit_owner: None,
             authenticated_terminal_owner: None,
-            committed_terminal_answer: None,
-            committed_terminal_completion: None,
+            terminal: None,
             last_verified_progress: false,
             consecutive_unverified_model_steps: 0,
             closure_ready_steps: 0,
