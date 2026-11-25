@@ -1785,7 +1785,7 @@ async fn runtime_timeline_projects_execution_graph_summary() {
         .unwrap();
     let event = runtime::RuntimeEventInput {
         stream_id: session_id.to_string(),
-        scope: runtime::RuntimeEventScope::ExecutionGraph,
+        scope: runtime::RuntimeEventScope::Session,
         kind: "agent.execution_graph.reviewed".to_string(),
         status: Some("completed".to_string()),
         actor: Some("gateway-test".to_string()),
@@ -2107,7 +2107,7 @@ async fn runtime_timeline_projects_health_summary() {
         .runtime_events
         .append_fixture(runtime::RuntimeEventInput {
             stream_id: session_id.to_string(),
-            scope: runtime::RuntimeEventScope::ExecutionGraph,
+            scope: runtime::RuntimeEventScope::Session,
             kind: "agent.execution_graph.reviewed".to_string(),
             status: None,
             actor: Some("test".to_string()),
@@ -2163,7 +2163,10 @@ async fn runtime_timeline_projects_health_summary() {
     );
     assert_eq!(json["health_summary"]["scope_counts"]["task"], 2);
     assert_eq!(json["health_summary"]["scope_counts"]["policy"], 1);
-    assert_eq!(json["health_summary"]["scope_counts"]["execution_graph"], 1);
+    // The review summary is appended on the Session stream, so it must carry
+    // Session scope; graph-scope streams are reserved for typed
+    // ExecutionGraphEvent rows.
+    assert_eq!(json["health_summary"]["scope_counts"]["session"], 1);
     assert_eq!(json["value_loop"]["status"], "incomplete");
     assert_eq!(json["value_loop"]["required_observed"], 3);
     assert_eq!(json["value_loop"]["missing_required_count"], 4);
