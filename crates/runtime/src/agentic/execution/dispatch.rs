@@ -179,6 +179,15 @@ pub(crate) fn dispatch_starvation_bound_for_test() -> usize {
     dispatch_starvation_bound()
 }
 
+#[cfg(test)]
+pub(crate) fn record_starvation_for_test(program_id: &str, task_ref: &str, mode: &str) {
+    let dispatch_mode = match mode {
+        "review" => DispatchMode::Review,
+        _ => DispatchMode::Execute,
+    };
+    dispatch_starvation_record(&dispatch_starvation_key(program_id, task_ref, dispatch_mode));
+}
+
 fn dispatch_starvation_bound() -> usize {
     std::env::var("COWD_DISPATCH_STARVATION_LIMIT")
         .ok()

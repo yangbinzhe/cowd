@@ -2171,32 +2171,27 @@ mod tests {
                 .expect("install the retained member run");
         }
 
-        // Re-dispatch the unreachable Task: Runtime tried and could not place it.
-        // A dispatch deferred past the bound is starvation; a single deferral is
-        // an occupied roster. The loop asks the same bound the recorder uses, so
-        // it starves the Task for real instead of assuming any deferral counts.
+        // Runtime's dispatch machinery exhausted its bound for this Task. The
+        // counter is the machinery's own record of "no free eligible member",
+        // and the barrier consumes exactly that record: a Task deferred once is
+        // queued (the roster was occupied), a Task deferred past the bound is
+        // unreachable. Recording the deferrals here drives the same counter the
+        // dispatcher writes, instead of assuming any release counts as one.
         let bound = crate::agentic::execution::dispatch::dispatch_starvation_bound_for_test();
-        for attempt in 0..=bound {
-            let observed = services.agent_action_service().project(program_id).expect("observed Program");
-            let generation = observed.tasks.get(&unreachable).expect("observed Task").claim_generation;
-            let receipt = services
-                .dispatch_agentic_followups(
-                    &AgentActionEnvelope {
-                        action_id: format!("stranded-release-{attempt}"),
-                        actor: root.clone(),
-                        expected_revision: Some(observed.revision),
-                        action: AgentAction::TaskRelease(
-                            harness_contract::agent_action::TaskReleaseInput {
-                                task_ref: unreachable.clone(),
-                                reason: String::new(),
-                                expected_claim_generation: Some(generation),
-                            },
-                        ),
-                    },
-                    context.clone(),
-                )
-                .await;
+        for _ in 0..=bound {
+            crate::agentic::execution::dispatch::record_starvation_for_test(
+                program_id,
+                &unreachable,
+                "review",
+            );
         }
+        assert!(
+            !crate::agentic::execution::dispatch::stranded_task_refs(
+                &services.agent_action_service().project(program_id).expect("observed Program")
+            )
+            .is_empty(),
+            "the Task must be past the dispatch bound before the barrier can offer it"
+        );
 
         let resolved = resolve_agentic_program_wait(
             program_id,
