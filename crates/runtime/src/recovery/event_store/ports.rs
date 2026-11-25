@@ -379,6 +379,20 @@ impl Default for SourceCheckBudget {
 }
 
 impl SourceCheckBudget {
+    /// A legitimate transaction may name more sources than the fixed
+    /// default. The budget bounds per-request work, not how many streams an
+    /// authenticated member action has to fence: a live agent-tool node
+    /// failed with `sources=164, max_sources=128`, its effect became unknown,
+    /// and the whole turn was blocked. Scale the source ceiling to the
+    /// transaction instead of silently refusing a large tool batch.
+    #[must_use]
+    pub fn for_sources(sources: usize) -> Self {
+        let defaults = Self::default();
+        Self {
+            max_sources: sources.max(defaults.max_sources),
+            ..defaults
+        }
+    }
     pub fn validate(&self) -> RuntimeEventStoreResult<()> {
         let ceiling = Self::default();
         if self.max_events == 0

@@ -3068,8 +3068,9 @@ impl AgentActionService {
             turn_id: member.claim.turn_id(), fence: &fence,
             consumed_input_sequence: member.consumed_input_sequence,
         };
+        let source_budget = crate::SourceCheckBudget::for_sources(transaction.expected_streams.len());
         let request = crate::CheckedAppendRequest { transaction, frame_digest: digest,
-            budget: crate::SourceCheckBudget::default() };
+            budget: source_budget };
         match self.store.append_checked_transaction_cancellable_locked(
             request, &validator, Arc::clone(&member.control), &claim, member.locks, member.authority.clone(), member.reservation, member.effect_fence, None,
         ) {
@@ -6123,9 +6124,9 @@ impl AgentActionService {
         #[cfg(any(test, feature = "test-fixtures"))]
         run_conclusion_append_hook(&transaction);
         let request = crate::CheckedAppendRequest {
+            budget: crate::SourceCheckBudget::for_sources(transaction.expected_streams.len()),
             transaction,
             frame_digest: sources.digest.clone(),
-            budget: crate::SourceCheckBudget::default(),
         };
         let fence = owner.claim.fence().map_err(AgentActionServiceError::Corrupt)?;
         let claim = crate::RuntimeOriginalSessionClaim {

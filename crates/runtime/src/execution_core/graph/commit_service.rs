@@ -4424,11 +4424,12 @@ impl ExecutionCommitService {
                 stream_id:source.stream_id.clone(), expected_revision:source.expected_revision,
             }).collect::<Vec<_>>();
             expected_streams.sort_by(|left, right| left.stream_id.cmp(&right.stream_id));
+            let source_budget = crate::SourceCheckBudget::for_sources(expected_streams.len());
             let original_checked = crate::CheckedAppendRequest { transaction:AppendTransactionRequest {
                 transaction_id:transaction_id.clone(), expected_streams,
                 events:vec![RuntimeTransactionEventInput { event:acquisition.clone(), idempotency_key:Some(fact_key.clone()), schema_version:1 },
                     RuntimeTransactionEventInput { event:decision.clone(), idempotency_key:Some(decision_key.clone()), schema_version:1 }],
-            }, frame_digest:format!("bounded-acquisition-v1:{transaction_id}"), budget:crate::SourceCheckBudget::default() };
+            }, frame_digest:format!("bounded-acquisition-v1:{transaction_id}"), budget:source_budget };
             if original_checked.identity_hash()? != receipt.request_hash {
                 return Err(invalid("bounded acquisition checked winner differs".into()));
             }
@@ -4517,11 +4518,12 @@ impl ExecutionCommitService {
         expected.dedup_by(|left, right| left.stream_id == right.stream_id);
         let stream_ids = expected.iter().map(|source| source.stream_id.clone()).collect::<Vec<_>>();
         let digest = format!("bounded-acquisition-v1:{transaction_id}");
+        let source_budget = crate::SourceCheckBudget::for_sources(expected.len());
         let checked = crate::CheckedAppendRequest { transaction:AppendTransactionRequest { transaction_id:transaction_id.clone(),
             expected_streams:expected, events:vec![
                 RuntimeTransactionEventInput { event:acquisition, idempotency_key:Some(fact_key), schema_version:1 },
                 RuntimeTransactionEventInput { event:decision, idempotency_key:Some(decision_key), schema_version:1 },
-            ] }, frame_digest:digest.clone(), budget:crate::SourceCheckBudget::default() };
+            ] }, frame_digest:digest.clone(), budget:source_budget };
         let validator = TerminalCheckedSources { digest };
         let (services, observation) = services.ok_or_else(|| invalid("bounded acquisition original Session owner unavailable".into()))?;
         let result = services.with_original_bounded_decision(ticket, request, stop, parent_stop, observation, |claim, control| {
@@ -12778,6 +12780,7 @@ impl ExecutionCommitService {
                             kind: record.kind.clone(), status: record.status.clone(),
                             actor: record.actor.clone(), refs: record.refs.clone(), payload: record.payload.clone(),
                         };
+                        let source_budget = crate::SourceCheckBudget::for_sources(expected_streams.len());
                         let original_checked = crate::CheckedAppendRequest {
                             transaction: AppendTransactionRequest {
                                 transaction_id: event.transaction_id.clone(), expected_streams,
@@ -12787,7 +12790,7 @@ impl ExecutionCommitService {
                                 ],
                             },
                             frame_digest: format!("bounded-acquisition-v1:{}", event.transaction_id),
-                            budget: crate::SourceCheckBudget::default(),
+                            budget: source_budget,
                         };
                         if original_checked.identity_hash()? != receipt.request_hash {
                             return Ok(None);
@@ -16535,7 +16538,8 @@ impl ExecutionCommitService {
         let streams = transaction.expected_streams.iter().map(|source| source.stream_id.clone()).collect::<Vec<_>>();
         let digest = format!("original-registration:{}", transaction.transaction_id);
         let validator = TerminalCheckedSources { digest: digest.clone() };
-        let request = crate::CheckedAppendRequest { transaction, frame_digest: digest, budget: crate::SourceCheckBudget::default() };
+        let source_budget = crate::SourceCheckBudget::for_sources(transaction.expected_streams.len());
+        let request = crate::CheckedAppendRequest { transaction, frame_digest: digest, budget: source_budget };
         owner.with_current(|claim, control| {
             Ok(self.event_store.with_authenticated_stream_locks(&streams, |locks| {
                 self.event_store.append_checked_transaction_cancellable_locked(
@@ -16562,7 +16566,8 @@ impl ExecutionCommitService {
         let streams = transaction.expected_streams.iter().map(|source| source.stream_id.clone()).collect::<Vec<_>>();
         let digest = format!("original-terminal-replan:{}", transaction.transaction_id);
         let validator = TerminalCheckedSources { digest: digest.clone() };
-        let mut request = crate::CheckedAppendRequest { transaction, frame_digest: digest, budget: crate::SourceCheckBudget::default() };
+        let source_budget = crate::SourceCheckBudget::for_sources(transaction.expected_streams.len());
+        let mut request = crate::CheckedAppendRequest { transaction, frame_digest: digest, budget: source_budget };
         self.event_store.validate_content_publication(&mut request.transaction)?;
         let original_request = Arc::new(request.clone());
         owner.with_rollback_replacement(|claim, control| {
@@ -16749,7 +16754,8 @@ impl ExecutionCommitService {
             let result = match terminal.as_ref() {
                 Some(terminal) => {
                     let sources = TerminalCheckedSources { digest: format!("terminal-checked:{}", request.transaction_id) };
-                    let checked = crate::CheckedAppendRequest { transaction: request, frame_digest: sources.digest.clone(), budget: crate::SourceCheckBudget::default() };
+                    let source_budget = crate::SourceCheckBudget::for_sources(request.expected_streams.len());
+                    let checked = crate::CheckedAppendRequest { transaction: request, frame_digest: sources.digest.clone(), budget: source_budget };
                     match self.event_store.original_checked_terminal_winner_with_metadata(checked.clone(), terminal, authored_metadata.as_ref(), &sources)? {
                         Some(winner) => Ok(winner.commit),
                         None => {
@@ -16830,7 +16836,8 @@ impl ExecutionCommitService {
                     match terminal.as_ref() {
                         Some(terminal) => {
                             let sources = TerminalCheckedSources { digest: format!("terminal-checked:{}", duplicate_request.transaction_id) };
-                            let checked = crate::CheckedAppendRequest { transaction: duplicate_request, frame_digest: sources.digest.clone(), budget: crate::SourceCheckBudget::default() };
+                            let source_budget = crate::SourceCheckBudget::for_sources(duplicate_request.expected_streams.len());
+                            let checked = crate::CheckedAppendRequest { transaction: duplicate_request, frame_digest: sources.digest.clone(), budget: source_budget };
                             match self.event_store.original_checked_terminal_winner_with_metadata(checked.clone(), terminal, authored_metadata.as_ref(), &sources)? {
                                 Some(winner) => Ok(winner.commit),
                                 None => {
