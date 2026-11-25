@@ -2478,12 +2478,20 @@ async fn forward_provider_attempt(
     // the definitions, so it is comparable with `model_visible_prompt_bytes`.
     let step_render = if let Some(step) = &bound_step {
         let snapshot = step.snapshot();
-        if bound_step_evidence_mismatch(evidence_context.as_ref(), &snapshot)
-            || evidence_writer.is_none()
-        {
-            return Err(RuntimeError::new(
-                "bound provider step requires matching durable wire evidence",
-            ));
+        let context_mismatch = bound_step_evidence_mismatch(evidence_context.as_ref(), &snapshot);
+        if context_mismatch || evidence_writer.is_none() {
+            let step_execution = snapshot.identity.execution_id.as_deref().unwrap_or_default();
+            return Err(RuntimeError::new(format!(
+                "bound provider step requires matching durable wire evidence (context_mismatch={context_mismatch}, writer_present={}, context_present={}, context_session={:?}, step_session={:?}, context_turn={:?}, step_turn={:?}, context_execution={:?}, step_execution={:?})",
+                evidence_writer.is_some(),
+                evidence_context.is_some(),
+                evidence_context.as_ref().map(|context| context.session_id.as_str()),
+                snapshot.identity.session_id.as_str(),
+                evidence_context.as_ref().map(|context| context.turn_id.as_str()),
+                snapshot.identity.turn_id.as_str(),
+                evidence_context.as_ref().map(|context| context.execution_id.as_str()),
+                step_execution,
+            )));
         }
         let value = match serde_json::to_value(&wire_request) {
             Ok(value) => value,
