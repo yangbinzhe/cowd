@@ -3823,7 +3823,12 @@ fn append_transaction_in_tx_checked_charged(
                     "source tail changed under guard".into(),
                 ));
             }
-            validator.validate_tail(stream, actual, &events)?;
+            // A source that is exactly at its expected revision has no tail
+            // to validate: the frame already covers the full read set. Only
+            // a moved or non-empty tail is the validator's question.
+            if actual != stream.expected_revision || !events.is_empty() {
+                validator.validate_tail(stream, actual, &events)?;
+            }
             if held_since.elapsed().as_millis() > u128::from(checked.budget.max_lock_millis) {
                 return Err(RuntimeEventStoreError::HistoryBudgetExceeded(
                     "source validator held time".into(),
