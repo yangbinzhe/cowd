@@ -1915,6 +1915,13 @@
         assert_eq!(entry["content"], "updated memory content");
         assert_eq!(entry["priority"], "High");
         assert_eq!(entry["tags"][0], "after");
+        assert!(
+            entry["tags"].as_array().unwrap().iter().any(|tag| tag
+                .as_str()
+                .is_some_and(|tag| tag.starts_with("memory-turn:")
+                    || tag.starts_with("extraction-batch:"))),
+            "a tag update must keep the provenance tag that binds the entry to its origin"
+        );
     }
 
     #[tokio::test]

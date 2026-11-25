@@ -519,7 +519,26 @@ impl CognitiveContextManager {
             entry.content = c;
         }
         if let Some(t) = tags {
-            entry.tags = t;
+            // Provenance tags are part of the extraction origin binding, not
+            // user metadata: replacing every tag would silently strip
+            // `memory-turn:`/`extraction-batch:` and make the store refuse
+            // the update as a stale source (API PATCH returned 500
+            // `Memory source cut is stale or foreign`). Keep the internal
+            // tags and merge the caller's semantic ones.
+            let mut merged: Vec<String> = entry
+                .tags
+                .iter()
+                .filter(|tag| {
+                    tag.starts_with("memory-turn:") || tag.starts_with("extraction-batch:")
+                })
+                .cloned()
+                .collect();
+            merged.extend(t.into_iter().filter(|tag| {
+                !tag.starts_with("memory-turn:") && !tag.starts_with("extraction-batch:")
+            }));
+            merged.sort();
+            merged.dedup();
+            entry.tags = merged;
         }
         if let Some(p) = priority {
             entry.priority = p;
