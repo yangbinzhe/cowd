@@ -1155,7 +1155,16 @@ impl RuntimeServices {
             let mut streams = vec![format!("agentic-program:{}", envelope.actor.program_id)];
             streams.push(format!("session:{}", envelope.actor.session_id));
             if matches!(envelope.action, AgentAction::TeamCreate(_))
-                || matches!(&envelope.action, AgentAction::TaskPublish(input) if !input.obligation_refs.is_empty()) {
+                || matches!(&envelope.action, AgentAction::TaskPublish(input) if !input.obligation_refs.is_empty())
+                // A Task review that does not accept (rework/challenge) records
+                // its decision against the bound Goal cut: `review_source` in
+                // the action append is `goal:goal:{root}`. The lock set is
+                // built here, before that append, so the Goal stream must be
+                // locked here too - otherwise the checked append refuses with
+                // `checked transaction sources are not held by this store
+                // owner` and the whole member effect becomes unknown.
+                || matches!(envelope.action, AgentAction::TaskReview(_))
+            {
                 if let Some(root) = envelope.actor.root_execution_id.as_deref() {
                     streams.push(format!("goal:goal:{root}"));
                 }
@@ -1234,7 +1243,16 @@ impl RuntimeServices {
             } else { None };
             let mut streams = vec![format!("agentic-program:{}", envelope.actor.program_id)];
             if matches!(envelope.action, AgentAction::TeamCreate(_))
-                || matches!(&envelope.action, AgentAction::TaskPublish(input) if !input.obligation_refs.is_empty()) {
+                || matches!(&envelope.action, AgentAction::TaskPublish(input) if !input.obligation_refs.is_empty())
+                // A Task review that does not accept (rework/challenge) records
+                // its decision against the bound Goal cut: `review_source` in
+                // the action append is `goal:goal:{root}`. The lock set is
+                // built here, before that append, so the Goal stream must be
+                // locked here too - otherwise the checked append refuses with
+                // `checked transaction sources are not held by this store
+                // owner` and the whole member effect becomes unknown.
+                || matches!(envelope.action, AgentAction::TaskReview(_))
+            {
                 if let Some(root) = envelope.actor.root_execution_id.as_deref() {
                     streams.push(format!("goal:goal:{root}"));
                 }
