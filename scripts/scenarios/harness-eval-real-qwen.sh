@@ -456,7 +456,18 @@ launch_gateway() {
   GATEWAY_PID=$!
   GATEWAY_ORIGINAL_PID=$GATEWAY_PID
   track_child "$GATEWAY_PID" || return 1
-  GATEWAY_STARTTIME=${CHILD_START[$GATEWAY_PID]}
+  GATEWAY_STARTTIME=${CHILD_START[$GATEWAY_PID]:-}
+  # The child scan can race a freshly spawned gateway. `/proc` start time is
+  # immutable for the process lifetime, so re-read it rather than passing an
+  # empty value into receipt validation (`int('')` surfaced as a bare
+  # ValueError on every run).
+  if [[ -z "$GATEWAY_STARTTIME" ]]; then
+    GATEWAY_STARTTIME=$(awk '{print $22}' "/proc/$GATEWAY_PID/stat" 2>/dev/null || true)
+  fi
+  if [[ -z "$GATEWAY_STARTTIME" ]]; then
+    echo "gateway start time unavailable for pid $GATEWAY_PID" >&2
+    return 1
+  fi
   GATEWAY_BINARY_SHA256="$(record_child_image "$GATEWAY_PID" "$BIN" gateway)" || GATEWAY_BINARY_SHA256=unknown
 }
 
