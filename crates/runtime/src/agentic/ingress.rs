@@ -352,6 +352,12 @@ impl RuntimeServices {
     /// `busy_members: 0` and `eligible_members: 0`, so nothing was ever going to
     /// free it.
     ///
+    /// The same holds for a claim: an Agent that dies while executing leaves
+    /// `claim_execution_id` behind, and until the lease lapses every dispatch
+    /// sees the Task as claimed. A live run lost its whole observation window
+    /// waiting for that lapse. At a *terminal* the run is over, so the claim is
+    /// settled here too - but only when this exact execution still holds it.
+    ///
     /// The Runtime owns this settlement, which is why it submits as the
     /// supervisor rather than as the Agent.
     pub(crate) async fn settle_agent_attempt_at_terminal(
@@ -360,29 +366,33 @@ impl RuntimeServices {
         execution_id: &str,
         reason: &str,
     ) -> Result<(), String> {
-        let mode = match &binding.focus {
-            harness_contract::agent::AgenticExecutionFocus::TaskReview { .. } => {
-                harness_contract::agent_action::AgentAttemptMode::Review
-            }
-            // A claim attempt's lifecycle belongs to claim/release, which already
-            // end it. Settling it here would take the claim away from a run that
-            // is still holding it, so only a review attempt is settled at the
-            // terminal.
-            _ => return Ok(()),
-        };
-        let task_ref = match &binding.focus {
-            harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref } => {
-                task_ref.clone()
-            }
+        let (mode, task_ref) = match &binding.focus {
+            harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref } => (
+                harness_contract::agent_action::AgentAttemptMode::Review,
+                task_ref.clone(),
+            ),
+            harness_contract::agent::AgenticExecutionFocus::TaskExecute { task_ref } => (
+                harness_contract::agent_action::AgentAttemptMode::Execute,
+                task_ref.clone(),
+            ),
             _ => return Ok(()),
         };
         let Ok(program) = self.agent_action_service().project(&binding.program_id) else {
             return Ok(());
         };
-        let settled = program
-            .tasks
-            .get(&task_ref)
-            .is_some_and(|task| task.active_attempts.contains_key(execution_id));
+        // Only settle what this very execution still owns. A review attempt is
+        // tracked in `active_attempts`; a claim is tracked by
+        // `claim_execution_id`. Anything else was already ended by the Agent's
+        // own release or by its submission.
+        let settled = program.tasks.get(&task_ref).is_some_and(|task| match mode {
+            harness_contract::agent_action::AgentAttemptMode::Review => {
+                task.active_attempts.contains_key(execution_id)
+            }
+            harness_contract::agent_action::AgentAttemptMode::Execute => {
+                task.claim_execution_id.as_deref() == Some(execution_id)
+            }
+            _ => false,
+        });
         if !settled {
             return Ok(());
         }

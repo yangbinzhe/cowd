@@ -39,7 +39,7 @@ fi
 # fixture root" when these are absent, so a run without them silently
 # shrinks the suite. Each invocation gets its own tree: the fixture tests
 # create subtrees and must never share state between runs.
-cowd_fixture_base="${COWD_FIXTURE_BASE:-/media/yi/Datas/workspace/build/test-fixtures}"
+cowd_fixture_base="${COWD_FIXTURE_BASE:-/media/yi/Datas/workspace/plan/2026-10/1016-cowd-future-kernel/.cowd-test-fixtures}"
 cowd_fixture_run="$cowd_fixture_base/run-$$"
 mkdir -p "$cowd_fixture_run"
 chmod 700 "$cowd_fixture_run"

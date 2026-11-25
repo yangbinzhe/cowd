@@ -415,9 +415,16 @@ impl CheckedAppendRequest {
         if self.frame_digest.is_empty()
             || self.transaction.expected_streams.len() > self.budget.max_sources
         {
-            return Err(RuntimeEventStoreError::InvalidTransaction(
-                "missing frame or source-check source budget exceeded".into(),
-            ));
+            // Keep the historical phrase (callers match it) and add the two
+            // counts that tell which half fired: an empty frame digest, or a
+            // source list beyond the budget. Without them a live refusal is
+            // indistinguishable between "no frame" and "too many sources".
+            return Err(RuntimeEventStoreError::InvalidTransaction(format!(
+                "missing frame or source-check source budget exceeded: digest_empty={}, sources={}, max_sources={}",
+                self.frame_digest.is_empty(),
+                self.transaction.expected_streams.len(),
+                self.budget.max_sources,
+            )));
         }
         Ok(format!(
             "{:x}",
