@@ -57,5 +57,8 @@ q "select (select count(*) from runtime_projection_checkpoints), (select coalesc
 echo "-- content GC evidence: deletions recorded"
 q "select count(*) from runtime_events where kind like '%garbage%' or kind like '%artifact.retire%' or kind like '%artifact.deleted%'"
 
+echo "-- tool execution deadlines observed (started but abandoned by deadline)"
+q "select count(*) from runtime_events where kind='tool.invocation.failed' and coalesce(payload->>'output_preview','') like '%tool_execution_timeout%'"
+
 echo "== storage and timing metrics"
 bash "$(dirname "$0")/turn-metrics.sh" "$db" "$container"
