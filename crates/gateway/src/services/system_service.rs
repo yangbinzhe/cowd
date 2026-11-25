@@ -161,7 +161,11 @@ impl SystemService {
             "intent": plan.intent,
             "calls": plan.calls,
             "reason": plan.reason,
-            "batch_ready": plan.calls.iter().any(|call| call.name == "tool_orchestrate"),
+            // The planner emits concrete read-only calls (workspace_snapshot,
+            // glob_search, grep_search) and never a `tool_orchestrate` call, so
+            // the old predicate was always false. A plan that produced two or
+            // more such calls is exactly the batchable case this flag reports.
+            "batch_ready": plan.calls.len() > 1,
         })
     }
 

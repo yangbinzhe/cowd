@@ -356,11 +356,15 @@
             .lifecycle_snapshot_value(Some("session-a"))
             .await;
         let attachments = lifecycle["snapshot"]["attachments"].as_array().unwrap();
-        let mut actor_ids = attachments.iter().map(|attachment| attachment["actor"]["actor_id"].as_str().unwrap()).collect::<Vec<_>>();
+        // SessionAttachment serializes its SessionActor as `actor.id`.
+        let mut actor_ids = attachments
+            .iter()
+            .map(|attachment| attachment["actor"]["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
         actor_ids.sort_unstable();
         assert_eq!(actor_ids, ["principal:local-human:surface:tui:other-writer", "principal:local-human:surface:tui:test"]);
         assert!(attachments.iter().all(|attachment| {
-            attachment["actor"]["actor_id"] != "principal:local-human:surface:tui:reader"
+            attachment["actor"]["id"] != "principal:local-human:surface:tui:reader"
         }));
 
         let spoofed_body_observer = app
