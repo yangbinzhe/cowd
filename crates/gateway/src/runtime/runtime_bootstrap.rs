@@ -578,7 +578,7 @@ fn agent_action_tool_definitions() -> Vec<RuntimeToolDefinition> {
         ),
         agent_action_definition::<action::TaskReleaseInput>(
             action::TASK_RELEASE_TOOL_ID,
-            "Release the caller's current Task claim with a semantic reason so another eligible Agent can continue.",
+            "Release the caller's current Task claim with a semantic reason so another eligible Agent can continue. `expected_claim_generation` is required: copy the claim generation that state_inspect reported for this Task; a release without it is refused as `task_release_revision_required` and nothing runs, so re-emitting the same argument-less call cannot succeed.",
         ),
         agent_action_definition::<action::TaskSupersedeInput>(
             action::TASK_SUPERSEDE_TOOL_ID,
@@ -590,7 +590,7 @@ fn agent_action_tool_definitions() -> Vec<RuntimeToolDefinition> {
         ),
         agent_action_definition::<action::TaskSubmitInput>(
             action::TASK_SUBMIT_TOOL_ID,
-            "Submitting a Task requires a real body: write the report as normal response Text first (or commit a file artifact), then call this. A submission with no report body and no artifact reference is refused (`task_submission_has_no_artifact`). Submit the Task bound to your execution with durable evidence references. Preferred for one report: use one `task_submit` with `deliverable` selecting a non-empty Text block from this response; Runtime also recovers the latest saved draft from this same Task and attempt when submission happens in a later step. No separate `artifact_commit` or `artifact_publish` is needed for that one-shot report; the report stays in normal response text and the tool input carries only its block index. For file-backed or multi-part results, commit each exact artifact first and pass its returned artifact references. `unresolved` records limitations honestly; an independent Agent decides whether they block acceptance. When the report cites a file's contents, read that file with `read_file` `complete=true` (or read every window covering the body): an independent review cannot certify a fact backed only by a partial window, and refuses it as an incomplete original window (`proof_actual_input_extent_unsupported`).",
+            "Submitting a Task requires a real body: write the report as normal response Text first (or commit a file artifact), then call this. A submission with no report body and no artifact reference is refused (`task_submission_has_no_artifact`). Submit the Task bound to your execution with durable evidence references. Preferred for one report: use one `task_submit` with `deliverable` selecting a non-empty Text block from this response; Runtime also recovers the latest saved draft from this same Task and attempt when submission happens in a later step. No separate `artifact_commit` or `artifact_publish` is needed for that one-shot report; the report stays in normal response text and the tool input carries only its block index. For file-backed or multi-part results, commit each exact artifact first and pass its returned artifact references. `unresolved` records limitations honestly; an independent Agent decides whether they block acceptance. If this response does not yet contain the report body, write it first (or commit an artifact): retrying an empty submission cannot succeed. When the report cites a file's contents, read that file with `read_file` `complete=true` (or read every window covering the body): an independent review cannot certify a fact backed only by a partial window, and refuses it as an incomplete original window (`proof_actual_input_extent_unsupported`).",
         ),
         agent_action_definition::<action::TaskReviewInput>(
             action::TASK_REVIEW_TOOL_ID,
@@ -598,7 +598,7 @@ fn agent_action_tool_definitions() -> Vec<RuntimeToolDefinition> {
         ),
         agent_action_definition::<action::MessagePublishInput>(
             action::MESSAGE_PUBLISH_TOOL_ID,
-            "Publish a concise Team/Program update or committed content reference. The root may adjudicate issue_refs returned by state_inspect via issue_dispositions: must_resolve, disclose, or resolved, each with durable reason_ref and evidence_refs. Disclose preserves a labelled limitation; it does not assert an estimate is a measurement. This is shared semantic communication, not private chain-of-thought.",
+            "Publish a concise Team/Program update or committed content reference. The root may adjudicate issue_refs returned by state_inspect via issue_dispositions: must_resolve, disclose, or resolved, each with durable reason_ref and evidence_refs. Disclose preserves a labelled limitation; it does not assert an estimate is a measurement. Every issue_dispositions entry must carry both `reason_ref` and a non-empty `evidence_refs` array (durable receipts or artifact selectors); omitting `evidence_refs` refuses the whole publish with `issue_dispositions.evidence_refs` missing and nothing is recorded. This is shared semantic communication, not private chain-of-thought.",
         ),
         agent_action_definition::<action::ArtifactCommitInput>(
             action::ARTIFACT_COMMIT_TOOL_ID,
