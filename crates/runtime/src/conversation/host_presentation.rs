@@ -4131,6 +4131,19 @@ where
                         commit_cursor: 0,
                     },
                 );
+                // Storage hygiene: a closed turn is the quiescent point the
+                // content catalog needs. Swapping a projection checkpoint
+                // leaves the replaced body unreferenced (a live run wrote 263
+                // checkpoints, 7.5 MB, of which 24 were reachable), and
+                // superseded publication generations accumulate the same way.
+                // The sweep is best-effort: a failure must never fail the turn
+                // that just closed.
+                let artifacts = Arc::clone(self.services.artifact_store());
+                tokio::task::spawn_blocking(move || {
+                    if let Err(error) = artifacts.collect_garbage(128) {
+                        tracing::warn!(%error, "artifact garbage collection skipped");
+                    }
+                });
             }
             state.terminal_notify.notify_one();
         }
