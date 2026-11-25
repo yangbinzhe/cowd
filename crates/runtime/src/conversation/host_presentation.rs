@@ -4900,9 +4900,26 @@ pub(super) fn runtime_observation_identity(
             .ingress
             .as_ref()
             .map(|ingress| ingress.turn_id.clone())
-            // Direct owned turns have no Session ingress, but Host has
-            // already checked this turn against the supplied graph lineage.
-            .or_else(|| (!state.turn_id.is_empty()).then(|| state.turn_id.clone())),
+            // Direct owned turns have no Session ingress, but they keep the
+            // turn identity only for the graph the Goal was actually bound
+            // to. A branch/child graph is not that root: it has no Session
+            // ingress and no Goal binding of its own, so claiming the host
+            // turn would attribute another execution's observations to this
+            // turn (the R1 branch replay suites assert exactly that).
+            .or_else(|| {
+                if state.turn_id.is_empty() {
+                    return None;
+                }
+                let bound_root = services
+                    .goal_store()
+                    .projection(&state.goal_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|goal| goal.goal.execution_binding)
+                    .map(|binding| binding.root_execution_id);
+                (bound_root.as_deref() == Some(ticket.graph_id.as_str()))
+                    .then(|| state.turn_id.clone())
+            }),
         task_id: None,
         graph_id: ticket.graph_id.clone(),
         goal_id: state.goal_id.clone(),
