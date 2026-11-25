@@ -291,11 +291,13 @@ mod tests {
         assert_eq!(
             app_routes,
             BTreeSet::from([
+                ("DELETE", "/api/apps/:app_id/frame-source-bindings"),
                 ("DELETE", "/api/apps/:app_id/subscriptions/:subscription_id"),
                 ("GET", "/api/apps"),
                 ("GET", "/api/apps/:app_id"),
                 ("GET", "/api/apps/:app_id/logs"),
                 ("GET", "/api/apps/:app_id/receipts/:receipt_id"),
+                ("POST", "/api/apps/:app_id/frame-source-bindings"),
                 ("POST", "/api/apps/:app_id/operations/:operation_id/invoke",),
                 ("POST", "/api/apps/:app_id/operations/:operation_id/stream",),
                 ("POST", "/api/apps/:app_id/restart"),

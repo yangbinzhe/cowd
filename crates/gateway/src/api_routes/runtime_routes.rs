@@ -2171,6 +2171,7 @@ mod v2_upgrade_tests {
         assert_eq!(
             evaluation_projection_resource_grants(Some("1"), Some("live-batchread-v1"), true),
             vec![
+                "read:Cargo.toml",
                 "read:crates/tools/src/lib.rs", "read:crates/runtime/src/lib.rs",
                 "read:crates/memory/src/lib.rs", "read:crates/gateway/src/main.rs",
                 "read:crates/provider/src/lib.rs", "read:crates/harness-eval/src/lib.rs",
