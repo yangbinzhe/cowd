@@ -174,6 +174,11 @@ fn dispatch_starvation_ledger(
 
 /// Consecutive deferrals tolerated for one dispatch key before escalation.
 /// Configurable via `COWD_DISPATCH_STARVATION_LIMIT` (default 12).
+#[cfg(test)]
+pub(crate) fn dispatch_starvation_bound_for_test() -> usize {
+    dispatch_starvation_bound()
+}
+
 fn dispatch_starvation_bound() -> usize {
     std::env::var("COWD_DISPATCH_STARVATION_LIMIT")
         .ok()

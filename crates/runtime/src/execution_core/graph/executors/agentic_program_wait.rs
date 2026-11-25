@@ -2172,7 +2172,11 @@ mod tests {
         }
 
         // Re-dispatch the unreachable Task: Runtime tried and could not place it.
-        for attempt in 0..4 {
+        // A dispatch deferred past the bound is starvation; a single deferral is
+        // an occupied roster. The loop asks the same bound the recorder uses, so
+        // it starves the Task for real instead of assuming any deferral counts.
+        let bound = crate::agentic::execution::dispatch::dispatch_starvation_bound_for_test();
+        for attempt in 0..=bound {
             let observed = services.agent_action_service().project(program_id).expect("observed Program");
             let generation = observed.tasks.get(&unreachable).expect("observed Task").claim_generation;
             let receipt = services

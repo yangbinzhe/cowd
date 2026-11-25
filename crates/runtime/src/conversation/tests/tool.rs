@@ -60,7 +60,6 @@ pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState
         terminal_presentation: None,
         terminal_commit_owner: None,
         authenticated_terminal_owner: None,
-        terminal: None,
         last_verified_progress: false,
         consecutive_unverified_model_steps: 0,
         closure_ready_steps: 0,

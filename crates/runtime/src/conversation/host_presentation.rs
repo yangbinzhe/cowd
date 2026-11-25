@@ -752,7 +752,7 @@ where
                 ) {
                     return Err("Synthesize terminal has no original staging owner".into());
                 }
-                let answer = state.terminal.as_ref().map(|t| &t.answer)
+                let answer = state.summary.as_ref().map(|s| &s.final_answer)
                     .ok_or("Synthesize terminal has no original answer")?;
                 let message = ConversationMessage::assistant(vec![ContentBlock::Text {
                     text: answer.clone(),
@@ -761,7 +761,7 @@ where
                     state.session_id.clone(),
                     state.turn_id.clone(),
                     vec![synthesize_message_value(&message)],
-                    state.terminal.as_ref().map(|t| t.completion),
+                    state.summary.as_ref().map(|s| s.terminal_completion),
                 )
             }
         };
@@ -868,7 +868,6 @@ where C: ApiClient + Send + Sync + 'static, T: ToolExecutor {
         state.delivery_envelope = None;
         state.terminal_presentation = None;
         state.terminal_commit_owner = None;
-        state.terminal = None;
         retired.transferred = true;
         Ok(())
     }
@@ -3127,7 +3126,6 @@ where
             state.delivery_envelope = Some(envelope.clone());
             state.terminal_presentation = presentation.clone();
             state.terminal_commit_owner = Some((ticket.node_id.clone(), ticket.attempt));
-            state.terminal = Some(super::StagedTurnTerminal::new(final_answer.clone(), completion));
 
             // The observer for "the model stopped acting and started restating".
             //
@@ -3458,7 +3456,6 @@ where
                     state.delivery_envelope = None;
                     state.terminal_presentation = None;
                     state.terminal_commit_owner = None;
-                    state.terminal = None;
                 }
                 return Err(error);
             }
@@ -3472,7 +3469,6 @@ where
                 state.delivery_envelope = None;
                 state.terminal_presentation = None;
                 state.terminal_commit_owner = None;
-                state.terminal = None;
             }
             let iteration = self.state.lock().await.iterations;
             let next = dynamic_node(ticket, iteration, "settled-member-source-changed",
@@ -3860,8 +3856,8 @@ where
             None => {
                 let state = self.state.lock().await;
                 committed_terminal_publication(
-                    state.terminal.as_ref().map(|t| t.answer.clone()),
-                    state.terminal.as_ref().map(|t| t.completion),
+                    state.summary.as_ref().map(|s| s.final_answer.clone()),
+                    state.summary.as_ref().map(|s| s.terminal_completion),
                 )
             }
         };
@@ -3890,8 +3886,8 @@ where
                 return Err("Synthesize publication conflicts with another active terminal".into());
             }
             if owns
-                && (state.terminal.as_ref().map(|t| &t.answer) != Some(&final_answer)
-                    || state.terminal.as_ref().map(|t| t.completion) != Some(terminal_completion))
+                && (state.summary.as_ref().map(|s| &s.final_answer) != Some(&final_answer)
+                    || state.summary.as_ref().map(|s| s.terminal_completion) != Some(terminal_completion))
             {
                 return Err("Synthesize cached terminal diverges from original publication".into());
             }
@@ -4099,10 +4095,7 @@ where
                 state.execution_role.owns_root_presentation(),
             );
             let already_terminal = state.summary.is_some();
-            let published = super::StagedTurnTerminal {
-                answer: summary.final_answer.clone(),
-                completion: summary.terminal_completion,
-            };
+            let published = (summary.final_answer.clone(), summary.terminal_completion);
             state.summary = Some(Box::new(summary));
             if !already_terminal {
                 let _ = crate::conversation::turn_terminal_record::publish(
@@ -4110,15 +4103,14 @@ where
                     &crate::conversation::turn_terminal_record::TurnTerminalRecord {
                         graph_id: state.session_id.clone(),
                         turn_id: state.turn_id.clone(),
-                        answer: published.answer.clone(),
-                        completion: published.completion,
+                        answer: published.0.clone(),
+                        completion: published.1,
                         evidence_refs: Vec::new(),
                         commit_cursor: 0,
                     },
                 );
             }
             state.terminal_commit_owner = None;
-            state.terminal = Some(published);
             state.terminal_notify.notify_one();
         }
         Ok(())
@@ -4138,7 +4130,6 @@ where
             };
             if owns_terminal_commit {
                 state.terminal_commit_owner = None;
-                state.terminal = None;
                 // A streamed narrator attempt that did not reach the graph
                 // commit boundary is no longer reusable. Do not let an abort
                 // from a sibling Synthesize node erase this owner's cache.
@@ -4181,7 +4172,6 @@ where
         state.delivery_envelope = None;
         state.terminal_presentation = None;
         state.terminal_commit_owner = None;
-        state.terminal = None;
     }
 
     /// `Finalizing` is a one-way terminal-preparation live status. Publish it

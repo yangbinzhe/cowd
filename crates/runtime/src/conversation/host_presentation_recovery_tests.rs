@@ -2211,7 +2211,6 @@ fn publication_state(session_id: &str, goal_id: &str) -> TurnGraphState {
         terminal_presentation: None,
         terminal_commit_owner: None,
         authenticated_terminal_owner: None,
-        terminal: None,
         
         last_verified_progress: false,
         consecutive_unverified_model_steps: 0,
@@ -2416,7 +2415,7 @@ async fn rb_real_host_rejects_invalid_strict_terminal_before_goal_commit() {
     assert_eq!(messages(&host).await, before);
     assert_eq!(fixture.services.goal_store().get(&fixture.goal_id).unwrap().unwrap(), goal_before);
     let state = host.state.lock().await;
-    assert!(state.terminal.as_ref().map(|t| &t.answer).is_none());
+    assert!(state.summary.as_ref().map(|s| &s.final_answer).is_none());
     let feedback = state.pending_next_model_context.iter()
         .filter(|item| item.id.starts_with("terminal-contract-recovery:"))
         .collect::<Vec<_>>();
@@ -2459,7 +2458,7 @@ async fn rb_goal_bound_candidate_cannot_be_replaced() {
     let result = host.synthesize(&fixture.ticket).await;
     assert!(result.is_err(), "a different answer cannot borrow the original Goal candidate");
     assert_eq!(messages(&host).await, before);
-    assert!(host.state.lock().await.terminal.as_ref().map(|t| &t.answer).is_none());
+    assert!(host.state.lock().await.summary.as_ref().map(|s| &s.final_answer).is_none());
 }
 
 #[tokio::test]
