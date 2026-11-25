@@ -841,7 +841,7 @@ impl SharedPolicyOwner {
             event.kind == "authorization.capability_assessed"
                 && event.actor.as_deref() == Some("conversation_runtime")
                 && event.stream_id == format!("session:{session}")
-                && fact["owner"]["ticket"] == ticket && fact["step_binding"] == expected_step
+                && fact["owner"]["ticket"] == ticket && fact["request"]["step_binding"] == expected_step
                 && fact["call_id"].as_str() == Some(request.tool_use_id.as_str())
                 && fact["effect_key"].as_str() == Some(request.idempotency_key.as_str())
                 && pre == original_request && fact["derived_target"] == derived_fact
@@ -951,7 +951,7 @@ impl SharedPolicyOwner {
                         && event.stream_id == format!("session:{session}")
                         && event.payload["_call_refusal_binding"]["tool_name"].as_str() == Some(request.tool_name.as_str())
                         && event.payload["_call_refusal_binding"]["effect_key"].as_str() == Some(request.idempotency_key.as_str())
-                        && event.payload["_call_refusal_binding"]["step_binding"] == serde_json::to_value(&request.step_binding).map_err(|e| e.to_string())?
+                        && event.payload["_call_refusal_binding"]["request"]["step_binding"] == serde_json::to_value(&request.step_binding).map_err(|e| e.to_string())?
                         && assessed_request == pre_authorization_request
                         && event.payload["_original_permission_context"] == original_context
                         && event.payload["_call_refusal_binding"]["call_id"].as_str() == Some(request.tool_use_id.as_str())
@@ -3194,7 +3194,12 @@ where
             },
         };
         let binding = serde_json::json!({
-            "version":1, "step_binding":step, "owner":owner, "request":request,
+            // `request` already carries `step_binding`. Writing it twice
+            // doubled the largest field of every assessment event (a live
+            // run measured ~0.96 MB of exact duplicates in 55 events), so
+            // only the request copy is persisted; readers below resolve
+            // `request.step_binding`.
+            "version":1, "owner":owner, "request":request,
             "call_id":request.tool_use_id, "tool_name":request.tool_name,
             "effect_key":request.idempotency_key,
             "input_sha256":format!("sha256:{:x}", sha2::Sha256::digest(input.as_bytes())),

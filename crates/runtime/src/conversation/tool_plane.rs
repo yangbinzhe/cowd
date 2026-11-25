@@ -1543,7 +1543,7 @@ impl OwnedRootActionIssuer {
                 && evidence.payload["_call_refusal_binding"]["call_id"].as_str() == Some(call.id.as_str())
                 && evidence.payload["_call_refusal_binding"]["effect_key"].as_str() == Some(effect_key.as_str())
                 && evidence.payload["_call_refusal_binding"]["request"] == admitted_request
-                && evidence.payload["_call_refusal_binding"]["step_binding"] == facts["request"]["step_binding"]
+                && evidence.payload["_call_refusal_binding"]["request"]["step_binding"] == facts["request"]["step_binding"]
                 && evidence.payload["_call_refusal_binding"]["tool_name"].as_str() == Some(call.name.as_str())
                 && evidence.payload["lease"] == facts["request"]["authorization"]["authorization_lease"] {
                 assessed += 1; assessment_binding = Some(evidence.payload["_call_refusal_binding"].clone());

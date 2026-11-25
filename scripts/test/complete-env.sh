@@ -20,7 +20,7 @@
 # larger stack the binary aborts with "fatal runtime error: stack overflow".
 export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
 
-cowd_test_pg_url="${COWD_TEST_POSTGRES_URL:-postgres://cowd_test:cowd_test@127.0.0.1:32790/cowd_test}"
+cowd_test_pg_url="${COWD_TEST_POSTGRES_URL:-postgres://cowd_test:cowd_test@127.0.0.1:32791/cowd_test}"
 export COWD_TEST_POSTGRES_URL="$cowd_test_pg_url"
 
 if ! bwrap --dev-bind / / true >/dev/null 2>&1; then

@@ -1295,7 +1295,7 @@ pub(crate) fn authenticate_original_single_review(
             !assessment_event.refs.iter().any(|reference| reference.kind == *kind && reference.id == *id))
         || binding["version"] != 1 || binding["owner"]["kind"] != "node"
         || binding["owner"]["ticket"] != serde_json::to_value(&ticket).map_err(|e| e.to_string())?
-        || binding["step_binding"] != serde_json::to_value(&request.step_binding).map_err(|e| e.to_string())?
+        || binding["request"]["step_binding"] != serde_json::to_value(&request.step_binding).map_err(|e| e.to_string())?
         || binding["call_id"] != request.tool_use_id || binding["tool_name"] != request.tool_name
         || binding["effect_key"] != request.idempotency_key
         || binding["input_sha256"] != format!("sha256:{:x}", Sha256::digest(request.input.as_bytes()))

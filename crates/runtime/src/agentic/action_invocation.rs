@@ -125,7 +125,7 @@ impl DelegatedOriginalSessionOwner {
                 let original_input = pre["input"].as_str().and_then(|text| harness_contract::step::parse_strict_json(text).ok());
                 if fact["version"].as_u64() == Some(1)
                     && fact["owner"]["kind"].as_str() == Some("node")
-                    && fact["step_binding"] == serde_json::to_value(binding).map_err(|e| e.to_string())?
+                    && fact["request"]["step_binding"] == serde_json::to_value(binding).map_err(|e| e.to_string())?
                     && fact["call_id"].as_str() == Some(request.tool_use_id.as_str())
                     && fact["effect_key"].as_str() == Some(request.idempotency_key.as_str())
                     && fact["tool_name"].as_str() == Some(request.tool_name.as_str())
