@@ -479,7 +479,11 @@ impl LoopbackProvider {
         if let Some(request) = self.pending_request.take() {
             return request;
         }
-        tokio::time::timeout(Duration::from_secs(90), async {
+        let provider_seconds = std::env::var("COWD_RECOVERY_PROVIDER_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(90);
+        tokio::time::timeout(Duration::from_secs(provider_seconds), async {
             for _ in 0..2 {
                 let request = self.requests.recv().await.expect("loopback request channel closed");
                 request.wire_facts.lock().unwrap()[request.wire_id]["queue"] = json!("dequeued");
@@ -2314,7 +2318,12 @@ pub(super) async fn durable_turn_until<T>(
     mut read: impl FnMut() -> Option<T>,
 ) -> T {
     eprintln!("recovery188 wait phase={phase} graph={graph_id} program={program_id}");
-    let outcome = tokio::time::timeout(Duration::from_secs(120), async {
+    // Slow CI hosts can widen the oracle without changing the default.
+    let oracle_seconds = std::env::var("COWD_RECOVERY_ORACLE_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(120);
+    let outcome = tokio::time::timeout(Duration::from_secs(oracle_seconds), async {
         loop {
             if let Some(value) = read() {
                 break value;
@@ -2356,6 +2365,28 @@ pub(super) async fn durable_turn_until<T>(
                 .map(|stream_id| runtime::failure_evidence::FailureEvidenceSource {
                     stream_id, after_sequence:0, through_sequence:u64::MAX,
                 });
+            if let Ok(program) = services
+                .runtime
+                .runtime_services()
+                .agent_action_service()
+                .project(program_id)
+            {
+                let pending: Vec<serde_json::Value> = program
+                    .tasks
+                    .values()
+                    .filter(|task| {
+                        task.status != runtime::AgenticTaskStatus::Withdrawn
+                    })
+                    .map(|task| {
+                        serde_json::json!({
+                            "task": task.task_id,
+                            "status": format!("{:?}", task.status),
+                            "attempts": task.active_attempts.keys().cloned().collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                eprintln!("recovery188 pending_tasks={}", serde_json::json!(pending));
+            }
             let diagnostic = runtime::failure_evidence::collect_failure_evidence(
                 &services.topology.runtime_event_store, &sources,
                 "durable business oracle did not converge within 120 seconds",
@@ -7361,7 +7392,11 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
         let mut directory_owner = None;
         let mut claimed_continuation = None;
         let mut compute_stage = 0_u8;
-        tokio::time::timeout(Duration::from_secs(90), async {
+        let provider_seconds = std::env::var("COWD_RECOVERY_PROVIDER_SECONDS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(90);
+        tokio::time::timeout(Duration::from_secs(provider_seconds), async {
             loop {
                 let request = provider.next().await;
                 let child = c_route_owner(&services, &request, &session, &turn, &graph_id, &program_id, Some(&task))
