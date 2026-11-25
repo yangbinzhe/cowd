@@ -1405,9 +1405,22 @@ impl RuntimeEventStore {
                 source.stream_id.is_empty() || !locks.streams.contains(&source.stream_id)
             })
         {
-            return Err(RuntimeEventStoreError::InvalidTransaction(
-                "checked transaction sources are not held by this store owner".into(),
-            ));
+            // Name the offending sources. Without them a live refusal reads
+            // as one generic sentence and the caller cannot tell an unheld
+            // member source from a lock taken on another store handle.
+            let missing = request
+                .transaction
+                .expected_streams
+                .iter()
+                .map(|source| source.stream_id.as_str())
+                .filter(|stream_id| stream_id.is_empty() || !locks.streams.contains(*stream_id))
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(",");
+            return Err(RuntimeEventStoreError::InvalidTransaction(format!(
+                "checked transaction sources are not held by this store owner: owner_matches={}, missing=[{missing}]",
+                std::ptr::eq(locks.owner, self),
+            )));
         }
         if authority.is_some() {
             let reservation = reservation.ok_or_else(|| {
