@@ -13631,6 +13631,7 @@ mod closed_host_continuity_475_tests {
             delivery_envelope: None,
             terminal_presentation: None,
             terminal_commit_owner: None,
+            staged_terminal: None,
             authenticated_terminal_owner: None,
             last_verified_progress: false,
             consecutive_unverified_model_steps: 0,

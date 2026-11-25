@@ -236,3 +236,101 @@ fn f8_the_recorded_class_follows_the_completion_it_carries() {
         );
     }
 }
+
+// The same facts, walked as one timeline rather than eight separate tests.
+//
+// Each step consumes the previous step's durable state, so the test fails at the
+// step whose fact is missing instead of reporting an unrelated green elsewhere.
+#[test]
+fn the_chain_walks_from_claim_to_a_readable_terminal_in_one_pass() {
+    use crate::conversation::turn_terminal_record::{self, TurnTerminalRecord};
+    use harness_contract::agent_action::{
+        AgentActionEnvelope, TaskAttemptFailInput, TaskReviewDecision, TaskReviewInput,
+    };
+
+    let mut program = crate::AgenticProgramProjection::empty("program-chain", "objective-chain");
+    program.tasks.insert(
+        "task:facts".to_string(),
+        task(AgenticTaskStatus::Claimed, &[("exec-1", AgentAttemptMode::Review)]),
+    );
+
+    // step 1: the claim is visible to the dispatcher as an attempt
+    assert!(review_in_flight(&program.tasks["task:facts"]), "step 1: claim recorded");
+
+    // step 2: the owning Agent ends and settles it
+    crate::agentic::work_market::apply_task_attempt_fail(
+        &mut program,
+        &TaskAttemptFailInput {
+            task_ref: "task:facts".to_string(),
+            execution_id: "exec-1".to_string(),
+            mode: AgentAttemptMode::Review,
+            reason: "agent terminal".to_string(),
+            retryable: true,
+        },
+    );
+    assert!(
+        !review_in_flight(&program.tasks["task:facts"]),
+        "step 2: settlement frees the dispatcher"
+    );
+
+    // step 3: the review can now be placed and accepted
+    program.tasks.get_mut("task:facts").unwrap().status = AgenticTaskStatus::Submitted;
+    let envelope = AgentActionEnvelope {
+        action_id: "chain-review".to_string(),
+        actor: harness_contract::agent_action::AgentActorBinding {
+            original_execution: None,
+            objective_id: program.objective_id.clone(),
+            program_id: program.program_id.clone(),
+            session_id: program.session_id.clone(),
+            turn_id: program.turn_id.clone(),
+            root_execution_id: program.root_execution_id.clone(),
+            required_team_count: program.required_team_count,
+            exact_team_count: program.exact_team_count,
+            objective_summary: program.objective_summary.clone(),
+            model_lease: program.model_lease.clone(),
+            permission_ceiling: None,
+            resource_scopes: Vec::new(),
+            actor_id: "runtime.program-supervisor".to_string(),
+            kind: harness_contract::agent_action::AgentActorKind::Supervisor,
+            execution_id: Some("exec-2".to_string()),
+            team_id: None,
+            agent_id: None,
+        },
+        expected_revision: None,
+        action: harness_contract::agent_action::AgentAction::TaskReview(TaskReviewInput {
+            task_ref: "task:facts".to_string(),
+            decision: TaskReviewDecision::Accept,
+            reason: "the work holds".to_string(),
+            operator_requirement: None,
+            evidence_refs: Vec::new(),
+            gaps: Vec::new(),
+            directed_actions: Vec::new(),
+        }),
+    };
+    if let harness_contract::agent_action::AgentAction::TaskReview(input) = &envelope.action {
+        crate::agentic::work_market::apply_task_review(&mut program, &envelope, input);
+    }
+    assert_eq!(
+        program.tasks["task:facts"].status,
+        AgenticTaskStatus::Accepted,
+        "step 3: an accepted Task is what the barrier counts"
+    );
+
+    // step 4: the terminal lands in the one place that owns it
+    let store = std::sync::Arc::new(crate::runtime_event_store::RuntimeEventStore::from_backend(
+        std::sync::Arc::new(crate::runtime_event_store::EphemeralRuntimeEventStore::new()),
+    ));
+    let record = TurnTerminalRecord {
+        graph_id: "program-chain".to_string(),
+        turn_id: "turn-chain".to_string(),
+        answer: "the work is complete".to_string(),
+        completion: harness_contract::goal::GoalCompletion::Satisfied,
+        evidence_refs: Vec::new(),
+        commit_cursor: 0,
+    };
+    turn_terminal_record::publish(&store, &record).expect("step 4: publish");
+    let read = turn_terminal_record::recorded(&store, "program-chain", "turn-chain")
+        .expect("read")
+        .expect("step 4: the terminal is readable back");
+    assert_eq!(read.completion, harness_contract::goal::GoalCompletion::Satisfied);
+}

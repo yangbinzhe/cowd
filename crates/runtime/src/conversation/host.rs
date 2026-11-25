@@ -886,6 +886,7 @@ fn prepare_turn_graph_state(
         delivery_envelope: None,
         terminal_presentation: None,
         terminal_commit_owner: None,
+        staged_terminal: None,
         authenticated_terminal_owner: None,
         last_verified_progress: false,
         consecutive_unverified_model_steps: 0,
@@ -4931,6 +4932,14 @@ pub(crate) struct TurnGraphState {
     /// another attempt's terminal state or require an answer that was never
     /// staged.
     terminal_commit_owner: Option<(String, u32)>,
+    /// The terminal a Synthesize node staged, before the turn published it.
+    ///
+    /// Staging and publishing happen at different moments: the synthesize node
+    /// commits its answer, and only the publication writes the turn summary.
+    /// Merging the two made the synthesize node read a summary that could not
+    /// exist yet, and every attempt failed with "Synthesize terminal has no
+    /// original answer".
+    staged_terminal: Option<(String, GoalCompletion)>,
     authenticated_terminal_owner: Option<Arc<crate::execution_core::services::OriginalTerminalCommitOwner>>,
     last_verified_progress: bool,
     /// Consecutive model steps with no new Runtime-verified evidence or state
