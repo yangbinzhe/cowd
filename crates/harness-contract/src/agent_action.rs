@@ -274,6 +274,12 @@ pub struct TaskAttemptDispatchInput {
     pub generation: u64,
 }
 
+/// Submit the result of the Task bound to this execution only once it exists.
+/// A submission needs a body: the report written as normal response Text in this
+/// response (or the latest report saved for this same Task, Agent, claim and
+/// attempt), selected through `deliverable`, or at least one `artifact_refs`
+/// entry committed by this claim. A submission with neither is refused
+/// (`task_submission_has_no_artifact`): write the report first, then submit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TaskSubmitInput {

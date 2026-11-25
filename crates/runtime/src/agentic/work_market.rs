@@ -14,17 +14,20 @@ use super::program::{
 // heartbeats makes the work reclaimable without imposing a task-quality
 // deadline on healthy long-running work.
 //
-// 90s is the default. Each renewal is a full durable `task_claim` action, so on
-// a large long-running collaboration the renewal rate dominates applied
-// actions. `COWD_CLAIM_LEASE_SECS` raises the lease (and therefore lengthens the
-// renewal interval) to cut that churn; crash recovery still reclaims an
-// abandoned claim via the stranded-attempt sweep once the lease lapses.
+// 300s is the default. A renewal is compact control-plane bookkeeping (only an
+// explicit model renewal is a full durable `task_claim` action), so the lease
+// length is a grace window rather than a work deadline: it must outlast the
+// stretches where an Agent is legitimately not holding `Claimed` - for example
+// a submission that is rejected and has to be re-claimed - without keeping a
+// dead claim alive for long. `COWD_CLAIM_LEASE_SECS` overrides it; crash
+// recovery still reclaims an abandoned claim via the stranded-attempt sweep
+// once the lease lapses. The heartbeat interval is one third of this value.
 pub(crate) fn claim_lease_ms() -> u64 {
     std::env::var("COWD_CLAIM_LEASE_SECS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(90)
+        .unwrap_or(300)
         .saturating_mul(1_000)
 }
 
