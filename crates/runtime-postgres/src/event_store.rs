@@ -280,6 +280,12 @@ impl PostgresRuntimeEventStore {
         let through_sequence =
             to_i64(through_sequence.min(i64::MAX as u64), "through_sequence")
                 .map_err(|error| error.to_string())?;
+        // A caller that supplies neither an event nor a byte budget is not
+        // asking for an empty page: it has a broken request. A single zero
+        // budget still means "no room", which stays an empty page.
+        if max_events == 0 && max_bytes == 0 {
+            return Err("Unavailable: page budget missing".into());
+        }
         if max_events == 0 || max_bytes == 0 || through_sequence <= after_sequence {
             return Ok(Vec::new());
         }

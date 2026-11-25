@@ -5,6 +5,67 @@ use runtime::{ArtifactMetadataRepository, RuntimeServices};
 use storage::StaticSecretRefResolver;
 
 use super::*;
+
+/// A graph-scoped event carries a typed `ExecutionGraphEvent` body. The
+/// fixtures below need a real planned graph, not an arbitrary JSON object:
+/// content validation deserializes the body back into the typed event.
+fn graph_planned_input(stream: &str, session: &str) -> RuntimeEventInput {
+    let mut graph = harness_contract::execution_graph::ExecutionGraph::new("fixture graph");
+    graph.id = stream.to_string();
+    let graph = graph.with_lineage(harness_contract::execution_graph::ExecutionGraphLineage {
+        session_id: session.to_string(),
+        turn_id: "fixture-turn".to_string(),
+        root_task_id: "fixture-root-task".to_string(),
+        task_id: "fixture-task".to_string(),
+        generation: 1,
+    });
+    let value = serde_json::to_value(runtime::execution_core::graph::ExecutionGraphEvent::Planned {
+        graph,
+    })
+    .unwrap();
+    let body = serde_json::to_vec(&value).unwrap();
+    let binding = harness_contract::projection::RuntimeActivityBinding {
+        root_execution_id: stream.to_string(),
+        session_id: session.to_string(),
+        turn_id: "fixture-turn".to_string(),
+        root_task_id: "fixture-root-task".to_string(),
+        task_id: "fixture-task".to_string(),
+        activity_id: format!("activity:fixture:{stream}"),
+        node_id: None,
+        parent_activity_id: None,
+        initiator_activity_id: None,
+        team_run_id: None,
+        agent_instance_id: None,
+        agent_run_id: None,
+        skill_id: None,
+        skill_revision: None,
+        skill_activation_id: None,
+        tool_contract_id: None,
+        tool_call_id: None,
+        approval_id: None,
+        parallel_group_id: None,
+        revision: 1,
+        fence: 1,
+        generation: 1,
+    };
+    RuntimeEventInput {
+        stream_id: stream.to_string(),
+        scope: RuntimeEventScope::ExecutionGraph,
+        kind: "execution_graph.planned".to_string(),
+        status: None,
+        actor: Some("fixture".to_string()),
+        refs: Vec::new(),
+        payload: serde_json::json!({
+            "content_schema": 2,
+            "sha256": format!("sha256:{:x}", <sha2::Sha256 as sha2::Digest>::digest(&body)),
+            "bytes": body.len(),
+            "body": {"kind": "inline", "value": value},
+        }),
+    }
+    .with_activity_binding(binding)
+    .unwrap()
+}
+
 #[path = "../../storage/test-support/postgres_scope.rs"]
 mod postgres_scope;
 use postgres_scope::PostgresTestScope;
@@ -2317,12 +2378,22 @@ fn postgres_runtime_event_store_preserves_fences_outbox_restart_and_runtime_comp
         })
         .expect("PostgreSQL source event");
     let store = Arc::new(store);
-    store
-        .append(input(
-            "graph:concurrent",
-            RuntimeEventScope::ExecutionGraph,
-            "graph.seeded",
-        ))
+    let seed_backend = PostgresRuntimeEventStore::new(fixture.reconnect()).unwrap();
+    let seed_stream = "graph:concurrent";
+    let seed_key = format!("fixture-seed:{}", uuid::Uuid::new_v4());
+    seed_backend
+        .append_transaction(AppendTransactionRequest {
+            transaction_id: seed_key.clone(),
+            expected_streams: vec![ExpectedStreamRevision {
+                stream_id: seed_stream.into(),
+                expected_revision: seed_backend.stream_revision(seed_stream).unwrap(),
+            }],
+            events: vec![RuntimeTransactionEventInput {
+                event: graph_planned_input(seed_stream, "fixture-session"),
+                idempotency_key: Some(seed_key),
+                schema_version: 2,
+            }],
+        })
         .expect("seed append");
     store
         .append(input(
@@ -2368,13 +2439,9 @@ fn postgres_runtime_event_store_preserves_fences_outbox_restart_and_runtime_comp
                         expected_revision: 1,
                     }],
                     events: vec![RuntimeTransactionEventInput {
-                        event: input(
-                            "graph:concurrent",
-                            RuntimeEventScope::ExecutionGraph,
-                            "graph.concurrent",
-                        ),
+                        event: graph_planned_input("graph:concurrent", "fixture-session"),
                         idempotency_key: Some(format!("writer-{writer}")),
-                        schema_version: 1,
+                        schema_version: 2,
                     }],
                 })
             })
@@ -2615,13 +2682,9 @@ fn postgres_runtime_event_store_preserves_fences_outbox_restart_and_runtime_comp
             expected_revision: 0,
         }],
         events: vec![RuntimeTransactionEventInput {
-            event: input(
-                "graph:duplicate",
-                RuntimeEventScope::ExecutionGraph,
-                "graph.duplicate",
-            ),
+            event: graph_planned_input("graph:duplicate", "fixture-session"),
             idempotency_key: Some("duplicate".to_string()),
-            schema_version: 1,
+            schema_version: 2,
         }],
     };
     assert!(
@@ -3046,8 +3109,8 @@ async fn postgres_artifact_catalog_excludes_inflight_and_later_receipts() {
     // not committed. Committing later must not inject it into that snapshot.
     let mut pending_connection = scoped.checkout_critical().unwrap();
     let mut pending = pending_connection.transaction().unwrap();
-    pending.execute("INSERT INTO artifact_records(artifact_id,sha256,bytes,media_type,visibility_scope,tier,created_at_ms,last_access_at_ms)
-        SELECT 'art_inflight',sha256,bytes,media_type,visibility_scope,tier,created_at_ms,last_access_at_ms FROM artifact_records WHERE artifact_id=$1", &[&sample.selector.strip_prefix("artifact://").unwrap()]).unwrap();
+    pending.execute("INSERT INTO artifact_records(artifact_id,sha256,bytes,media_type,visibility_scope,tier,created_at_ms,last_access_at_ms,record_class)
+        SELECT 'art_inflight',sha256,bytes,media_type,visibility_scope,tier,created_at_ms,last_access_at_ms,'live' FROM artifact_records WHERE artifact_id=$1", &[&sample.selector.strip_prefix("artifact://").unwrap()]).unwrap();
     let mut page = store
         .discover_page(&scopes, "text/plain", None, 7)
         .await
