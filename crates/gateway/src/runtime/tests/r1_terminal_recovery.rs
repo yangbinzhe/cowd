@@ -2337,6 +2337,19 @@ pub(super) async fn durable_turn_until<T>(
                 "scope":"only this failed fixture namespace", "phase":phase,
                 "cleanup":retained.map(|schema| format!("After the owning test process has exited and external evidence is saved, run on its isolated COWD_TEST_POSTGRES_URL database: DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;")),
             }));
+            // Failure evidence needs an explicit directory; without it the
+            // diagnostic only says `Unavailable` and the retained namespace is
+            // the only clue. Give the failed fixture its own temp evidence dir.
+            if std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR").is_none() {
+                let dir = std::env::temp_dir().join(format!(
+                    "cowd-recovery-evidence-{}-{phase}",
+                    std::process::id()
+                ));
+                let _ = std::fs::create_dir_all(&dir);
+                // SAFETY: this single-threaded test process owns the env; the
+                // assignment happens only after the fixture has failed.
+                unsafe { std::env::set_var("COWD_FIXTURE_EVIDENCE_DIR", &dir) };
+            }
             let program_stream = format!("agentic-program:{program_id}");
             let goal_stream = format!("goal:goal:{graph_id}");
             let sources = [graph_id, program_stream.as_str(), goal_stream.as_str()]
