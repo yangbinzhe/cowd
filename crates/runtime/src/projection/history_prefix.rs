@@ -325,7 +325,7 @@ pub(super) fn load(
     let checkpoint = services
         .event_store()
         .projection_checkpoint(&projection_id)?;
-    let expected_revision = checkpoint.as_ref().map_or(0, |saved| saved.revision);
+    let mut expected_revision = checkpoint.as_ref().map_or(0, |saved| saved.revision);
     let mut state = HistoryState {
         source_fence: Some(source_fence.clone()),
         identity: identity.clone(),
@@ -352,7 +352,8 @@ pub(super) fn load(
     let base_incomplete = saved
         .as_ref()
         .is_some_and(|saved| saved.payload["incomplete"] == true);
-    if let Some(saved) = saved {
+    'checkpoint: {
+        let Some(saved) = saved else { break 'checkpoint; };
         let schema = saved.payload["schema"]
             .as_u64()
             .ok_or_else(|| invalid("checkpoint schema missing"))?;
@@ -389,8 +390,41 @@ pub(super) fn load(
         first_goal_attached = root_scope.goal_id.is_some()
             && state.identity != identity
             && state.identity == before_goal_identity;
-        if (state.identity != identity && !first_goal_attached)
-            || state.through > saved.source_cursor
+        // A checkpoint saved under another root scope is stale cache for this
+        // request, exactly like an unreadable schema or another Session: the
+        // durable events are the authority, so recompute from them and
+        // republish. Treating this as an invariant made every history
+        // projection whose Goal was rebound (or whose execution scope changed
+        // after a replan) return HTTP 500 forever.
+        if state.identity != identity && !first_goal_attached {
+            // Staleness is not the same as a foreign scope. A Session/Turn
+            // that does not match the graph's own lineage is an attempt to
+            // read another execution's history, and must keep refusing; only
+            // a rebound Goal or a changed execution cut may reuse this cache
+            // path by recomputing.
+            let scope_matches_graph = graph.lineage.as_ref().is_none_or(|lineage| {
+                root_scope.session_id.as_deref() == Some(lineage.session_id.as_str())
+                    && root_scope.turn_id.as_deref() == Some(lineage.turn_id.as_str())
+            });
+            if !scope_matches_graph {
+                return Err(invalid("checkpoint scope is foreign to this graph"));
+            }
+            tracing::warn!(
+                saved_identity = %state.identity,
+                requested_identity = %identity,
+                "history checkpoint belongs to another root scope; recomputing from events"
+            );
+            budget.checkpoint_base_bytes = 0;
+            state = HistoryState {
+                source_fence: Some(source_fence.clone()),
+                identity: identity.clone(),
+                ..Default::default()
+            };
+            // The recomputed checkpoint is the first one this cut publishes.
+            expected_revision = 0;
+            break 'checkpoint;
+        }
+        if state.through > saved.source_cursor
             || state
                 .position
                 .is_some_and(|position| position.0 > saved.source_cursor)
@@ -404,7 +438,7 @@ pub(super) fn load(
             || state.start_specs.len() != state.bindings.len()
             || state.start_positions.len() != state.bindings.len()
         {
-            return Err(invalid("checkpoint state identity mismatch"));
+            return Err(invalid("checkpoint state structure mismatch"));
         }
         for (slot, proof) in &state.effect_proofs {
             if proof.identity != effect_proof_identity(&state, slot)?
