@@ -4,6 +4,33 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+/// Hard bound on one tool execution. A tool future that never returns used
+/// to stall the agent turn until the evaluator's 10-minute inactivity window
+/// (a live run left `tool.invocation.started` without any completion event);
+/// a bounded, typed failure keeps the turn recoverable and the evidence
+/// honest instead of silently hanging.
+///
+/// The failure is plain (not `unknown`): every governed effect carries an
+/// idempotency key and a durable intent before execution, so abandoning a
+/// hung call and retrying the same call is safe and deduplicated. Marking it
+/// `unknown` would instead block the node on an effect that may never have
+/// started.
+pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(300);
+
+pub(crate) async fn execute_with_deadline<F, T>(future: F) -> Result<T, ToolError>
+where
+    F: std::future::Future<Output = Result<T, ToolError>>,
+{
+    match tokio::time::timeout(TOOL_EXECUTION_DEADLINE, future).await {
+        Ok(result) => result,
+        Err(_) => Err(ToolError::new(format!(
+            "tool_execution_timeout: the tool did not return within {}s; the invocation was abandoned and may be retried",
+            TOOL_EXECUTION_DEADLINE.as_secs(),
+        ))),
+    }
+}
+
 pub(crate) fn persist_governed_tool_plan_event(
     store: &crate::RuntimeEventStore,
     session_id: &str,
@@ -3456,7 +3483,7 @@ where
                     crate::execution_core::graph::ToolEffectState::Uncertain => return Err(ToolError::unknown("native effect outcome is unknown")),
                     crate::execution_core::graph::ToolEffectState::Fresh | crate::execution_core::graph::ToolEffectState::NotRequired => (),
                 }
-                let execution = execute().await;
+                let execution = execute_with_deadline(execute()).await;
                 if execution.as_ref().err().is_some_and(ToolError::is_unknown) { return execution; }
                 self.verify_session_execution_fence(crate::SessionExecutionFencePhase::ToolCommit).await.map_err(|error| ToolError::new(error.to_string()))?;
                 let outcome = crate::RuntimeToolExecutionOutcome {
@@ -3619,7 +3646,7 @@ where
                 self.tool_executor.execute_root_action_with_invocation(request, &capability).await
             }).await { Ok(result) => result, Err(error) => Err(error) }
         } else {
-            execute().await
+            execute_with_deadline(execute()).await
         };
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_dispatch_done call={} ok={}", request.tool_use_id, execution.is_ok()); }
@@ -4344,8 +4371,8 @@ where
                             });
                             if executor_owns_durable_effect {
                                 match &single_capture {
-                                    Some(capture) => TICKET_ORIGINAL_SINGLE_CAPTURE.scope(Arc::clone(capture), execute()).await,
-                                    None => execute().await,
+                                    Some(capture) => TICKET_ORIGINAL_SINGLE_CAPTURE.scope(Arc::clone(capture), execute_with_deadline(execute())).await,
+                                    None => execute_with_deadline(execute()).await,
                                 }
                             } else {
                                 let effect_commit = effect_commit.ok_or_else(|| {
@@ -7920,5 +7947,28 @@ mod s3_settled_child_outcome_tests {
             unknown.to_string().contains("original child receipt remains unsettled"),
             "an unknown effect is still reported as an unsettled receipt: {unknown:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod execution_deadline_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_tool_future_is_abandoned_with_a_typed_failure() {
+        let pending = std::future::pending::<Result<(), ToolError>>();
+        let error = execute_with_deadline(pending)
+            .await
+            .expect_err("a hung tool future must be abandoned");
+        assert!(
+            format!("{error:?}").contains("tool_execution_timeout"),
+            "unexpected deadline failure: {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fast_tool_keeps_its_result() {
+        let result = execute_with_deadline(async { Ok::<_, ToolError>(7u8) }).await;
+        assert_eq!(result.expect("fast tool must keep its result"), 7);
     }
 }
