@@ -34,6 +34,7 @@ thread_local! {
 
 pub(crate) mod body_dedup;
 pub(crate) mod content;
+pub(crate) mod tool_digest;
 mod ports;
 pub use content::QuiescedContentRoots;
 pub use ports::*;
