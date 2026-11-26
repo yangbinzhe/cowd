@@ -4146,7 +4146,7 @@ fn tool_batch_413_actual_producer_consumer_preserves_calls_and_dependencies() {
         depends_on: vec!["original-parent".into()],
     }];
     let payload = encode_tool_calls_with_continuation("session-413", &calls, true).unwrap();
-    let (restored, continuation) = decode_tool_batch(&payload).unwrap();
+    let (restored, continuation) = crate::host::decode_tool_batch_with_global_refs(&payload).unwrap();
     assert!(continuation);
     assert!(matches!(restored.as_slice(), [item] if item.id == calls[0].id));
     assert_eq!(restored[0].id, calls[0].id);

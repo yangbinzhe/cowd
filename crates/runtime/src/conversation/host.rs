@@ -5971,7 +5971,39 @@ pub(crate) fn encode_tool_calls_with_continuation(
     calls: &[ModelToolCall],
     continue_with_tool_batch: bool,
 ) -> Result<String, serde_json::Error> {
-    let value = serde_json::to_value(&PersistedToolBatch {
+    let value = persisted_tool_batch_value(session_id, calls, continue_with_tool_batch)?;
+    crate::step_snapshot::encode_persisted_tool_batch(&value)
+}
+
+/// Encode a persisted batch, preferring a referenced body when the content
+/// plane accepted it. Inline remains the fallback for small/Blob-tier bodies.
+pub(crate) fn encode_tool_calls_with_continuation_referenced(
+    session_id: &str,
+    calls: &[ModelToolCall],
+    continue_with_tool_batch: bool,
+    store: Option<&crate::ArtifactStore>,
+    origin_stream: &str,
+    origin_key: &str,
+) -> Result<String, serde_json::Error> {
+    let value = persisted_tool_batch_value(session_id, calls, continue_with_tool_batch)?;
+    if tool_batch_refs_enabled() {
+        if let Some(store) = store {
+            if let Some(referenced) =
+                referenced_tool_batch_payload(store, session_id, &value, origin_stream, origin_key)
+            {
+                return Ok(referenced);
+            }
+        }
+    }
+    crate::step_snapshot::encode_persisted_tool_batch(&value)
+}
+
+fn persisted_tool_batch_value(
+    session_id: &str,
+    calls: &[ModelToolCall],
+    continue_with_tool_batch: bool,
+) -> Result<serde_json::Value, serde_json::Error> {
+    serde_json::to_value(&PersistedToolBatch {
         step_snapshots: calls
             .iter()
             .filter_map(|call| call.binding.as_ref())
@@ -5994,16 +6026,9 @@ pub(crate) fn encode_tool_calls_with_continuation(
             })
             .collect(),
         continue_with_tool_batch,
-    })?;
-    crate::step_snapshot::encode_persisted_tool_batch(&value)
+    })
 }
 
-pub(crate) fn decode_tool_batch(
-    payload: &str,
-) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
-    let value = crate::step_snapshot::decode_persisted_tool_batch_value(payload)?;
-    decode_persisted_batch_calls(value)
-}
 
 /// v59 mixed-format reader: a referenced body is resolved through `resolve`
 /// (digest, extent); inline zlib payloads keep decoding exactly as before.
@@ -6066,6 +6091,55 @@ pub(crate) fn resolve_tool_batch_body_compact(
         })?;
     let body = record.compact_body?;
     (body.len() as u64 == decoded_bytes).then_some(body)
+}
+
+/// v59 writer switch. Production defaults on; tests keep the inline format
+/// unless they explicitly opt in, so fixture assertions stay deterministic.
+fn tool_batch_refs_enabled() -> bool {
+    #[cfg(test)]
+    {
+        std::env::var_os("COWD_TOOL_BATCH_REFS").is_some()
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("COWD_TOOL_BATCH_REFS_DISABLED").is_none()
+    }
+}
+
+/// Publish the decoded batch body and return the referenced envelope. Only a
+/// body readable back from the compact tier at the exact extent is referenced;
+/// everything else falls back to the inline encoding at the caller.
+pub(crate) fn referenced_tool_batch_payload(
+    store: &crate::ArtifactStore,
+    session_id: &str,
+    value: &serde_json::Value,
+    origin_stream: &str,
+    origin_key: &str,
+) -> Option<String> {
+    use sha2::Digest;
+    let bytes = serde_json::to_vec(value).ok()?;
+    let sha256 = format!("sha256:{:x}", sha2::Sha256::digest(&bytes));
+    let origin = crate::PreparedArtifactOrigin::EventBody {
+        stream_id: origin_stream.to_string(),
+        idempotency_key: origin_key.to_string(),
+        kind: "tool_batch_body".to_string(),
+    };
+    let scope = format!("session:{session_id}");
+    store
+        .write_pre_pinned_blocking(
+            &scope,
+            &format!("tool-batch-body:{sha256}"),
+            &bytes,
+            &origin,
+        )
+        .ok()?;
+    resolve_tool_batch_body_compact(store, &sha256, bytes.len() as u64)?;
+    crate::step_snapshot::referenced_tool_batch_envelope(
+        session_id,
+        bytes.len() as u64,
+        &sha256,
+    )
+    .ok()
 }
 
 fn decode_persisted_batch_calls(
@@ -6910,12 +6984,18 @@ fn tool_nodes_for_calls(
                 "tool_batch",
                 "inline_model",
             );
-            tool_node.payload_ref =
-                encode_tool_calls_with_continuation(session_id, &calls, index + 1 < batch_count)
-                    .map_err(|error| NodeExecutorError::Poll {
-                        node_id: ticket.node_id.clone(),
-                        reason: error.to_string(),
-                    })?;
+            tool_node.payload_ref = encode_tool_calls_with_continuation_referenced(
+                session_id,
+                &calls,
+                index + 1 < batch_count,
+                services.map(|services| services.artifact_store().as_ref()),
+                &format!("agentic-graph:{}:tool-batch-body", ticket.graph_id),
+                &ticket.idempotency_key,
+            )
+            .map_err(|error| NodeExecutorError::Poll {
+                node_id: ticket.node_id.clone(),
+                reason: error.to_string(),
+            })?;
             // A ToolBatch is a graph container, not the authority for the
             // model-provided paths nested inside it.  Pre-resolving those
             // paths here turns one bad read (for example, a mistyped source
@@ -9790,5 +9870,37 @@ mod mixed_tool_batch_reader_tests {
         assert!(calls.is_empty() && !continuation);
         // A wrong extent never resolves, so the writer keeps the inline copy.
         assert!(resolve_tool_batch_body_compact(&store, &sha, bytes.len() as u64 + 1).is_none());
+    }
+
+    #[test]
+    fn the_referenced_writer_round_trips_through_the_compact_store() {
+        let root = std::env::temp_dir().join(format!(
+            "cowd-batch-writer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = crate::ArtifactStore::for_test_default(&root);
+        let value = serde_json::json!({
+            "session_id": "session-writer",
+            "calls": [],
+            "continue_with_tool_batch": false
+        });
+        let payload = referenced_tool_batch_payload(
+            &store,
+            "session-writer",
+            &value,
+            "agentic-graph:fixture:tool-batch-body",
+            "fixture-key",
+        )
+        .expect("compact body is referenced");
+        assert!(crate::step_snapshot::is_persisted_batch_ref(&payload));
+        let (calls, continuation) = decode_tool_batch_with_refs(&payload, &|sha, bytes| {
+            resolve_tool_batch_body_compact(&store, sha, bytes)
+        })
+        .unwrap();
+        assert!(calls.is_empty() && !continuation);
     }
 }
