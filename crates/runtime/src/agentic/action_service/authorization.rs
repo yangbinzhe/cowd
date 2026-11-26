@@ -373,11 +373,34 @@ fn validate_task_withdraw(
     }
 }
 
+/// A Program whose Tasks have already been blocked by a structural (receipt/
+/// custody) fault cannot spend more provider capacity re-publishing equivalent
+/// work: the missing durable fact will not appear by trying again. Two such
+/// losses are enough to make the condition actor-visible instead of an
+/// endless publish -> dispatch -> fail loop.
+fn structural_execution_exhausted(projection: &AgenticProgramProjection) -> Option<String> {
+    let blocked: Vec<&str> = projection
+        .tasks
+        .values()
+        .filter(|task| task.status == AgenticTaskStatus::Blocked)
+        .filter(|task| {
+            task.terminal_note
+                .as_deref()
+                .is_some_and(|note| note.contains("account=structural"))
+        })
+        .map(|task| task.task_id.as_str())
+        .collect();
+    (blocked.len() >= 2).then(|| blocked.join(","))
+}
+
 fn validate_task_publish(
     projection: &AgenticProgramProjection,
     envelope: &AgentActionEnvelope,
     input: &TaskPublishInput,
 ) -> Option<(&'static str, String)> {
+    if let Some(blocked) = structural_execution_exhausted(projection) {
+        return Some(("structural_execution_exhausted", blocked));
+    }
     if !projection.teams.contains_key(&input.team_ref) {
         return Some(("team_not_found", input.team_ref.clone()));
     }
@@ -1436,6 +1459,27 @@ mod reclaim_discipline_tests {
         request.action = unanchored("the answer quotes Cargo.toml exactly is missing at line 12");
         assert!(validate_transition(&projection, &request, 10_000, None).is_none(),
             "quoting the compiled prose anchors the rework");
+    }
+
+    #[test]
+    fn structural_exhaustion_is_actor_visible_and_names_the_blocked_tasks() {
+        let mut projection = projection_with_streak(0);
+        let template = projection.tasks.get("task").unwrap().clone();
+        for index in 0..2 {
+            let mut blocked = template.clone();
+            blocked.task_id = format!("blocked-{index}");
+            blocked.status = AgenticTaskStatus::Blocked;
+            blocked.terminal_note = Some(format!(
+                "task_blocked: execution attempts exhausted at bounded 3; failure_family=receipt_unsettled; \
+account=structural; model_attempts_charged=0; structural_stalls=3; last failure: original terminal effect \
+receipt missing; remaining: not accepted"
+            ));
+            projection.tasks.insert(blocked.task_id.clone(), blocked);
+        }
+        let exhausted = structural_execution_exhausted(&projection)
+            .expect("two structural task losses must be actor-visible");
+        assert!(exhausted.contains("blocked-0"), "{exhausted}");
+        assert!(exhausted.contains("blocked-1"), "{exhausted}");
     }
 
 }
