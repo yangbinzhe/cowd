@@ -1190,6 +1190,39 @@ fn collaboration_tasks_are_concluded<'a>(
     saw_accepted
 }
 
+/// Make the durable review rung visible even when the assessment view cannot
+/// render it (unknown view, empty remaining). Not a completion authority: the
+/// governed completion gate still verifies everything.
+pub(super) fn ensure_objective_review_rung(
+    view: &mut serde_json::Value,
+    waiting_reason: Option<&str>,
+) {
+    let Some(reason) = waiting_reason else { return };
+    if !(reason.contains("original_intent_review_required")
+        || reason.contains("criterion_review_required"))
+    {
+        return;
+    }
+    let Some(object) = view.as_object_mut() else { return };
+    let remaining = object
+        .entry("remaining")
+        .or_insert_with(|| serde_json::json!([]));
+    let Some(remaining) = remaining.as_array_mut() else { return };
+    if remaining
+        .iter()
+        .any(|entry| entry["step"] == "objective_review")
+    {
+        return;
+    }
+    remaining.push(serde_json::json!({
+        "step": "objective_review",
+        "closing_tool": "objective_review",
+        "actionability": "requires_explicit_independent_actor",
+        "outstanding_gap": format!("objective_completion_gap:{reason}"),
+        "hint": "The bound Goal is waiting on the original-objective review. Have a distinct admitted Agent read the current delivered results itself and call objective_review with complete results, read evidence and a durable reason; then request completion again."
+    }));
+}
+
 pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
     let mut item = ContextItem::new(
         format!("objective-review-required:{goal_stream_revision}"),
@@ -3450,6 +3483,19 @@ pub(super) fn agentic_turn_framing(
                     }),
                 );
             }
+            // The completion ladder can render no remaining rungs when the
+            // assessment read fails or the Goal wait is not part of its view
+            // (run22: `remaining=[]` while the durable Goal waited on the
+            // original review). The durable wait is authoritative, so name the
+            // review rung anyway; otherwise the model is told nothing is owed.
+            let waiting_reason = program
+                .root_execution_id
+                .as_ref()
+                .and_then(|root| services.goal_store().projection(&format!("goal:{root}")).ok().flatten())
+                .and_then(|goal| goal.goal.waiting)
+                .filter(|wait| wait.reason_code == "completion_gap")
+                .map(|wait| wait.reason);
+            ensure_objective_review_rung(&mut view, waiting_reason.as_deref());
             view
         }
         Ok(None) => serde_json::json!({

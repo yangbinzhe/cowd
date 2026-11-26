@@ -743,6 +743,27 @@ fn same_state_owed_context_separates_mutations_reads_and_unknown_wire() {
 }
 
 #[test]
+fn durable_review_wait_names_the_review_rung_even_with_empty_remaining() {
+    use crate::host::ensure_objective_review_rung;
+    let mut view = serde_json::json!({"remaining": [], "exit_ready": false});
+    ensure_objective_review_rung(
+        &mut view,
+        Some("review_validation_failed:user_intent:latest review missing; original_intent_review_required:user_intent"),
+    );
+    assert!(view["remaining"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["step"] == "objective_review"));
+    let before = view.clone();
+    ensure_objective_review_rung(&mut view, Some("original_intent_review_required:user_intent"));
+    assert_eq!(view, before, "the rung is named once");
+    let mut unrelated = serde_json::json!({"remaining": []});
+    ensure_objective_review_rung(&mut unrelated, Some("input_required"));
+    assert_eq!(unrelated["remaining"], serde_json::json!([]));
+}
+
+#[test]
 fn review_wait_deadline_is_bounded() {
     use super::host_backend::review_wait_deadline_reached;
     assert!(!review_wait_deadline_reached(1_000, 180_999));
