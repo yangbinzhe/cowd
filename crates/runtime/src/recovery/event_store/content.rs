@@ -1643,11 +1643,29 @@ impl RuntimeEventStore {
         origin: &PreparedArtifactOrigin,
     ) -> Result<serde_json::Value, String> {
         origin.validate()?;
-        let bytes = serde_json::to_vec(value).map_err(|_| "content encoding failed".to_string())?;
+        let mut publish_value = value.clone();
+        // v59: replace StepSnapshot tool catalogs with digest pointers BEFORE
+        // the envelope digest is taken; writing after the hash would desync the
+        // stored payload from its own content envelope.
+        if tools_ref::tools_refs_write_enabled() {
+            if let PreparedArtifactOrigin::EventBody {
+                stream_id,
+                idempotency_key,
+                ..
+            } = origin
+            {
+                tools_ref::encode_tools_refs_with_global_store(
+                    &mut publish_value,
+                    stream_id,
+                    idempotency_key,
+                );
+            }
+        }
+        let bytes = serde_json::to_vec(&publish_value).map_err(|_| "content encoding failed".to_string())?;
         let sha256 = format!("sha256:{:x}", Sha256::digest(&bytes));
         let body = if bytes.len() <= INLINE_BYTES {
             ContentBody::Inline {
-                value: value.clone(),
+                value: publish_value,
             }
         } else {
             let store = self.artifacts.get().ok_or("MissingContentStore")?;
@@ -1730,10 +1748,17 @@ impl RuntimeEventStore {
         {
             return Err("content bytes/digest mismatch".into());
         }
-        match value {
-            Some(value) => Ok(value),
-            None => serde_json::from_slice(&bytes).map_err(|_| "invalid content JSON".to_string()),
+        let mut value = match value {
+            Some(value) => value,
+            None => serde_json::from_slice(&bytes).map_err(|_| "invalid content JSON".to_string())?,
+        };
+        // v59: step tool catalogs may be carried as digest pointers inside the
+        // content body. Expansion happens here, after the envelope digest was
+        // verified, so the pointer can never hide a body swap.
+        if !tools_ref::decode_tools_refs(&mut value, &tools_ref::resolve_tools_body_global) {
+            return Err("step tool catalog reference unresolved".into());
         }
+        Ok(value)
     }
 
     /// Pure hydration of an already authenticated graph body; no second IO.
