@@ -2451,20 +2451,17 @@ where
                 .unwrap_or_default()
                 .as_millis()
                 .min(u128::from(u64::MAX)) as u64;
-            let mut first_wait = None;
-            let mut began_waiting = false;
-            {
+            let (first_wait, began_waiting, review_window_elapsed) = {
                 let mut state = self.state.lock().await;
-                if review_required {
-                    if state.review_wait_since_ms.is_none() {
-                        state.review_wait_since_ms = Some(now_ms);
-                        began_waiting = true;
-                    }
-                    first_wait = state.review_wait_since_ms;
-                } else if waiting_cleared {
-                    state.review_wait_since_ms = None;
-                }
-            }
+                let transition = review_wait_transition(
+                    review_required,
+                    waiting_cleared,
+                    state.review_wait_since_ms,
+                    now_ms,
+                );
+                state.review_wait_since_ms = transition.0;
+                transition
+            };
             if began_waiting {
                 runtime.append_execution_runtime_event(
                     crate::RuntimeEventScope::Tool,
@@ -2492,7 +2489,7 @@ where
                 // take a real tool call so the model cannot idle to the
                 // observation limit.
                 runtime.require_next_model_tool_call();
-                if review_wait_deadline_reached(since, now_ms) {
+                if review_window_elapsed {
                     let mut state = self.state.lock().await;
                     if state.terminal_override.is_none() {
                         state.terminal_override = Some((
@@ -5139,6 +5136,35 @@ const REVIEW_WAIT_BOUND_MS: u64 = 180_000;
 
 pub(super) fn review_wait_deadline_reached(first_wait_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(first_wait_ms) >= REVIEW_WAIT_BOUND_MS
+}
+
+/// Pure state transition for the reopened-completion review window.
+///
+/// `review_required` means this step observed the obligation (framing or the
+/// durable Goal wait); `waiting_cleared` means the Goal wait is authoritatively
+/// gone. A step that observed neither (projection error) keeps the window
+/// rather than resetting it, so a transient read failure cannot postpone the
+/// bounded stop forever.
+pub(super) fn review_wait_transition(
+    review_required: bool,
+    waiting_cleared: bool,
+    since: Option<u64>,
+    now_ms: u64,
+) -> (Option<u64>, bool, bool) {
+    if review_required {
+        let began = since.is_none();
+        let since = since.unwrap_or(now_ms);
+        (
+            Some(since),
+            began,
+            review_wait_deadline_reached(since, now_ms),
+        )
+    } else if waiting_cleared {
+        (None, false, false)
+    } else {
+        let stop = since.is_some_and(|since| review_wait_deadline_reached(since, now_ms));
+        (since, false, stop)
+    }
 }
 
 pub(super) fn framing_requires_objective_review(framing: &serde_json::Value) -> bool {

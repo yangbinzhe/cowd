@@ -743,6 +743,29 @@ fn same_state_owed_context_separates_mutations_reads_and_unknown_wire() {
 }
 
 #[test]
+fn review_wait_transition_bounds_every_read_outcome() {
+    use super::host_backend::review_wait_transition;
+    assert_eq!(review_wait_transition(true, false, None, 0), (Some(0), true, false));
+    assert_eq!(
+        review_wait_transition(true, false, Some(0), 179_999),
+        (Some(0), false, false)
+    );
+    assert_eq!(
+        review_wait_transition(true, false, Some(0), 180_000),
+        (Some(0), false, true)
+    );
+    assert_eq!(
+        review_wait_transition(false, true, Some(0), 1),
+        (None, false, false)
+    );
+    // A projection error is not an authoritative clear: keep the window.
+    assert_eq!(
+        review_wait_transition(false, false, Some(0), 180_000),
+        (Some(0), false, true)
+    );
+}
+
+#[test]
 fn durable_review_wait_names_the_review_rung_even_with_empty_remaining() {
     use crate::host::ensure_objective_review_rung;
     let mut view = serde_json::json!({"remaining": [], "exit_ready": false});
