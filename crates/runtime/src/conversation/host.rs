@@ -2026,6 +2026,7 @@ where
         // window. Without it a root that never publishes that review keeps the
         // turn active until an external observation limit (run14).
         let mut review_wait_since: Option<std::time::Instant> = None;
+        let mut review_wait_generation: Option<u64> = None;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2203,16 +2204,22 @@ where
                 wait.reason.contains("original_intent_review_required")
                     || wait.reason.contains("latest review missing"));
             if review_waiting {
+                let generation = goal.goal.waiting.as_ref().map(|wait| wait.generation);
                 if review_wait_since.is_none() {
                     review_wait_since = Some(std::time::Instant::now());
-                    // The resume turn must be told, in System context, that the
-                    // reopened completion owes the original-objective review.
-                    // A reopen string in Goal state alone reached no model step.
+                }
+                if generation != review_wait_generation {
+                    review_wait_generation = generation;
+                    // Every reopen generation must tell the resume turn, in
+                    // System context, that it owes the original-objective
+                    // review. A reopen string in Goal state alone reached no
+                    // model step.
                     let item = objective_review_requirement_instruction(goal.stream_revision);
                     state.lock().await.pending_next_model_context.push(item);
                 }
             } else {
                 review_wait_since = None;
+                review_wait_generation = None;
             }
             // Bounded window is tunable for fixtures that observe a shorter
             // interval than the production default.
