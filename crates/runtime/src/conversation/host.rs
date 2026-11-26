@@ -6096,16 +6096,19 @@ pub(crate) fn resolve_tool_batch_body_compact(
     (body.len() as u64 == decoded_bytes).then_some(body)
 }
 
-/// v59 writer switch. Production defaults on; tests keep the inline format
-/// unless they explicitly opt in, so fixture assertions stay deterministic.
+/// v59 writer switch. Opt-in (env) everywhere: the compact ref path must be
+/// validated by a dedicated run before it becomes the default.
 fn tool_batch_refs_enabled() -> bool {
     #[cfg(test)]
     {
         std::env::var_os("COWD_TOOL_BATCH_REFS").is_some()
     }
+    // Opt-in for now: the certification run must not depend on the compact
+    // ref path until it is validated end-to-end; COWD_TOOL_BATCH_REFS enables
+    // it for the dedicated ref validation run.
     #[cfg(not(test))]
     {
-        std::env::var_os("COWD_TOOL_BATCH_REFS_DISABLED").is_none()
+        std::env::var_os("COWD_TOOL_BATCH_REFS").is_some()
     }
 }
 

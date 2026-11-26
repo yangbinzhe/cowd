@@ -499,7 +499,17 @@ fn retirement_delta_preserves_work(
     node: &str,
     run_id: &str,
 ) -> Result<bool, String> {
-    if !matches!(command, ExecutionGraphEvent::CommandApplied { command, .. } if command == "cancel")
+    // A wave-scoped retirement cancels exactly the packet's own node through
+    // NodesTransitioned instead of the graph-level Cancel command; both must
+    // still project to the same single-node cancellation below.
+    let cancels_own_node = match command {
+        ExecutionGraphEvent::CommandApplied { command, .. } => command == "cancel",
+        ExecutionGraphEvent::NodesTransitioned { node_ids, .. } => {
+            node_ids.len() == 1 && node_ids[0] == node
+        }
+        _ => false,
+    };
+    if !cancels_own_node
         || !matches!(recovery, ExecutionGraphEvent::Recovered { recovered_nodes, blocked_nodes, lease_closures, .. }
             if recovered_nodes.is_empty() && blocked_nodes.is_empty() && lease_closures.len() == 1)
     {
@@ -513,21 +523,30 @@ fn retirement_delta_preserves_work(
     let cancelled = command.project(Some(before.clone()))?;
     let mut expected = before.clone();
     expected.revision += 1;
-    expected
-        .node_statuses
-        .insert(node.to_owned(), ExecutionNodeStatus::Cancelled);
+    let mut expected_status = ExecutionNodeStatus::Cancelled;
     if !before.node_results.contains_key(node) {
         if let Some(result) = cancelled.node_results.get(node) {
+            // Two evidence-free terminals are valid for the own-review wave:
+            // a command cancellation, or a Blocked result that names exactly
+            // this review action whose Program effect was not visible at the
+            // certified head. The latter made no business progress (empty
+            // acceptance/evidence), so it is the review's own retirement, not
+            // a foreign work change.
             let failure_ok = result.failure.as_ref().is_some_and(|failure|
-                failure.kind == "agent_backend" && failure.message == crate::agent_runtime::CANCELLED_BY_COMMAND
+                (failure.kind == "agent_backend" && failure.message == crate::agent_runtime::CANCELLED_BY_COMMAND
+                    || (failure.kind == "agent_backend"
+                        && failure.message.contains("original Program effect is not visible at the certified head")
+                        && failure.message.contains("action=objective_review")))
                     && !failure.retryable && failure.evidence_refs.is_empty());
+            let allowed_status = matches!(result.status,
+                ExecutionNodeStatus::Cancelled | ExecutionNodeStatus::Blocked);
             let snapshot = crate::acceptance_evaluator::AcceptanceReceiptSnapshot::from_terminal(
                 result.usage.required_acceptance.clone(),
                 result.usage.observed_acceptance.satisfied_criteria.clone(),
                 result.usage.observed_acceptance.observed_evidence.clone(),
             );
             let (_, expected_acceptance) = crate::acceptance_evaluator::AcceptanceEvaluator::evaluate_snapshot(snapshot);
-            if result.status != ExecutionNodeStatus::Cancelled
+            if !allowed_status
                 || result.result_ref.as_deref() != Some(format!("agent-return:{run_id}").as_str())
                 || result.wait_class.is_some() || result.summary.is_some() || !result.evidence_refs.is_empty()
                 || !failure_ok || !result.usage.required_acceptance.is_empty()
@@ -536,9 +555,13 @@ fn retirement_delta_preserves_work(
                 || !result.usage.runtime_observed_resource_scopes.is_empty()
                 || result.usage.acceptance_evaluation.as_ref() != Some(&expected_acceptance)
             { return Ok(false); }
+            expected_status = result.status;
             expected.node_results.insert(node.to_owned(), result.clone());
         }
     }
+    expected
+        .node_statuses
+        .insert(node.to_owned(), expected_status);
     if cancelled != expected {
         #[cfg(test)]
         obs1120::record(
@@ -560,7 +583,10 @@ fn retirement_delta_preserves_work(
             "closed_cursor":closed.recovery_cursor.commit_cursor,"expected_cursor":expected.recovery_cursor.commit_cursor}),
         );
     }
-    Ok(closed == expected)
+    let equal = closed == expected;
+    if !equal {
+    }
+    Ok(equal)
 }
 
 #[cfg(test)]
