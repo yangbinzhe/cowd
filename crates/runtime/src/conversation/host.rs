@@ -1258,6 +1258,9 @@ where
     runtime.set_in_place_outcome_runtime(Arc::clone(services.outcome_service()), Arc::clone(services.outcome_projector()));
     runtime.set_in_place_artifact_store(Arc::clone(services.artifact_store()));
     install_tool_batch_body_store(services.artifact_store());
+    crate::runtime_event_store::tools_ref::install_tools_body_store(
+        services.artifact_store(),
+    );
     runtime.set_in_place_maintenance_supervisor(services.maintenance_supervisor());
     runtime.set_in_place_tool_execution_plane(Arc::clone(services.tool_execution_plane()));
     if execution_role == TurnExecutionRole::RootTurn && runtime.cowd_bus().is_none() {

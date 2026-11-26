@@ -10,6 +10,76 @@ use serde_json::Value;
 
 pub(crate) const TOOLS_REF_KEY: &str = "__cowd_tools_ref__";
 
+/// One content plane per process serves both tool-batch bodies and tool
+/// catalogs; composition installs it once. Absent/collected store resolves to
+/// None so a referenced catalog fails closed instead of guessing.
+static TOOLS_BODY_STORE: std::sync::OnceLock<
+    std::sync::Weak<crate::ArtifactStore>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn install_tools_body_store(store: &std::sync::Arc<crate::ArtifactStore>) {
+    let _ = TOOLS_BODY_STORE.set(std::sync::Arc::downgrade(store));
+}
+
+/// Read one compact body by digest (shared by catalog references).
+pub(crate) fn resolve_compact_body(
+    store: &crate::ArtifactStore,
+    sha256: &str,
+    bytes: u64,
+) -> Option<Vec<u8>> {
+    let record = store
+        .repository()
+        .object(sha256)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            let hex = sha256.strip_prefix("sha256:").unwrap_or(sha256);
+            store.repository().object(hex).ok().flatten()
+        })?;
+    let body = record.compact_body?;
+    (body.len() as u64 == bytes).then_some(body)
+}
+
+pub(crate) fn resolve_tools_body_global(sha256: &str, bytes: u64) -> Option<Vec<u8>> {
+    let store = TOOLS_BODY_STORE.get()?.upgrade()?;
+    resolve_compact_body(&store, sha256, bytes)
+}
+
+/// Publish a catalog and turn it into a pointer using the process content
+/// plane. Returns the saved bytes (0 when the store is unavailable or the
+/// body did not land in the compact tier, so the caller keeps it inline).
+pub(crate) fn encode_tools_refs_with_global_store(
+    value: &mut serde_json::Value,
+    stream_id: &str,
+    idempotency_key: &str,
+) -> u64 {
+    let Some(store) = TOOLS_BODY_STORE.get().and_then(std::sync::Weak::upgrade) else {
+        return 0;
+    };
+    let origin = crate::PreparedArtifactOrigin::EventBody {
+        stream_id: stream_id.to_string(),
+        idempotency_key: idempotency_key.to_string(),
+        kind: "step_tools".to_string(),
+    };
+    let publish = |bytes: &[u8]| -> Option<String> {
+        let sha256 = format!("sha256:{:x}", {
+            use sha2::Digest;
+            sha2::Sha256::digest(bytes)
+        });
+        store
+            .write_pre_pinned_blocking(
+                "session:tools-catalog",
+                &format!("step-tools:{sha256}"),
+                bytes,
+                &origin,
+            )
+            .ok()?;
+        resolve_compact_body(&store, &sha256, bytes.len() as u64)?;
+        Some(sha256)
+    };
+    encode_tools_refs(value, &publish)
+}
+
 fn is_step_snapshot(object: &serde_json::Map<String, Value>) -> bool {
     object.contains_key("catalog_digest")
         && object.contains_key("contract_version")
