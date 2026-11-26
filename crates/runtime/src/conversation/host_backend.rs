@@ -2429,9 +2429,23 @@ where
             // actionable on every model step, not only in a terminal wait loop:
             // the graph supervisor runs the whole model chain before that loop
             // observes a wait (run20 kept publishing Tasks after the reopen).
-            let review_required = request_framing
+            let mut review_required = request_framing
                 .as_ref()
                 .is_some_and(framing_requires_objective_review);
+            if !review_required {
+                // The framing is re-rendered from the bound Goal, but a step
+                // whose goal-state item was drained earlier can lack it. Read
+                // the durable wait itself: a `completion_gap` wait that names
+                // the original-objective review is the same obligation.
+                let goal_id = format!("goal:{}", ticket.graph_id);
+                review_required = self.services.goal_store().projection(&goal_id).ok().flatten()
+                    .and_then(|state| state.goal.waiting)
+                    .is_some_and(|wait| {
+                        wait.reason_code == "completion_gap"
+                            && (wait.reason.contains("original_intent_review_required")
+                                || wait.reason.contains("criterion_review_required"))
+                    });
+            }
             {
                 let mut state = self.state.lock().await;
                 if review_required {
@@ -2442,6 +2456,22 @@ where
             }
             if review_required {
                 let steps = self.state.lock().await.review_wait_steps;
+                if steps == 1 {
+                    runtime.append_execution_runtime_event(
+                        crate::RuntimeEventScope::Tool,
+                        "model.review_required",
+                        Some("review_required".to_string()),
+                        vec![crate::RuntimeEventRef {
+                            kind: "execution_node".to_string(),
+                            id: ticket.node_id.clone(),
+                        }],
+                        serde_json::json!({
+                            "graph_id": ticket.graph_id,
+                            "framing_present": request_framing.is_some(),
+                            "note": "a reopened completion owes the original-objective review; the instruction is queued on every model step and the turn stops after the bounded window"
+                        }),
+                    );
+                }
                 runtime.push_next_model_context_item(
                     crate::host::objective_review_requirement_instruction(u64::from(steps)),
                 );
