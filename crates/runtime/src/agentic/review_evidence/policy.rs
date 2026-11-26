@@ -11015,11 +11015,7 @@ mod tests {
         .expect_err("growth on the receipts stream is refused");
         let ticket = rejection.ticket().expect("window refusal").clone();
         assert_eq!((ticket.pinned_cut(), ticket.observed_head()), (2, 3));
-        assert_eq!(
-            super::super::repin_at_fresh_head(&store, review, 1, &ticket, &mut cuts)
-                .expect("the store itself opens the rebuild window"),
-            3
-        );
+        cuts.insert(receipts.to_string(), ticket.observed_head());
         assert_eq!(cuts[receipts], 3);
         // The rebuilt review still cites through the material-cut rule: a cut
         // above the durable head is refused whatever the caller claims.

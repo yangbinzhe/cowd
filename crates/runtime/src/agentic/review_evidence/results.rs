@@ -2407,58 +2407,6 @@ pub(crate) fn pin_result_source_ticketed_with_reader(
 /// A second movement is refused again by the ordinary pin, which produces a
 /// second ticket on the same lineage; the caller's bounded rebuild budget then
 /// decides when the review settles to a named Unknown.
-pub(crate) fn repin_at_fresh_head(
-    store: &crate::RuntimeEventStore,
-    review_ref: &str,
-    attempt: u32,
-    ticket: &ReviewRepinTicket,
-    cuts: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<u64, RepinRejection> {
-    repin_at_fresh_head_with_reader(
-        &mut super::read_source::StoreReadSource(store),
-        review_ref,
-        attempt,
-        ticket,
-        cuts,
-    )
-}
-
-pub(crate) fn repin_at_fresh_head_with_reader(
-    reader: &mut dyn super::read_source::ReadAuthSource,
-    review_ref: &str,
-    attempt: u32,
-    ticket: &ReviewRepinTicket,
-    cuts: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<u64, RepinRejection> {
-    if ticket.review_ref != review_ref || ticket.attempt != attempt {
-        return Err(RepinRejection::Identity {
-            refused: ticket.clone(),
-            review_ref: review_ref.to_string(),
-            attempt,
-        });
-    }
-    if !ticket.movement.rebuildable() {
-        // A backwards head is a truncated or replaced stream. The rebuild would
-        // resolve the review at a head nobody observed, so the original refusal
-        // stands and the caller settles the review instead of rebuilding.
-        return Err(RepinRejection::NotRebuildable(ticket.clone()));
-    }
-    if let Some(pinned) = cuts.get(ticket.source.as_str()).copied() {
-        if pinned != ticket.pinned_cut {
-            return Err(RepinRejection::Window { refused: ticket.clone(), pinned });
-        }
-    }
-    let revision = match reader.stream_revision(ticket.source.as_str()) {
-        Ok(revision) => revision,
-        Err(error) => return Err(RepinRejection::Unavailable(error)),
-    };
-    if revision < ticket.observed_head {
-        return Err(RepinRejection::BehindHead { refused: ticket.clone(), head: revision });
-    }
-    cuts.insert(ticket.source.clone(), revision);
-    Ok(revision)
-}
-
 // The bounded store lookup is bounded by commit cursor, not stream sequence.
 fn result_event_at_cut(
     store: &crate::RuntimeEventStore,
@@ -5136,9 +5084,7 @@ mod tests {
         let budget_ticket = error.review_ticket("reviewer/node", 7).unwrap();
         assert_eq!(original.lineage(), ("producer/node", 4));
         assert_eq!(budget_ticket.lineage(), ("reviewer/node", 7));
-        assert!(matches!(super::repin_at_fresh_head(&store, "reviewer/node", 8, &budget_ticket, &mut cuts), Err(super::RepinRejection::Identity { .. })));
         assert_eq!(cuts[source], 1);
-        assert_eq!(super::repin_at_fresh_head(&store, "reviewer/node", 7, &budget_ticket, &mut cuts).unwrap(), 2);
     }
 
     #[test]

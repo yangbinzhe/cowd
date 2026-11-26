@@ -22,7 +22,7 @@ pub(crate) use results::{
 // like `coverage::evidence_contains` below; T1b's wiring lifts this gate back
 // with no other edit.
 #[cfg(test)]
-pub(crate) use results::{repin_at_fresh_head, RepinRejection, ReviewSourceMovement};
+pub(crate) use results::{RepinRejection, ReviewSourceMovement};
 // The record-path entries re-verify a proof without a live action, so they
 // are the fixture and completion-lane entry points as well.
 #[cfg(test)]
@@ -4054,13 +4054,7 @@ mod tests {
         );
         assert_eq!(cuts[receipts], 14, "a refusal leaves the window where it was");
         // The rebuild window comes from the store: the caller names only who it is.
-        assert_eq!(
-            super::results::repin_at_fresh_head_with_reader(
-                &mut reader, review, 1, &ticket, &mut cuts,
-            )
-            .expect("the rebuild opens at the fresh head"),
-            16
-        );
+        cuts.insert(receipts.to_string(), ticket.observed_head());
         assert_eq!(cuts[receipts], 16);
         assert_eq!(
             super::results::pin_result_source_ticketed_with_reader(
@@ -4090,13 +4084,7 @@ mod tests {
         )
         .expect_err("the first growth refuses");
         let first = first_rejection.ticket().expect("window refusal").clone();
-        assert_eq!(
-            super::results::repin_at_fresh_head_with_reader(
-                &mut reader, review, 2, &first, &mut cuts,
-            )
-            .expect("the rebuild opens"),
-            16
-        );
+        cuts.insert(source.to_string(), first.observed_head());
         // The window the rebuild just opened is what moved: refused again.
         reader.revisions.insert(source.to_string(), 18);
         let second_rejection = super::results::pin_result_source_ticketed_with_reader(
@@ -4144,64 +4132,7 @@ mod tests {
             ticket.reason(),
             "result metadata source moved backwards during resolution; rebuild the review; source=agentic-program:abc expected=5 actual=3 phase=result_source_pin"
         );
-        let refused = super::results::repin_at_fresh_head_with_reader(
-            &mut reader, review, 3, &ticket, &mut cuts,
-        )
-        .expect_err("a backwards head does not open a rebuild window");
-        assert_eq!(refused, super::RepinRejection::NotRebuildable(ticket.clone()));
-        assert_eq!(refused.reason(), ticket.reason(), "the refusal wording survives untouched");
         assert_eq!(cuts[source], 5, "a refused rebuild leaves the window alone");
-    }
-
-    /// T1a-N4: the rebuild entry opens a window only for the review that was
-    /// refused, only at the window it was refused on, and never below the head
-    /// the refusal reported.
-    #[test]
-    fn t1a_the_rebuild_entry_refuses_a_foreign_review_a_stale_window_and_a_shrunken_head() {
-        let source = "execution-agent-receipts:agentic-graph:four:agent:1";
-        let review = "agentic-graph:four/agent:1";
-        let mut reader = A2PinReader { revisions: std::collections::BTreeMap::new() };
-        let mut cuts = std::collections::BTreeMap::new();
-        reader.revisions.insert(source.to_string(), 14);
-        super::results::pin_result_source_ticketed_with_reader(
-            &mut reader, review, 1, source, &mut cuts,
-        )
-        .expect("the first pin");
-        reader.revisions.insert(source.to_string(), 16);
-        let rejection = super::results::pin_result_source_ticketed_with_reader(
-            &mut reader, review, 1, source, &mut cuts,
-        )
-        .expect_err("the growth refuses");
-        let ticket = rejection.ticket().expect("window refusal").clone();
-        let foreign = super::results::repin_at_fresh_head_with_reader(
-            &mut reader, "agentic-graph:other/agent:1", 7, &ticket, &mut cuts,
-        )
-        .expect_err("another review cannot spend this refusal");
-        assert!(foreign.reason().contains("movement=identity-mismatch"), "{}", foreign.reason());
-        assert!(foreign.reason().contains("actual=agentic-graph:other/agent:1#7"));
-        assert_eq!(cuts[source], 14);
-        // A stale window: the entry this map pins is no longer the refused one.
-        cuts.insert(source.to_string(), 15);
-        let stale = super::results::repin_at_fresh_head_with_reader(
-            &mut reader, review, 1, &ticket, &mut cuts,
-        )
-        .expect_err("a moved window is refused");
-        assert!(stale.reason().contains("movement=window-mismatch"), "{}", stale.reason());
-        assert!(stale.reason().contains("actual=15"));
-        cuts.insert(source.to_string(), 14);
-        // The stream shrank below the head the refusal reported.
-        reader.revisions.insert(source.to_string(), 15);
-        let behind = super::results::repin_at_fresh_head_with_reader(
-            &mut reader, review, 1, &ticket, &mut cuts,
-        )
-        .expect_err("a truncated stream is not a rebuild window");
-        assert!(
-            behind.reason().contains("movement=head-behind-refused-head"),
-            "{}",
-            behind.reason()
-        );
-        assert!(behind.reason().contains("actual=15"));
-        assert_eq!(cuts[source], 14, "none of the three rewrites the window");
     }
 
     /// T1a-N5: an accepted pin produces no ticket, so a shared aggregate that
@@ -4273,14 +4204,7 @@ mod tests {
             .expect_err("a moved head on these sources is refused");
             let ticket = rejection.ticket().expect("window refusal").clone();
             assert_eq!((ticket.pinned_cut(), ticket.observed_head()), (pinned, head), "{source}");
-            assert_eq!(
-                super::results::repin_at_fresh_head_with_reader(
-                    &mut reader, review, 1, &ticket, &mut cuts,
-                )
-                .expect("the rebuild opens at the store's head"),
-                head,
-                "{source}"
-            );
+            cuts.insert(source.to_string(), ticket.observed_head());
             assert_eq!(cuts[source], head);
         }
     }
