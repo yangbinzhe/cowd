@@ -44,7 +44,17 @@ pub(crate) fn resolve_compact_body(
 /// catalogs; enabling early would let a raw pointer reach a reader that does
 /// not know it and lose `tools` silently.
 pub(crate) fn tools_refs_write_enabled() -> bool {
-    std::env::var_os("COWD_TOOLS_REFS").is_some()
+    // Production defaults on (all event-returning readers now expand the
+    // pointer). Runtime unit tests stay inline unless explicitly opted in so
+    // fixture payloads remain deterministic.
+    #[cfg(test)]
+    {
+        std::env::var_os("COWD_TOOLS_REFS").is_some()
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("COWD_TOOLS_REFS_DISABLED").is_none()
+    }
 }
 
 /// Expand one event payload in place. Returning false means an unresolvable
