@@ -3181,26 +3181,17 @@ fn complete_actual_file_windows(
     // A windowed producer read is no longer an unconditional refusal: keep
     // the merged extents so the acceptance policy can require an independent
     // full-file read by the reviewer before treating the material as covered.
-    if let Some(mut dependency) = latest {
-        dependency.target.windows = extents
-            .iter()
-            .map(|(begin, end)| harness_contract::goal::ProofFileWindow {
-                begin: *begin,
-                end: *end,
-                total,
-            })
-            .collect();
-        return Ok(dependency);
-    }
-    Err(crate::agentic::fact_admission::refusal(
-        harness_contract::refusal_codes::FactAdmissionCode::ScopeIncomplete,
-        "proof_actual_input_extent_unsupported: actual File input lacks complete original windows",
-        &[crate::agentic::fact_admission::StrategyGap {
-            strategy: harness_contract::refusal_codes::FactAdmissionStrategy::Nested,
-            missing: "the composite's File window does not cover the original body".to_string(),
-        }],
-    )
-    .into())
+    let mut dependency = latest
+        .expect("complete_actual_file_windows always records the latest acquired window");
+    dependency.target.windows = extents
+        .iter()
+        .map(|(begin, end)| harness_contract::goal::ProofFileWindow {
+            begin: *begin,
+            end: *end,
+            total,
+        })
+        .collect();
+    Ok(dependency)
 }
 
 fn require_actual_materials(
@@ -5788,19 +5779,6 @@ fn require_discovered_graph_genesis(
         return Err("proof physical lineage changed during discovery; retry current inputs".into());
     }
     Ok(())
-}
-
-/// Build a proof snapshot as a RECORD: no live action, so no exemption is
-/// derived and a stored proof can never grant one.
-pub(crate) fn proof_input_snapshot(
-    store: &std::sync::Arc<RuntimeEventStore>,
-    program: &AgenticProgramProjection,
-    goal: Option<&GoalContract>,
-    proof: &harness_contract::goal::ObjectiveReviewVerification,
-    readers: super::ResultContentReaders<'_>,
-) -> Result<ProofInputSnapshot, String> {
-    proof_input_snapshot_for_phase(store, program, goal, proof, None, readers, None, None)
-        .map_err(|error| error.to_string())
 }
 
 /// Build a proof snapshot against the LIVE action being applied.

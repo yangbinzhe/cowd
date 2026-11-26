@@ -74,13 +74,6 @@ pub(crate) fn windows_cover_extent(
     })
 }
 
-/// Bytes actually acquired, after merging.
-pub(crate) fn covered_bytes(windows: &[ProofFileWindow]) -> u64 {
-    merge_windows(windows)
-        .map(|merged| merged.iter().map(|window| window.end - window.begin).sum())
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,7 +87,6 @@ mod tests {
         let merged = merge_windows(&[window(10, 20, 100), window(0, 10, 100), window(15, 30, 100)])
             .expect("valid windows");
         assert_eq!(merged, vec![window(0, 30, 100)]);
-        assert_eq!(covered_bytes(&[window(10, 20, 100), window(0, 10, 100), window(15, 30, 100)]), 30);
     }
 
     #[test]
@@ -109,8 +101,6 @@ mod tests {
     fn a_complete_read_covers_the_total() {
         let windows = [window(0, 60, 100), window(40, 100, 100)];
         assert!(windows_cover_total(&windows, 100));
-        assert_eq!(covered_bytes(&windows), 100);
-        // One window already covering the body is the full-file case.
         assert!(windows_cover_total(&[window(0, 100, 100)], 100));
     }
 

@@ -50,20 +50,6 @@ impl ResultOrigin {
     }
 }
 
-#[cfg(any(test, feature = "test-fixtures"))]
-impl RuntimeServices {
-    pub(crate) async fn raw_origin_content_for_test(
-        &self,
-        actor: &AgentActorBinding,
-        program: &AgenticProgramProjection,
-        reference: &str,
-    ) -> Result<ArtifactRef, String> {
-        let metadata = resolve_material(self, actor, program, reference).await.map_err(|error| error.to_string())?;
-        metadata.origin.require_strong()?;
-        Ok(metadata.content)
-    }
-}
-
 #[cfg(test)]
 impl RuntimeServices {
     pub(crate) async fn assert_program_publication_for_test(
@@ -1740,21 +1726,7 @@ pub(super) fn unresolvable_receipt_error(
     )
 }
 
-/// The refusal the model sees when a resolved receipt cannot be read back.
-pub(super) fn unreadable_receipt_error(
-    subject: &str,
-    reference: &str,
-    selector: &str,
-    error: &str,
-    guidance: &str,
-) -> String {
-    format!(
-        "{subject} {reference} has a durable receipt Runtime cannot read: {error} \
-         (selector {selector}); {guidance}"
-    )
-}
-
-/// The refusal the model sees when a Session receipt for a cited `tool://`
+/// The refusal the model sees when a Session receipt for a cited `tool://`/// The refusal the model sees when a Session receipt for a cited `tool://`
 /// reference cannot be authenticated.
 pub(super) fn unauthenticated_receipt_error(reference: &str, error: &str) -> String {
     format!(
@@ -7113,17 +7085,6 @@ mod tests {
         assert!(unresolved.contains("sha256:9ecebe69"), "{unresolved}");
         assert!(unresolved.contains("evidence_retrieve"), "{unresolved}");
         assert!(unresolved.contains("content missing"), "{unresolved}");
-
-        let unreadable = unreadable_receipt_error(
-            "objective_review result",
-            "artifact://9ecebe69",
-            "sha256:9ecebe69",
-            "io error",
-            "read it with evidence_retrieve instead of re-issuing the call",
-        );
-        assert!(unreadable.contains("artifact://9ecebe69"), "{unreadable}");
-        assert!(unreadable.contains("sha256:9ecebe69"), "{unreadable}");
-        assert!(unreadable.contains("evidence_retrieve"), "{unreadable}");
 
         let unauthenticated = unauthenticated_receipt_error("tool://42", "no session");
         assert!(unauthenticated.contains("tool://42"), "{unauthenticated}");

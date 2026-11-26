@@ -135,14 +135,6 @@ pub(crate) fn program_events_after_cut(
         .map_err(|error| error.to_string())
 }
 
-/// One governed tool call of the Session's plans, with the identity the
-/// proof would exempt.
-struct PlanCandidate {
-    effect_key: String,
-    tool_name: String,
-    step: crate::step_snapshot::StepCallBinding,
-}
-
 /// An already applied review, resolved from the durable action record.
 ///
 /// The conclusion path re-verifies a review that has landed, so the action it
@@ -191,36 +183,7 @@ pub(crate) fn select_current_review_effect_key(
     }
 }
 
-/// Every governed tool call of the pinned Session plans.
-fn plan_candidates(session_events: &[crate::DurableRuntimeEvent]) -> Vec<PlanCandidate> {
-    let mut candidates = Vec::new();
-    for event in session_events {
-        if event.kind != "tool.execution_plan.created"
-            || event.actor.as_deref() != Some("conversation_runtime")
-            || event.scope != crate::RuntimeEventScope::Tool
-        {
-            continue;
-        }
-        let Some(tasks) = event.payload["tasks"].as_array() else {
-            continue;
-        };
-        for task in tasks {
-            let Ok(step) = serde_json::from_value::<crate::step_snapshot::StepCallBinding>(
-                task["step_binding"].clone(),
-            ) else {
-                continue;
-            };
-            candidates.push(PlanCandidate {
-                effect_key: step.effect_idempotency_key(),
-                tool_name: task["tool_name"].as_str().unwrap_or_default().to_string(),
-                step,
-            });
-        }
-    }
-    candidates
-}
-
-/// Re-bind a stored identity against the durable evidence.
+/// Re-bind a stored identity against the durable evidence./// Re-bind a stored identity against the durable evidence.
 ///
 /// A proof carries the effect identity of the review call it was built
 /// under, but a stored value is only a CANDIDATE. This entry re-derives the

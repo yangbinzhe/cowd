@@ -29,15 +29,12 @@ pub(crate) use results::{repin_at_fresh_head, RepinRejection, ReviewSourceMoveme
 pub(crate) use coverage::evidence_contains;
 pub(crate) use coverage::validate_review_coverage;
 pub(crate) use current_review::{AuthenticatedHistoricalPolicyCall, AuthenticatedMemberApprovalEvidence, CurrentReviewContext, ReviewActionIdentity};
-#[allow(unused_imports)]
 pub(crate) use current_review::AuthenticatedMemberLeaseEvidence;
-#[allow(unused_imports)]
-pub(crate) use current_review::{authenticate_original_member_lease_transition, AuthenticatedMemberLeaseTransition};
-#[allow(unused_imports)]
+pub(crate) use current_review::authenticate_original_member_lease_transition;
 pub(crate) use policy::{
     completion_admission_context, completion_admission_context_from_prepared, effect_review_snapshot,
-    proof_input_snapshot, proof_input_snapshot_for_action, root_self_review_policy,
-    validate_applied_proof_inputs, validate_proof_inputs, validate_proof_inputs_for_action,
+    proof_input_snapshot_for_action, root_self_review_policy, validate_proof_inputs,
+    validate_proof_inputs_for_action,
     CompletionAdmissionContext, ProofInputSnapshot, VerifiedConclusionProof,
     validate_applied_proof_for_conclusion,
 };
