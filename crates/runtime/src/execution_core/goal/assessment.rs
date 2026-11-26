@@ -492,6 +492,39 @@ mod tests {
     }
 
     #[test]
+    fn waiting_on_the_original_intent_review_exposes_the_review_rung() {
+        let (program, mut goal) = bound_pair();
+        goal.goal.user_intent_criterion_id = Some("user_intent".into());
+        goal.goal.criteria = vec![harness_contract::goal::AcceptanceCriterion {
+            id: "user_intent".into(),
+            statement: "deliver the original objective".into(),
+            statement_ref: None,
+            source_refs: Vec::new(),
+            required_evidence: Vec::new(),
+            status: harness_contract::goal::AcceptanceStatus::Open,
+            waiver: None,
+        }];
+        goal.goal.waiting = Some(harness_contract::goal::WaitDescriptor {
+            reason_code: "completion_gap".into(),
+            reason: "review_validation_failed:user_intent:latest review missing; original_intent_review_required:user_intent".into(),
+            required_refs: vec!["original_intent_review_required:user_intent".into()],
+            generation: 7,
+        });
+        let assessment = assess_bound_goal_projection(&program, Some(&goal)).unwrap();
+        let gap = assessment.gap().expect("a review wait is a completion gap");
+        assert!(gap.contains("original_intent_review_required"), "{gap}");
+        let view = assessment.view(&program);
+        assert!(
+            view["remaining"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["step"] == "objective_review"),
+            "the review rung must be visible to the next model step: {view}"
+        );
+    }
+
+    #[test]
     fn terminal_suggestion_requires_same_open_goal_without_recorded_gap() {
         let (program, mut goal) = bound_pair();
         let assessment = assess_bound_goal_projection(&program, Some(&goal)).unwrap();
