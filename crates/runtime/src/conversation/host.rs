@@ -1163,6 +1163,25 @@ enum AgenticProgramStallOutcome {
 /// the loop's original stall branch moved verbatim: one committed Runtime
 /// observation, then the existing Program owner that turns it into the
 /// authoritative non-success conclusion. There is still exactly one producer.
+/// System instruction for the resume turn after a completion reopen whose gap
+/// is the missing original-objective review. The reopen lives in Goal state; a
+/// runtime-driven completion request produces no model tool result, so without
+/// this item the model never learns which tool settles the gap.
+fn objective_review_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
+    let mut item = ContextItem::new(
+        format!("objective-review-required:{goal_stream_revision}"),
+        ContextSourceKind::Task,
+        ContextRole::Instruction,
+        format!(
+            "Completion was reopened because the original objective criterion has no semantic review. Before requesting completion again, call the objective_review tool for criterion user_intent with the delivered result and durable evidence. {}",
+            crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
+        ),
+    );
+    item.authority = ContextAuthority::System;
+    item.visibility = ContextVisibility::Private;
+    item
+}
+
 async fn settle_agentic_program_stall(
     services: &crate::RuntimeServices,
     state: &Arc<tokio::sync::Mutex<TurnGraphState>>,
@@ -2173,17 +2192,7 @@ where
                     // The resume turn must be told, in System context, that the
                     // reopened completion owes the original-objective review.
                     // A reopen string in Goal state alone reached no model step.
-                    let mut item = ContextItem::new(
-                        format!("objective-review-required:{}", goal.stream_revision),
-                        ContextSourceKind::Task,
-                        ContextRole::Instruction,
-                        format!(
-                            "Completion was reopened because the original objective criterion has no semantic review. Before requesting completion again, call the objective_review tool for criterion user_intent with the delivered result and durable evidence. {}",
-                            crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
-                        ),
-                    );
-                    item.authority = ContextAuthority::System;
-                    item.visibility = ContextVisibility::Private;
+                    let item = objective_review_requirement_instruction(goal.stream_revision);
                     state.lock().await.pending_next_model_context.push(item);
                 }
             } else {
@@ -9595,6 +9604,23 @@ mod turn_framing_tests {
         });
         let scoped = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::RootTurn);
         assert_eq!(scoped, view);
+    }
+}
+
+#[cfg(test)]
+mod objective_review_instruction_tests {
+    use super::*;
+
+    #[test]
+    fn reopened_completion_names_the_review_tool_and_criterion() {
+        let item = objective_review_requirement_instruction(41);
+        assert_eq!(item.id, "objective-review-required:41");
+        assert_eq!(item.authority, ContextAuthority::System);
+        assert!(item.content.contains("objective_review"));
+        assert!(item.content.contains("user_intent"));
+        assert!(item
+            .content
+            .contains(crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE));
     }
 }
 
