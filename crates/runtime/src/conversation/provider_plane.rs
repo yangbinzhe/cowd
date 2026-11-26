@@ -2927,9 +2927,15 @@ where
                 let retries = provider_retries.entry(model.clone()).or_default();
                 if error.provider_retryable() && *retries < MAX_RUNTIME_PROVIDER_RETRIES_PER_MODEL {
                     *retries = retries.saturating_add(1);
-                    let retry_after = error
-                        .provider_retry_after()
-                        .unwrap_or(DEFAULT_RUNTIME_PROVIDER_RETRY_DELAY);
+                    // Honour the provider's own retry-after, otherwise back off
+                    // exponentially so a capacity window can reopen. The cap keeps
+                    // one blip from consuming a turn's whole budget.
+                    let retry_after = error.provider_retry_after().unwrap_or_else(|| {
+                        let exponent = u32::from((*retries).saturating_sub(1)).min(6);
+                        DEFAULT_RUNTIME_PROVIDER_RETRY_DELAY
+                            .saturating_mul(1u32 << exponent)
+                            .min(MAX_RUNTIME_PROVIDER_RETRY_DELAY)
+                    });
                     crate::execution_core::performance::observe_duration(
                         "provider_retry_after_ms",
                         retry_after,

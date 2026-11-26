@@ -552,8 +552,11 @@ use memory::compression::session::{
 use memory::config::MemoryConfig as CcMemoryConfig;
 use memory::types::{Message as MemMessage, MessageRole as MemMessageRole};
 
-const MAX_RUNTIME_PROVIDER_RETRIES_PER_MODEL: u8 = 1;
-const DEFAULT_RUNTIME_PROVIDER_RETRY_DELAY: Duration = Duration::from_millis(250);
+// Transient provider capacity/5xx failures must survive more than one blip:
+// live runs failed after a single capacity rejection during final synthesis.
+const MAX_RUNTIME_PROVIDER_RETRIES_PER_MODEL: u8 = 5;
+const DEFAULT_RUNTIME_PROVIDER_RETRY_DELAY: Duration = Duration::from_millis(500);
+const MAX_RUNTIME_PROVIDER_RETRY_DELAY: Duration = Duration::from_secs(30);
 use memory::{MemoryKernel, MemoryTurnContext};
 use model_protocol::telemetry::SessionTracer;
 use serde_json::{Map, Value};
