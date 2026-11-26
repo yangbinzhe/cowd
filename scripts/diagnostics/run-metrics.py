@@ -72,6 +72,15 @@ print("\n== task completion actions ==")
 for line in psql("SELECT coalesce(payload->'envelope'->'action'->>'kind','(none)'), count(*) FROM runtime_events WHERE kind='agentic.action_applied' GROUP BY 1 ORDER BY 2 DESC"):
     print(line)
 
+print("\n== v59 refs ==")
+for line in psql("""
+    SELECT 'tool_batch_ref_events', count(*)::text FROM runtime_events WHERE payload::text LIKE '%cowd_tool_batch_ref_v1%'
+    UNION ALL SELECT 'tools_ref_marker_visible', count(*)::text FROM runtime_events WHERE payload::text LIKE '%__cowd_tools_ref__%'
+    UNION ALL SELECT 'tool_batch_manifest', count(*)::text FROM runtime_events WHERE kind='execution_node.agent_batch_manifest'
+    """):
+    print(line)
+print("note: tools catalog pointers live inside batch bodies; marker_visible=0 does not mean the writer was off - scan the run's artifact bodies for __cowd_tools_ref__")
+
 print("\n== deviations ==")
 for line in psql("""
     SELECT 'goal_interventions', count(*) FROM runtime_events WHERE kind='goal.intervention'
