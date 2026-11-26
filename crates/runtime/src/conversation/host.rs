@@ -1168,17 +1168,21 @@ enum AgenticProgramStallOutcome {
 /// runtime-driven completion request produces no model tool result, so without
 /// this item the model never learns which tool settles the gap.
 /// A Program is ready to ask for completion when every Task that still carries
-/// work is accepted. Withdrawn/superseded Tasks no longer carry work; a Rework,
-/// Blocked, Claimed or CancelRequested Task still does. Run18 had 4/5 accepted
-/// plus one replacement Task, so the old `all == Accepted` test never fired.
-fn collaboration_tasks_are_all_accepted<'a>(
-    statuses: impl Iterator<Item = &'a crate::AgenticTaskStatus>,
+/// work is concluded: Accepted, Withdrawn, Superseded, or Blocked *with a durable
+/// exhaustion note* (the review/attempt budget already made that terminal, so no
+/// actor can advance it). Rework, Claimed, CancelRequested and Blocked without a
+/// note still carry work. Run18 had 4/5 accepted plus a replacement Task; run19
+/// had one Task forced Blocked by the review-round budget, so the strict
+/// `all == Accepted` test never fired in either.
+fn collaboration_tasks_are_concluded<'a>(
+    tasks: impl Iterator<Item = (bool, &'a crate::AgenticTaskStatus)>,
 ) -> bool {
     let mut saw_accepted = false;
-    for status in statuses {
+    for (has_terminal_note, status) in tasks {
         match status {
             crate::AgenticTaskStatus::Accepted => saw_accepted = true,
             crate::AgenticTaskStatus::Withdrawn | crate::AgenticTaskStatus::Superseded => {}
+            crate::AgenticTaskStatus::Blocked if has_terminal_note => {}
             _ => return false,
         }
     }
@@ -2154,8 +2158,11 @@ where
             if program.completion_request.is_none()
                 && program.objective_verdict.is_none()
                 && goal.goal.waiting.is_none()
-                && collaboration_tasks_are_all_accepted(
-                    program.tasks.values().map(|task| &task.status),
+                && collaboration_tasks_are_concluded(
+                    program
+                        .tasks
+                        .values()
+                        .map(|task| (task.terminal_note.is_some(), &task.status)),
                 )
                 && last_completion_drive != Some(program.revision)
             {
@@ -9662,16 +9669,24 @@ mod objective_review_instruction_tests {
     use super::*;
 
     #[test]
-    fn all_accepted_drive_ignores_withdrawn_and_superseded_tasks() {
+    fn drive_treats_concluded_tasks_as_done_but_not_rework() {
         use crate::AgenticTaskStatus::{Accepted, Blocked, Rework, Superseded, Withdrawn};
-        let ready = [Accepted, Withdrawn, Superseded];
-        assert!(collaboration_tasks_are_all_accepted(ready.iter()));
-        for outstanding in [Blocked, Rework] {
-            let statuses = [Accepted, outstanding];
-            assert!(!collaboration_tasks_are_all_accepted(statuses.iter()));
-        }
-        let none = [Withdrawn, Superseded];
-        assert!(!collaboration_tasks_are_all_accepted(none.iter()));
+        assert!(collaboration_tasks_are_concluded(
+            [(false, &Accepted), (false, &Withdrawn), (false, &Superseded)]
+                .into_iter()
+        ));
+        assert!(collaboration_tasks_are_concluded(
+            [(false, &Accepted), (true, &Blocked)].into_iter()
+        ));
+        assert!(!collaboration_tasks_are_concluded(
+            [(false, &Accepted), (false, &Blocked)].into_iter()
+        ));
+        assert!(!collaboration_tasks_are_concluded(
+            [(false, &Accepted), (false, &Rework)].into_iter()
+        ));
+        assert!(!collaboration_tasks_are_concluded(
+            [(false, &Withdrawn), (false, &Superseded)].into_iter()
+        ));
     }
 
     #[test]

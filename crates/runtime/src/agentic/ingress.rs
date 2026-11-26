@@ -1134,16 +1134,27 @@ impl RuntimeServices {
                         // (A4, pending K4) returns unchanged here; the
                         // caller's existing typed settlement closes the
                         // attempt, and `failed_review_attempts` bounds it.
-                        if matches!(&envelope.action, AgentAction::TaskReview(_))
-                            && !crate::agentic::review_evidence::hard_evidence_failure(
-                                &error.to_string(),
-                            )
+                        if matches!(
+                            &envelope.action,
+                            AgentAction::TaskReview(_) | AgentAction::ObjectiveReview(_)
+                        ) && !crate::agentic::review_evidence::hard_evidence_failure(
+                            &error.to_string(),
+                        )
                         {
                             tracing::warn!(reason = %error, "review_evidence_unverified");
+                            // A reviewer that never read the material cannot tell
+                            // how to fix the refusal from `unverified_proof` alone
+                            // (run19's reviewer looped rework on exactly this).
+                            // Name the read discipline in the refusal the model
+                            // receives.
+                            let mut reason = error.to_string();
+                            reason.push_str(
+                                "\n\nReviewer evidence requirements: read every cited path/artifact yourself with complete reads and cite the returned durable receipt refs; a review with zero verified reads is refused as unverified_proof.",
+                            );
                             break Some(crate::agentic::review_evidence::unverified_review(
                                 &program,
                                 &envelope.actor,
-                                error.to_string(),
+                                reason,
                             ));
                         }
                         return Err(error.to_string());
