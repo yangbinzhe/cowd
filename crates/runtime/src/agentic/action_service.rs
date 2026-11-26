@@ -1234,7 +1234,7 @@ impl AgentActionService {
                 return Err("runtime retirement Native child executor/identity mismatch".into());
             }
             if child_node.kind == ExecutionNodeKind::ToolBatch {
-                let payload = crate::step_snapshot::decode_persisted_tool_batch_value(
+                let payload = crate::step_snapshot::decode_persisted_tool_batch_value_any(
                     &child_node.payload_ref,
                 )
                 .map_err(|error| error.to_string())?;

@@ -674,6 +674,29 @@ pub(crate) fn decode_persisted_tool_batch_value(
     decode_persisted_batch_value(payload, PersistedBatchKind::Normal)
 }
 
+/// Mixed-format decode for every caller that holds a durable payload_ref:
+/// referenced bodies resolve through the process content plane, inline zlib
+/// keeps its original path. Callers must not pick the inline decoder directly,
+/// or a long-lived node written by the v59 writer fails with `missing body`.
+pub(crate) fn decode_persisted_tool_batch_value_any(
+    payload: &str,
+) -> Result<serde_json::Value, serde_json::Error> {
+    decode_persisted_tool_batch_value_with(payload, &crate::host::resolve_tool_batch_body_global)
+}
+
+/// Same mixed decode with an explicit body resolver (tests and callers that
+/// already hold the content plane).
+pub(crate) fn decode_persisted_tool_batch_value_with(
+    payload: &str,
+    resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
+) -> Result<serde_json::Value, serde_json::Error> {
+    if is_persisted_batch_ref(payload) {
+        decode_persisted_batch_ref_value(payload, resolve)
+    } else {
+        decode_persisted_tool_batch_value(payload)
+    }
+}
+
 #[cfg(feature = "test-fixtures")]
 pub fn decode_persisted_tool_batch_for_test(
     payload: &str,
@@ -969,7 +992,7 @@ pub(crate) fn dedupe_member_admission_facts(
     facts: &mut serde_json::Value,
 ) -> Result<(), String> {
     let Some(payload_ref) = member_facts_payload_ref(facts).map(str::to_string) else { return Ok(()); };
-    let batch = decode_persisted_tool_batch_value(&payload_ref)
+    let batch = decode_persisted_tool_batch_value_any(&payload_ref)
         .map_err(|error| format!("original member facts missing: {error}"))?;
     let empty = serde_json::Map::new();
     let snapshots = batch
@@ -994,7 +1017,7 @@ pub(crate) fn rebuild_member_admission_facts(
     }
     let payload_ref = member_facts_payload_ref(facts)
         .ok_or("original member facts missing: batch payload pointer unresolved")?;
-    let batch = decode_persisted_tool_batch_value(payload_ref)
+    let batch = decode_persisted_tool_batch_value_any(payload_ref)
         .map_err(|error| format!("original member facts missing: {error}"))?;
     let session_id = member_facts_session_id(facts)
         .ok_or("original member facts missing: Session binding unavailable")?;
@@ -2182,5 +2205,39 @@ mod batch_ref_tests {
         let mut wrong_session: serde_json::Value = serde_json::from_str(&payload).unwrap();
         wrong_session["session_id"] = serde_json::json!("other-session");
         assert!(decode_persisted_batch_ref_value(&wrong_session.to_string(), &resolver).is_err());
+    }
+
+    #[test]
+    fn mixed_payload_decode_accepts_referenced_and_inline_bodies() {
+        let root = std::env::temp_dir().join(format!(
+            "cowd-mixed-step-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = crate::ArtifactStore::for_test_default(&root);
+        let value = serde_json::json!({
+            "session_id": "session-mixed",
+            "calls": [],
+            "step_snapshots": {},
+            "continue_with_tool_batch": false
+        });
+        let referenced = crate::host::referenced_tool_batch_payload(
+            &store,
+            "session-mixed",
+            &value,
+            "agentic-graph:fixture:tool-batch-body",
+            "fixture-key",
+        )
+        .expect("referenced body published");
+        let resolved = decode_persisted_tool_batch_value_with(&referenced, &|sha, bytes| {
+            crate::host::resolve_tool_batch_body_compact(&store, sha, bytes)
+        })
+        .expect("referenced body resolves");
+        assert_eq!(resolved, value);
+        let inline = encode_persisted_tool_batch(&value).unwrap();
+        assert_eq!(decode_persisted_tool_batch_value_any(&inline).unwrap(), value);
     }
 }
