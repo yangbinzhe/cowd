@@ -6124,11 +6124,11 @@ pub(crate) fn decode_tool_batch_with_refs(
     payload: &str,
     resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
 ) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
-    let value = if crate::step_snapshot::is_persisted_batch_ref(payload) {
-        crate::step_snapshot::decode_persisted_batch_ref_value(payload, resolve)?
-    } else {
-        crate::step_snapshot::decode_persisted_tool_batch_value(payload)?
-    };
+    // Always go through the canonical decoder: it expands both the compact
+    // batch body pointer and the tool-catalog pointers the v59 writer put
+    // inside the Step snapshots. Calling the ref decoder directly here left
+    // `tools` missing for the typed call bindings (live run17).
+    let value = crate::step_snapshot::decode_persisted_tool_batch_value_with(payload, resolve)?;
     decode_persisted_batch_calls(value)
 }
 
@@ -6136,16 +6136,20 @@ pub(crate) fn decode_tool_batch_with_refs(
 /// payload text (runner/scopers/recovery). The composition root installs the
 /// one content plane serving this process; a missing/weakly-collected store
 /// resolves to None, so a referenced payload fails closed instead of guessing.
-static TOOL_BATCH_BODY_STORE: std::sync::OnceLock<
-    std::sync::Weak<crate::ArtifactStore>,
-> = std::sync::OnceLock::new();
+// Last install wins for the same reason as the tools store: one process has
+// one content plane, but tests and chained services may replace it.
+static TOOL_BATCH_BODY_STORE: std::sync::RwLock<
+    Option<std::sync::Weak<crate::ArtifactStore>>,
+> = std::sync::RwLock::new(None);
 
 pub(crate) fn install_tool_batch_body_store(store: &std::sync::Arc<crate::ArtifactStore>) {
-    let _ = TOOL_BATCH_BODY_STORE.set(std::sync::Arc::downgrade(store));
+    if let Ok(mut slot) = TOOL_BATCH_BODY_STORE.write() {
+        *slot = Some(std::sync::Arc::downgrade(store));
+    }
 }
 
 pub(crate) fn resolve_tool_batch_body_global(sha256: &str, decoded_bytes: u64) -> Option<Vec<u8>> {
-    let store = TOOL_BATCH_BODY_STORE.get()?.upgrade()?;
+    let store = TOOL_BATCH_BODY_STORE.read().ok()?.as_ref()?.upgrade()?;
     resolve_tool_batch_body_compact(&store, sha256, decoded_bytes)
 }
 

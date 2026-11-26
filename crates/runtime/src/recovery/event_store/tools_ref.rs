@@ -13,12 +13,17 @@ pub(crate) const TOOLS_REF_KEY: &str = "__cowd_tools_ref__";
 /// One content plane per process serves both tool-batch bodies and tool
 /// catalogs; composition installs it once. Absent/collected store resolves to
 /// None so a referenced catalog fails closed instead of guessing.
-static TOOLS_BODY_STORE: std::sync::OnceLock<
-    std::sync::Weak<crate::ArtifactStore>,
-> = std::sync::OnceLock::new();
+// Last install wins: one process normally assembles one content plane, while
+// tests and chained services may legitimately rebuild it. A OnceLock pinned
+// the first store forever and made later tests' pointers unresolvable.
+static TOOLS_BODY_STORE: std::sync::RwLock<
+    Option<std::sync::Weak<crate::ArtifactStore>>,
+> = std::sync::RwLock::new(None);
 
 pub(crate) fn install_tools_body_store(store: &std::sync::Arc<crate::ArtifactStore>) {
-    let _ = TOOLS_BODY_STORE.set(std::sync::Arc::downgrade(store));
+    if let Ok(mut slot) = TOOLS_BODY_STORE.write() {
+        *slot = Some(std::sync::Arc::downgrade(store));
+    }
 }
 
 /// Read one compact body by digest (shared by catalog references).
@@ -83,7 +88,7 @@ pub(crate) fn expand_tools_refs_with(
 }
 
 pub(crate) fn resolve_tools_body_global(sha256: &str, bytes: u64) -> Option<Vec<u8>> {
-    let store = TOOLS_BODY_STORE.get()?.upgrade()?;
+    let store = TOOLS_BODY_STORE.read().ok()?.as_ref()?.upgrade()?;
     resolve_compact_body(&store, sha256, bytes)
 }
 
@@ -95,7 +100,11 @@ pub(crate) fn encode_tools_refs_with_global_store(
     stream_id: &str,
     idempotency_key: &str,
 ) -> u64 {
-    let Some(store) = TOOLS_BODY_STORE.get().and_then(std::sync::Weak::upgrade) else {
+    let Some(store) = TOOLS_BODY_STORE
+        .read()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(std::sync::Weak::upgrade))
+    else {
         return 0;
     };
     let origin = crate::PreparedArtifactOrigin::EventBody {

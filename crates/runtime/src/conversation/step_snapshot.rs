@@ -2330,4 +2330,60 @@ mod batch_ref_tests {
         // A catalog pointer that cannot be resolved fails closed.
         assert!(decode_persisted_tool_batch_value_with(&envelope, &|_, _| None).is_err());
     }
+    #[test]
+    fn host_batch_decode_expands_tools_before_typed_step_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "cowd-typed-tools-ref-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let store = crate::ArtifactStore::for_test_default(&root);
+        let tools = serde_json::json!([{"tool_id":"read_file","semantic_revision":"1","schema_digest":"s","examples_digest":"e","effect_descriptor_digest":"d","availability":"ready","availability_reason":"","observed_at_ms":0}]);
+        let tools_bytes = serde_json::to_vec(&tools).unwrap();
+        let tools_sha = format!("sha256:{:x}", { use sha2::Digest; sha2::Sha256::digest(&tools_bytes) });
+        store.write_pre_pinned_blocking(
+            "session:tools-catalog",
+            &format!("step-tools:{tools_sha}"),
+            &tools_bytes,
+            &crate::PreparedArtifactOrigin::EventBody {
+                stream_id: "session:s".into(), idempotency_key: "k".into(), kind: "step_tools".into(),
+            },
+        ).unwrap();
+        let snapshot = serde_json::json!({
+            "contract_version": 1,
+            "identity": {"step_id":"step-1","session_id":"s","turn_id":"t",
+                "execution_id":null,"goal_ref":null,"program_ref":null,"task_ref":null,"build_ref":"b"},
+            "provider_attempt": {"attempt_id":"a","origin_step_id":"step-1","model_profile_digest":"m","request_digest":"r"},
+            "catalog_digest": "catalog",
+            "__cowd_tools_ref__": { "sha256": tools_sha, "bytes": tools_bytes.len() },
+            "related_revisions": {},
+            "context_refs": [],
+            "expires_at_ms": 0
+        });
+        let batch = serde_json::json!({
+            "session_id": "s",
+            "calls": [],
+            "step_snapshots": { "step-1": snapshot },
+            "continue_with_tool_batch": false
+        });
+        let bytes = serde_json::to_vec(&batch).unwrap();
+        let sha = format!("sha256:{:x}", { use sha2::Digest; sha2::Sha256::digest(&bytes) });
+        store.write_pre_pinned_blocking(
+            "session:s",
+            &format!("tool-batch-body:{sha}"),
+            &bytes,
+            &crate::PreparedArtifactOrigin::EventBody {
+                stream_id: "agentic-graph:fixture:tool-batch-body".into(),
+                idempotency_key: "fixture-key".into(),
+                kind: "tool_batch_body".into(),
+            },
+        ).unwrap();
+        let envelope = referenced_tool_batch_envelope("s", bytes.len() as u64, &sha).unwrap();
+        let (calls, continued) = crate::host::decode_tool_batch_with_refs(&envelope, &|requested, extent| {
+            crate::host::resolve_tool_batch_body_compact(&store, requested, extent)
+        })
+        .expect("typed host decode expands tool catalogs");
+        assert!(calls.is_empty());
+        assert!(!continued);
+    }
 }
