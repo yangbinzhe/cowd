@@ -958,7 +958,7 @@ impl RuntimeServices {
     }
 
     // Only the original Runtime dispatch/recovery owners call this entry.
-    pub(super) async fn submit_runtime_supervisor_action(
+    pub(crate) async fn submit_runtime_supervisor_action(
         &self,
         envelope: &AgentActionEnvelope,
     ) -> Result<AgentActionObservation, String> {

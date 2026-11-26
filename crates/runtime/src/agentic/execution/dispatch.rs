@@ -541,7 +541,7 @@ mod execution_graph_id_tests {
     }
 }
 
-fn agentic_supervisor_actor(
+pub(crate) fn agentic_supervisor_actor(
     projection: &AgenticProgramProjection,
     execution_id: Option<String>,
 ) -> harness_contract::agent_action::AgentActorBinding {
