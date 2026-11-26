@@ -25,9 +25,18 @@ if report and os.path.exists(report):
     live = (data.get("live_gateway_scenarios") or {}).get("scenarios") or []
     scenario = live[0] if live else {}
     fd = scenario.get("failure_diagnostics") or {}
+    def find(key):
+        stack=[data]
+        while stack:
+            cur=stack.pop()
+            if isinstance(cur,dict):
+                if key in cur and not isinstance(cur[key],(dict,list)): return cur[key]
+                stack.extend(cur.values())
+            elif isinstance(cur,list): stack.extend(cur)
+        return None
     print("status", data.get("status"))
-    print("elapsed_ms", data.get("total_elapsed_ms"), "provider_rounds", data.get("provider_rounds"),
-          "tool_calls", data.get("tool_calls"), "tokens", data.get("total_tokens"))
+    print("elapsed_ms", find("total_elapsed_ms"), "provider_rounds", find("provider_rounds"),
+          "tool_calls", find("tool_calls"), "tokens", find("total_tokens"))
     print("scenario", scenario.get("scenario_id"), "elapsed_ms", scenario.get("elapsed_ms"),
           "error", scenario.get("error"))
     print("agentic_progress", json.dumps(fd.get("agentic_progress"), ensure_ascii=False))

@@ -1984,6 +1984,7 @@ where
             .unwrap_or(30);
         let mut stall_progress = host_backend::VerifiedCollaborationProgress::default();
         let mut stalled_checks: u32 = 0;
+        let mut last_completion_drive: Option<u64> = None;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2101,6 +2102,27 @@ where
                     matches!(obligation.state, harness_contract::goal::ObjectiveObligationState::Satisfied | harness_contract::goal::ObjectiveObligationState::Waived)
                         .then(|| format!("obligation:{}:{:?}", obligation.obligation_id, obligation.state))));
             let advanced = stall_progress.observe(Some(&program), 0, evidence);
+            // Every Task accepted is a completion opportunity independent of the
+            // heartbeat-driven progress signal: ask the single completion owner
+            // once per Program revision. The owner still declines on a real Goal
+            // gap, so this can never forge a satisfied objective.
+            if program.completion_request.is_none()
+                && program.objective_verdict.is_none()
+                && !program.tasks.is_empty()
+                && program
+                    .tasks
+                    .values()
+                    .all(|task| task.status == crate::AgenticTaskStatus::Accepted)
+                && last_completion_drive != Some(program.revision)
+            {
+                last_completion_drive = Some(program.revision);
+                if let Err(error) = services
+                    .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
+                    .await
+                {
+                    tracing::warn!(%error, "all-accepted completion drive failed; the durable lane retries");
+                }
+            }
             let active = crate::execution_core::graph::executors::active_agentic_child_graphs(
                 &graph_id, &program.program_id, &program, services.graph_state_store(),
             ).await.map_err(RuntimeError::new)?;
