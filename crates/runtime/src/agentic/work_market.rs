@@ -677,7 +677,13 @@ pub(crate) fn apply_task_attempt_fail_with_origin(
                 let leaked_turn_executor = input
                     .reason
                     .contains("turn executors still hold the conversation runtime");
-                let attempts_exhausted = leaked_turn_executor
+                // A Claimed attempt that stopped progressing has no exit fact to
+                // retry against: the bounded idle settlement names it, and the
+                // Task must become a terminal Blocked instead of returning to
+                // the market (retryable=false otherwise sends it to Published).
+                let unconfirmed_attempt = input.reason.starts_with("attempt_unconfirmed");
+                let attempts_exhausted = unconfirmed_attempt
+                    || leaked_turn_executor
                     || task
                         .failed_attempts
                         .saturating_add(task.structural_execution_stalls)
@@ -687,7 +693,12 @@ pub(crate) fn apply_task_attempt_fail_with_origin(
                 task.claimed_at_ms = None;
                 task.lease_expires_at_ms = None;
                 task.status = if attempts_exhausted {
-                    task.terminal_note = Some(if leaked_turn_executor {
+                    task.terminal_note = Some(if unconfirmed_attempt {
+                        format!(
+                            "task_blocked: attempt_unconfirmed after the bounded lifecycle window; failure_family={}; the attempt neither submitted nor exited, so no retry can settle it",
+                            family.note_name(),
+                        )
+                    } else if leaked_turn_executor {
                         format!(
                             "task_blocked: turn executor leaked after failure; failure_family={}; \
 account=structural; model_attempts_charged={}; structural_stalls={}; the conversation runtime is \
@@ -1897,6 +1908,44 @@ mod post_state_tests {
         }
     }
 
+    #[test]
+    fn unconfirmed_attempt_blocks_instead_of_requeueing() {
+        let mut projection = AgenticProgramProjection::empty("program", "objective");
+        projection.tasks.insert("task".to_string(), task());
+        {
+            let claimed = projection.tasks.get_mut("task").unwrap();
+            claimed.status = AgenticTaskStatus::Claimed;
+            claimed.claimant = Some("agent".into());
+            claimed.claim_execution_id = Some("exec".into());
+            claimed.active_attempts.insert(
+                "exec".into(),
+                AgenticTaskAttemptProjection {
+                    execution_id: "exec".into(),
+                    agent_id: "agent".into(),
+                    membership_id: String::new(),
+                    mode: AgentAttemptMode::Execute,
+                    generation: 0,
+                },
+            );
+        }
+        apply_task_attempt_fail(
+            &mut projection,
+            &TaskAttemptFailInput {
+                task_ref: "task".into(),
+                execution_id: "exec".into(),
+                mode: AgentAttemptMode::Execute,
+                reason: "attempt_unconfirmed: claimed attempt exceeded the bounded lifecycle window".into(),
+                retryable: false,
+            },
+        );
+        let blocked = &projection.tasks["task"];
+        assert_eq!(blocked.status, AgenticTaskStatus::Blocked);
+        assert!(blocked
+            .terminal_note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("attempt_unconfirmed"));
+    }
     fn envelope(execution_id: &str, agent_id: &str, action: AgentAction) -> AgentActionEnvelope {
         AgentActionEnvelope {
             action_id: format!("action:{execution_id}:{agent_id}"),
