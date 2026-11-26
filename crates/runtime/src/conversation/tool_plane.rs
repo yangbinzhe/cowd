@@ -1468,6 +1468,7 @@ pub(crate) struct OwnedRootActionIssuer {
     shared_policy_owner: Arc<crate::conversation::SharedPolicyOwner>,
     cowd_bus: Option<Arc<crate::cowd_event::CowdEventBus>>,
     runtime_event_store: Option<Arc<crate::RuntimeEventStore>>,
+    artifact_store: Option<Arc<crate::ArtifactStore>>,
     permission_policy: crate::permissions::PermissionPolicy,
     memory_agent_id: String,
     session_id: String,
@@ -1483,7 +1484,12 @@ impl OwnedRootActionIssuer {
     ) -> Result<Option<OriginalRootReplayWitness<'a>>, ToolError> {
         let (activity, attempt) = self.historical_replay_owner_for_ticket(ticket).map_err(|e| ToolError::unknown(e.to_string()))?;
         if attempt != ticket.attempt || call_id.is_empty() { return Err(ToolError::unknown("original replay ticket mismatch")); }
-        let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref).map_err(|e| ToolError::unknown(e.to_string()))?;
+        let (calls, _) = crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+            self.artifact_store.as_ref().and_then(|store| {
+                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+            })
+        })
+        .map_err(|e| ToolError::unknown(e.to_string()))?;
         let mut matches = calls.iter().filter(|call| call.id == call_id);
         let call = matches.next().ok_or_else(|| ToolError::unknown("original replay call absent"))?;
         let directory_read = if call.name == "read_ref" {
@@ -1982,6 +1988,7 @@ where
         OwnedRootActionIssuer {
             shared_policy_owner,
             cowd_bus: self.cowd_bus.clone(), runtime_event_store: self.runtime_event_store.clone(),
+            artifact_store: self.artifact_store.clone(),
             permission_policy: self.permission_policy.clone(), memory_agent_id: self.memory_agent_id.clone(),
             session_id: self.session_id().to_owned(), tool_lease: self.tool_executor.pin_step_catalog(),
             fence: self.session_execution_fence.clone(), cancellation: self.cancellation_token(),

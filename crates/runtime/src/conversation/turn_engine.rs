@@ -257,6 +257,9 @@ struct SharedAssessmentOwner {
     execution: Option<crate::CowdExecutionContext>,
     cowd_bus: Option<Arc<crate::CowdEventBus>>,
     runtime_event_store: Option<Arc<RuntimeEventStore>>,
+    /// v59: referenced tool-batch bodies resolve through the same content
+    /// plane that published them. Absent means only inline payloads decode.
+    artifact_store: Option<Arc<crate::ArtifactStore>>,
     authorization_negotiator: crate::AuthorizationNegotiator,
 }
 impl SharedAssessmentOwner {
@@ -1169,9 +1172,12 @@ impl SharedPolicyOwner {
         let attempt = original.parent_execution_attempt.ok_or_else(|| {
             RuntimeError::new("original Host attempt missing")
         })?;
-        let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref).map_err(|e| {
-            RuntimeError::new(e.to_string())
-        })?;
+        let (calls, _) = crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+            self.assessment.artifact_store.as_ref().and_then(|store| {
+                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+            })
+        })
+        .map_err(|e| RuntimeError::new(e.to_string()))?;
         let mut matching = calls.iter().filter(|call| call.id == original.tool_use_id);
         let call = matching.next().ok_or_else(|| {
             RuntimeError::new("original Host ticket call missing")
@@ -3072,6 +3078,7 @@ where
                 session_id: self.session_id().to_string(), execution,
                 cowd_bus: self.cowd_bus.clone(),
                 runtime_event_store: self.runtime_event_store.clone(),
+                artifact_store: self.artifact_store.clone(),
                 authorization_negotiator: self.authorization_negotiator.clone(),
             },
             approval_coordinator: self.approval_coordinator.clone(),

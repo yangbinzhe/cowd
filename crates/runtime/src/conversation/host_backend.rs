@@ -8900,8 +8900,13 @@ fn original_host_carrier_matches_ticket(
     let Some((original_ticket, original_calls)) = pending.original_host_call_set() else {
         return false;
     };
-    if original_ticket != ticket || !crate::host::decode_tool_batch(&ticket.payload_ref).ok()
-        .is_some_and(|(calls, _)| calls == original_calls) {
+    if original_ticket != ticket
+        || !crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+            crate::host::resolve_tool_batch_body_compact(services.artifact_store(), sha, bytes)
+        })
+        .ok()
+        .is_some_and(|(calls, _)| calls == original_calls)
+    {
         return false;
     }
     match pending.value() {
