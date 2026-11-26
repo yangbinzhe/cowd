@@ -57,6 +57,23 @@ pub(crate) fn windows_cover_total(windows: &[ProofFileWindow], total: u64) -> bo
         && merged.windows(2).all(|pair| pair[0].end == pair[1].begin)
 }
 
+/// Whether the merged windows fully contain `[begin, end)` for `total`.
+pub(crate) fn windows_cover_extent(
+    windows: &[ProofFileWindow],
+    begin: u64,
+    end: u64,
+    total: u64,
+) -> bool {
+    if begin >= end || end > total {
+        return false;
+    }
+    merge_windows(windows).is_ok_and(|merged| {
+        merged.iter().any(|window| {
+            window.total == total && window.begin <= begin && window.end >= end
+        })
+    })
+}
+
 /// Bytes actually acquired, after merging.
 pub(crate) fn covered_bytes(windows: &[ProofFileWindow]) -> u64 {
     merge_windows(windows)
@@ -95,6 +112,15 @@ mod tests {
         assert_eq!(covered_bytes(&windows), 100);
         // One window already covering the body is the full-file case.
         assert!(windows_cover_total(&[window(0, 100, 100)], 100));
+    }
+
+    #[test]
+    fn a_merged_window_covers_its_subranges_only() {
+        let windows = [window(0, 10, 100), window(10, 30, 100)];
+        assert!(windows_cover_extent(&windows, 5, 25, 100));
+        assert!(windows_cover_extent(&windows, 0, 30, 100));
+        assert!(!windows_cover_extent(&windows, 25, 35, 100));
+        assert!(!windows_cover_extent(&windows, 0, 30, 90));
     }
 
     #[test]

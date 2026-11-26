@@ -3087,6 +3087,34 @@ struct ActualFileWindow {
 
 /// v58 windowed evidence: the producer's merged extents cover the body, or the
 /// reviewer independently read the whole file. Anything else stays unguarded.
+/// A proof-declared scope may be broader than a windowed actual requirement
+/// (the reviewer read the whole body); it may never be narrower.
+fn declared_scope_covers_actual(
+    declared: &harness_contract::goal::ProofEffectTarget,
+    actual: &harness_contract::goal::ProofEffectTarget,
+) -> bool {
+    if declared.path != actual.path
+        || declared.access_mode != actual.access_mode
+        || !declared.exact
+    {
+        return false;
+    }
+    if actual.windows.is_empty() {
+        return declared.windows.is_empty();
+    }
+    if declared.windows.is_empty() {
+        return true;
+    }
+    actual.windows.iter().all(|window| {
+        super::file_windows::windows_cover_extent(
+            &declared.windows,
+            window.begin,
+            window.end,
+            window.total,
+        )
+    })
+}
+
 fn windowed_material_covered(
     dependency: &ActualFileDependency,
     reads: &[harness_contract::goal::ObjectiveResultReadProof],
@@ -7467,7 +7495,13 @@ fn proof_input_snapshot_for_phase(
         !inputs.semantic_digest.is_empty(),
         pre_tail,
     )?;
-    if !inputs.required_scope_complete || actual.required_scopes() != inputs.required_scopes {
+    let declared_covers_actual = actual.required_scopes().iter().all(|required| {
+        inputs
+            .required_scopes
+            .iter()
+            .any(|declared| declared_scope_covers_actual(declared, required))
+    });
+    if !inputs.required_scope_complete || !declared_covers_actual {
         return Err(
             "proof actual dependency set differs from independently recovered acquisitions".into(),
         );
@@ -11426,6 +11460,21 @@ mod tests {
         let mut changed = read(4);
         changed.sha256 = "different-body".into();
         assert!(!windowed_material_covered(&dependency, &[changed]));
+    }
+
+    #[test]
+    fn declared_scopes_may_be_broader_but_not_narrower() {
+        use harness_contract::goal::ProofFileWindow;
+        let mut actual = actual_dependency_fixture().target;
+        actual.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
+        let mut full = actual.clone();
+        full.windows.clear();
+        let mut narrower = actual.clone();
+        narrower.windows = vec![ProofFileWindow { begin: 0, end: 1, total: 4 }];
+        assert!(declared_scope_covers_actual(&actual, &actual));
+        assert!(declared_scope_covers_actual(&full, &actual));
+        assert!(!declared_scope_covers_actual(&narrower, &actual));
+        assert!(!declared_scope_covers_actual(&actual, &full));
     }
 
     #[test]
