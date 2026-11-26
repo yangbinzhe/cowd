@@ -2062,6 +2062,62 @@ where
                     let Ok(program) = services.agent_action_service().project(&program_id) else {
                         continue;
                     };
+                    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64;
+                    // Settle a Claimed attempt that stopped progressing: its
+                    // retirement is the only thing keeping the completion
+                    // barrier closed (run26: 4 accepted + 1 claimed forever).
+                    let overdue = program.tasks.values().find_map(|task| {
+                        if !crate::host::host_backend::claimed_attempt_overdue(
+                            &task.status,
+                            task.claimed_at_ms,
+                            now_ms,
+                        ) {
+                            return None;
+                        }
+                        let execution = task
+                            .claim_execution_id
+                            .clone()
+                            .or_else(|| task.active_attempts.keys().next().cloned())?;
+                        Some((task.task_id.clone(), execution))
+                    });
+                    if let Some((task_ref, execution_id)) = overdue {
+                        let envelope = harness_contract::agent_action::AgentActionEnvelope {
+                            action_id: format!(
+                                "runtime-claimed-settlement:{program_id}:{task_ref}:{execution_id}"
+                            ),
+                            actor: crate::agentic::execution::dispatch::agentic_supervisor_actor(
+                                &program,
+                                Some(execution_id.clone()),
+                            ),
+                            expected_revision: Some(program.revision),
+                            action: harness_contract::agent_action::AgentAction::TaskAttemptFail(
+                                harness_contract::agent_action::TaskAttemptFailInput {
+                                    task_ref,
+                                    execution_id,
+                                    mode: harness_contract::agent_action::AgentAttemptMode::Execute,
+                                    reason: "attempt_unconfirmed: the claimed attempt exceeded the bounded lifecycle window without submitting or exiting".to_string(),
+                                    retryable: false,
+                                },
+                            ),
+                        };
+                        match services.submit_runtime_supervisor_action(&envelope).await {
+                            Ok(observation)
+                                if observation.status
+                                    == harness_contract::agent_action::AgentActionStatus::Applied =>
+                            {
+                                continue;
+                            }
+                            Ok(observation) => {
+                                tracing::warn!(
+                                    error = ?observation.error,
+                                    "claimed-attempt settlement was rejected; keeping the durable state"
+                                );
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "claimed-attempt settlement failed");
+                            }
+                        }
+                    }
                     let statuses = program
                         .tasks
                         .values()

@@ -5242,7 +5242,7 @@ const REVIEW_WAIT_BOUND_MS: u64 = 180_000;
 /// A Claimed Task whose attempt has not submitted or exited within the bound is
 /// an unconfirmed lifecycle, not live work. The idle supervisor will use this
 /// predicate to settle it through the existing attempt-failure reducer.
-pub(super) fn claimed_attempt_overdue(
+pub(crate) fn claimed_attempt_overdue(
     status: &crate::AgenticTaskStatus,
     claimed_at_ms: Option<u64>,
     now_ms: u64,
