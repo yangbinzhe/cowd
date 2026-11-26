@@ -675,13 +675,23 @@ pub(crate) fn decode_persisted_tool_batch_value(
     // it: the reserved run failed because three call sites invoked the inline
     // decoder directly on a v59 referenced payload. A missing store fails
     // closed; inline payloads keep their exact bytes and path.
-    if is_persisted_batch_ref(payload) {
-        return decode_persisted_batch_ref_value(
+    let mut value = if is_persisted_batch_ref(payload) {
+        decode_persisted_batch_ref_value(
             payload,
             &crate::host::resolve_tool_batch_body_global,
-        );
+        )?
+    } else {
+        decode_persisted_batch_value(payload, PersistedBatchKind::Normal)?
+    };
+    // v59 tool-catalog pointers live inside the Step snapshots this batch
+    // carries; every reader reaches them through this one decoder.
+    if !crate::runtime_event_store::tools_ref::expand_tools_refs(&mut value) {
+        return Err(serde_json::Error::io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "tool catalog pointer is not resolvable",
+        )));
     }
-    decode_persisted_batch_value(payload, PersistedBatchKind::Normal)
+    Ok(value)
 }
 
 /// Mixed-format decode for every caller that holds a durable payload_ref:

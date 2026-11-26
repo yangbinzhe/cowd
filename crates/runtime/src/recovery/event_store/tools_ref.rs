@@ -64,7 +64,13 @@ pub(crate) fn tools_refs_write_enabled() -> bool {
 /// pointer: callers must fail closed instead of handing out a payload whose
 /// Step snapshots silently lack their tool catalogs.
 pub(crate) fn expand_event_tools(event: &mut crate::DurableRuntimeEvent) -> bool {
-    decode_tools_refs(&mut event.payload, &resolve_tools_body_global)
+    expand_tools_refs(&mut event.payload)
+}
+
+/// Expand tool-catalog pointers in one value through the process content plane.
+/// Callers must fail closed when this returns false.
+pub(crate) fn expand_tools_refs(value: &mut serde_json::Value) -> bool {
+    decode_tools_refs(value, &resolve_tools_body_global)
 }
 
 pub(crate) fn resolve_tools_body_global(sha256: &str, bytes: u64) -> Option<Vec<u8>> {

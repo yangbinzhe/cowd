@@ -6200,7 +6200,18 @@ pub(crate) fn referenced_tool_batch_payload(
     origin_key: &str,
 ) -> Option<String> {
     use sha2::Digest;
-    let bytes = serde_json::to_vec(value).ok()?;
+    let mut encoded = value.clone();
+    // v59: tool catalogs inside Step snapshots become content-plane pointers
+    // before the body is hashed and published; the canonical batch decoder
+    // expands them again for every reader.
+    if crate::runtime_event_store::tools_ref::tools_refs_write_enabled() {
+        crate::runtime_event_store::tools_ref::encode_tools_refs_with_global_store(
+            &mut encoded,
+            origin_stream,
+            origin_key,
+        );
+    }
+    let bytes = serde_json::to_vec(&encoded).ok()?;
     let sha256 = format!("sha256:{:x}", sha2::Sha256::digest(&bytes));
     let origin = crate::PreparedArtifactOrigin::EventBody {
         stream_id: origin_stream.to_string(),
