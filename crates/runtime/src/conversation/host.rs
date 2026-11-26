@@ -6018,6 +6018,30 @@ pub(crate) fn decode_tool_batch_with_refs(
     decode_persisted_batch_calls(value)
 }
 
+/// v59 resolver for compact tool-batch bodies: the artifact repository keeps
+/// small objects in `compact_body`, addressed by the content sha (hex). A body
+/// that landed in Blob tier (or whose extent disagrees) resolves to None, and
+/// the caller must keep the inline format instead.
+pub(crate) fn resolve_tool_batch_body_compact(
+    store: &crate::ArtifactStore,
+    sha256: &str,
+    decoded_bytes: u64,
+) -> Option<Vec<u8>> {
+    // The repository keys objects by the full `sha256:<hex>` identity; older
+    // callers may hand over the bare hex, so accept both spellings.
+    let record = store
+        .repository()
+        .object(sha256)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            let hex = sha256.strip_prefix("sha256:").unwrap_or(sha256);
+            store.repository().object(hex).ok().flatten()
+        })?;
+    let body = record.compact_body?;
+    (body.len() as u64 == decoded_bytes).then_some(body)
+}
+
 fn decode_persisted_batch_calls(
     value: serde_json::Value,
 ) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
@@ -9695,5 +9719,50 @@ mod mixed_tool_batch_reader_tests {
             decode_tool_batch_with_refs(&referenced, &|_, _| Some(bytes.clone())).unwrap();
         assert!(calls.is_empty() && !continuation);
         assert!(decode_tool_batch_with_refs(&referenced, &|_, _| None).is_err());
+    }
+
+    #[test]
+    fn a_published_compact_body_resolves_through_the_reference_reader() {
+        let root = std::env::temp_dir().join(format!(
+            "cowd-batch-ref-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = crate::ArtifactStore::for_test_default(&root);
+        let value = serde_json::json!({
+            "session_id": "session-ref",
+            "calls": [],
+            "continue_with_tool_batch": false
+        });
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let sha = format!("sha256:{:x}", sha2::Sha256::digest(&bytes));
+        let origin = crate::PreparedArtifactOrigin::EventBody {
+            stream_id: "agentic-graph:fixture".into(),
+            idempotency_key: "fixture-key".into(),
+            kind: "tool_batch_body".into(),
+        };
+        store
+            .write_pre_pinned_blocking(
+                "session:session-ref",
+                &format!("tool-batch-body:{sha}"),
+                &bytes,
+                &origin,
+            )
+            .expect("publish compact body");
+
+        let envelope = crate::step_snapshot::referenced_tool_batch_envelope(
+            "session-ref", bytes.len() as u64, &sha,
+        )
+        .unwrap();
+        let (calls, continuation) = decode_tool_batch_with_refs(&envelope, &|sha, bytes| {
+            resolve_tool_batch_body_compact(&store, sha, bytes)
+        })
+        .unwrap();
+        assert!(calls.is_empty() && !continuation);
+        // A wrong extent never resolves, so the writer keeps the inline copy.
+        assert!(resolve_tool_batch_body_compact(&store, &sha, bytes.len() as u64 + 1).is_none());
     }
 }

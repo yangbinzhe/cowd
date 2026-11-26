@@ -746,6 +746,21 @@ pub(crate) const PERSISTED_BATCH_REF_KIND: &str = "cowd_tool_batch_ref_v1";
 /// Resolve one referenced tool-batch body. The resolver must return the exact
 /// decoded JSON bytes; this function re-checks size, digest and Session so a
 /// wrong or truncated reference can never become tool input.
+/// Build the referenced-batch envelope for a body that the caller already
+/// published into the content store under this exact digest/extent.
+pub(crate) fn referenced_tool_batch_envelope(
+    session_id: &str,
+    decoded_bytes: u64,
+    sha256: &str,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&serde_json::json!({
+        "kind": PERSISTED_BATCH_REF_KIND,
+        "session_id": session_id,
+        "decoded_bytes": decoded_bytes,
+        "sha256": sha256,
+    }))
+}
+
 /// Cheap shape check for the referenced-batch envelope (tolerant: a payload
 /// that is not strict JSON is simply not a ref and follows the inline path).
 pub(crate) fn is_persisted_batch_ref(payload: &str) -> bool {
