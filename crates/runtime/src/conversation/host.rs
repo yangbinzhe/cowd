@@ -2220,6 +2220,12 @@ where
                     // System context, that it owes the original-objective
                     // review. A reopen string in Goal state alone reached no
                     // model step.
+                    tracing::info!(
+                        target: "cowd::objective_review_instruction",
+                        goal_stream_revision = goal.stream_revision,
+                        generation = ?generation,
+                        "completion reopen owes the original-objective review; instruction queued for the next model step"
+                    );
                     let item = objective_review_requirement_instruction(goal.stream_revision);
                     state.lock().await.pending_next_model_context.push(item);
                 }

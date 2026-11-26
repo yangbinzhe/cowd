@@ -72,6 +72,30 @@ print("\n== task completion actions ==")
 for line in psql("SELECT coalesce(payload->'envelope'->'action'->>'kind','(none)'), count(*) FROM runtime_events WHERE kind='agentic.action_applied' GROUP BY 1 ORDER BY 2 DESC"):
     print(line)
 
+print("\n== completion chain ==")
+for line in psql("""
+    SELECT 'objective_complete_request', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='objective_complete_request'
+    UNION ALL SELECT 'objective_review', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='objective_review'
+    UNION ALL SELECT 'goal_completed', count(*)::text FROM runtime_events WHERE kind='goal.completed'
+    UNION ALL SELECT 'completion_waiting', count(*)::text FROM runtime_events WHERE kind='goal.completion_waiting'
+    """):
+    print(line)
+print("hint: grep the run's gateway.log for cowd::completion_drive and cowd::objective_review_instruction to confirm those runtime paths fired")
+
+print("\n== phase timeline ==")
+for line in psql("""
+    SELECT kind, count(*)::text,
+           to_char(to_timestamp(min(created_at_ms)/1000.0),'HH24:MI:SS'),
+           to_char(to_timestamp(max(created_at_ms)/1000.0),'HH24:MI:SS'),
+           ((max(created_at_ms)-min(created_at_ms))/1000)::text
+    FROM runtime_events
+    WHERE kind IN ('goal.created','model.item_completed','execution.effect.intent','execution.effect.receipt',
+                   'goal.completion_waiting','agentic.action_applied','goal.completed',
+                   'conversation.turn.terminal_recorded','runtime.outcome.recorded.v1')
+    GROUP BY kind ORDER BY min(created_at_ms)
+    """):
+    print(line)
+
 print("\n== v59 refs ==")
 for line in psql("""
     SELECT 'tool_batch_ref_events', count(*)::text FROM runtime_events WHERE payload::text LIKE '%cowd_tool_batch_ref_v1%'
