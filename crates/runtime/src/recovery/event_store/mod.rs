@@ -2556,6 +2556,42 @@ impl RuntimeEventStore {
         self.commit_signal.subscribe()
     }
 
+    /// Expand a referenced Step tool catalog on one event. A pointer that
+    /// cannot be resolved is a corruption, never a payload without tools.
+    fn expand_tools_string(
+        mut event: DurableRuntimeEvent,
+    ) -> Result<DurableRuntimeEvent, String> {
+        if tools_ref::expand_event_tools(&mut event) {
+            Ok(event)
+        } else {
+            Err("step tool catalog reference unresolved".to_string())
+        }
+    }
+
+    fn expand_tools_store(
+        mut event: DurableRuntimeEvent,
+    ) -> RuntimeEventStoreResult<DurableRuntimeEvent> {
+        if tools_ref::expand_event_tools(&mut event) {
+            Ok(event)
+        } else {
+            Err(RuntimeEventStoreError::Corrupt(
+                "step tool catalog reference unresolved".to_string(),
+            ))
+        }
+    }
+
+    fn expand_tools_batches(
+        mut batches: Vec<CommittedEventBatch>,
+    ) -> RuntimeEventStoreResult<Vec<CommittedEventBatch>> {
+        for batch in &mut batches {
+            batch.events = std::mem::take(&mut batch.events)
+                .into_iter()
+                .map(Self::expand_tools_store)
+                .collect::<RuntimeEventStoreResult<Vec<_>>>()?;
+        }
+        Ok(batches)
+    }
+
     /// Highest commit cursor this store has durably published.
     #[must_use]
     pub fn commit_watermark(&self) -> u64 {
@@ -2588,7 +2624,9 @@ impl RuntimeEventStore {
         cursor: u64,
         max_commits: usize,
     ) -> RuntimeEventStoreResult<Vec<CommittedEventBatch>> {
-        self.backend.events_after_cursor(cursor, max_commits)
+        self.backend
+            .events_after_cursor(cursor, max_commits)
+            .and_then(Self::expand_tools_batches)
     }
 
     pub fn projection_scan_page(
@@ -2601,6 +2639,7 @@ impl RuntimeEventStore {
     ) -> RuntimeEventStoreResult<RuntimeProjectionScanPage> {
         self.backend
             .projection_scan_page(cursor, interest, max_commits, max_events, max_bytes)
+            .and_then(|page| Self::expand_tools_batches(page.batches).map(|batches| RuntimeProjectionScanPage { batches, ..page }))
     }
 
     #[must_use]
@@ -2762,6 +2801,7 @@ impl RuntimeEventStore {
     ) -> RuntimeEventStoreResult<Option<RuntimeEventRecord>> {
         self.backend
             .event_by_idempotency_key(stream_id, idempotency_key)
+            .and_then(|event| event.map(Self::expand_tools_store).transpose())
     }
 
     pub fn bounded_event_by_idempotency_key(
@@ -2783,7 +2823,11 @@ impl RuntimeEventStore {
 
     pub fn list_stream(&self, stream_id: &str) -> Result<Vec<DurableRuntimeEvent>, String> {
         tracing::trace!(stream_id, "reading complete Runtime event stream");
-        self.backend.list_stream(stream_id)
+        self.backend
+            .list_stream(stream_id)?
+            .into_iter()
+            .map(Self::expand_tools_string)
+            .collect()
     }
 
     pub fn list_stream_page_desc(
@@ -2792,7 +2836,11 @@ impl RuntimeEventStore {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
-        self.backend.list_stream_page_desc(stream_id, limit, offset)
+        self.backend
+            .list_stream_page_desc(stream_id, limit, offset)?
+            .into_iter()
+            .map(Self::expand_tools_string)
+            .collect()
     }
 
     pub fn stream_event_count(&self, stream_id: &str) -> Result<usize, String> {
@@ -3007,14 +3055,20 @@ impl RuntimeEventStore {
     }
 
     pub fn all_events(&self, limit: usize) -> Result<Vec<DurableRuntimeEvent>, String> {
-        self.backend.all_events(limit)
+        self.backend
+            .all_events(limit)?
+            .into_iter()
+            .map(Self::expand_tools_string)
+            .collect()
     }
 
     pub fn latest_for_stream(
         &self,
         stream_id: &str,
     ) -> Result<Option<DurableRuntimeEvent>, String> {
-        self.backend.latest_for_stream(stream_id)
+        self.backend
+            .latest_for_stream(stream_id)
+            .and_then(|event| event.map(Self::expand_tools_string).transpose())
     }
 
     pub fn latest_for_stream_kind(
@@ -3022,7 +3076,9 @@ impl RuntimeEventStore {
         stream_id: &str,
         kind: &str,
     ) -> Result<Option<DurableRuntimeEvent>, String> {
-        self.backend.latest_for_stream_kind(stream_id, kind)
+        self.backend
+            .latest_for_stream_kind(stream_id, kind)
+            .and_then(|event| event.map(Self::expand_tools_string).transpose())
     }
 
     pub fn enqueue_session_terminal(

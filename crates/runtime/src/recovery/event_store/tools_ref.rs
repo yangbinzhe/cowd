@@ -40,6 +40,20 @@ pub(crate) fn resolve_compact_body(
     (body.len() as u64 == bytes).then_some(body)
 }
 
+/// Runtime-side write gate. Off by default until every read wrapper expands
+/// catalogs; enabling early would let a raw pointer reach a reader that does
+/// not know it and lose `tools` silently.
+pub(crate) fn tools_refs_write_enabled() -> bool {
+    std::env::var_os("COWD_TOOLS_REFS").is_some()
+}
+
+/// Expand one event payload in place. Returning false means an unresolvable
+/// pointer: callers must fail closed instead of handing out a payload whose
+/// Step snapshots silently lack their tool catalogs.
+pub(crate) fn expand_event_tools(event: &mut crate::DurableRuntimeEvent) -> bool {
+    decode_tools_refs(&mut event.payload, &resolve_tools_body_global)
+}
+
 pub(crate) fn resolve_tools_body_global(sha256: &str, bytes: u64) -> Option<Vec<u8>> {
     let store = TOOLS_BODY_STORE.get()?.upgrade()?;
     resolve_compact_body(&store, sha256, bytes)
