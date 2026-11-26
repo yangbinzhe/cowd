@@ -812,21 +812,6 @@ enum PinnedEventProjection {
     ReadDelivery,
 }
 
-fn pinned_events(
-    store: &RuntimeEventStore,
-    source: &str,
-    sources: &mut std::collections::BTreeMap<String, u64>,
-    since_cursor: u64,
-) -> Result<Vec<crate::DurableRuntimeEvent>, String> {
-    pinned_stream_events(
-        store,
-        source,
-        sources,
-        since_cursor,
-        PinnedEventProjection::Effects,
-    )
-}
-
 fn pinned_stream_events(
     store: &RuntimeEventStore,
     source: &str,
@@ -8826,7 +8811,7 @@ mod tests {
 
         let mut sources = std::collections::BTreeMap::new();
         let effects =
-            pinned_events(&store, "session:review-control-plan", &mut sources, 0).unwrap();
+            pinned_stream_events(&store, "session:review-control-plan", &mut sources, 0, PinnedEventProjection::Effects).unwrap();
         let kept = effects
             .iter()
             .filter(|event| event.kind == "tool.execution_plan.created")
@@ -11087,7 +11072,7 @@ mod tests {
         actual.sort();
         expected.sort();
         assert_eq!(actual, expected);
-        let effects = pinned_events(&store, source, &mut sources, 0).unwrap();
+        let effects = pinned_stream_events(&store, source, &mut sources, 0, PinnedEventProjection::Effects).unwrap();
         assert_eq!(effects.len(), 43);
         assert!(effects
             .iter()

@@ -42,7 +42,7 @@ fn own791_proof_validates_old_read_headers_before_cursor_and_read_projection() {
         append_index(&store, source, position, 1);
     }
     let mut cuts = BTreeMap::new();
-    assert!(pinned_events(&store, source, &mut cuts, u64::MAX)
+    assert!(pinned_stream_events(&store, source, &mut cuts, u64::MAX, PinnedEventProjection::Effects)
         .unwrap()
         .is_empty());
     let error = pinned_stream_events(
