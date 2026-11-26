@@ -33,6 +33,7 @@ thread_local! {
 }
 
 pub(crate) mod content;
+pub(crate) mod tools_ref;
 pub(crate) mod tool_digest;
 mod ports;
 pub use content::QuiescedContentRoots;
