@@ -73,6 +73,15 @@ pub(crate) fn expand_tools_refs(value: &mut serde_json::Value) -> bool {
     decode_tools_refs(value, &resolve_tools_body_global)
 }
 
+/// Same expansion with an explicit content-plane resolver (batch decoders pass
+/// the store they already hold; production uses the process tools store).
+pub(crate) fn expand_tools_refs_with(
+    value: &mut serde_json::Value,
+    resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
+) -> bool {
+    decode_tools_refs(value, resolve)
+}
+
 pub(crate) fn resolve_tools_body_global(sha256: &str, bytes: u64) -> Option<Vec<u8>> {
     let store = TOOLS_BODY_STORE.get()?.upgrade()?;
     resolve_compact_body(&store, sha256, bytes)

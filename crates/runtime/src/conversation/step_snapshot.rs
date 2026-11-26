@@ -675,23 +675,10 @@ pub(crate) fn decode_persisted_tool_batch_value(
     // it: the reserved run failed because three call sites invoked the inline
     // decoder directly on a v59 referenced payload. A missing store fails
     // closed; inline payloads keep their exact bytes and path.
-    let mut value = if is_persisted_batch_ref(payload) {
-        decode_persisted_batch_ref_value(
-            payload,
-            &crate::host::resolve_tool_batch_body_global,
-        )?
-    } else {
-        decode_persisted_batch_value(payload, PersistedBatchKind::Normal)?
-    };
-    // v59 tool-catalog pointers live inside the Step snapshots this batch
-    // carries; every reader reaches them through this one decoder.
-    if !crate::runtime_event_store::tools_ref::expand_tools_refs(&mut value) {
-        return Err(serde_json::Error::io(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "tool catalog pointer is not resolvable",
-        )));
-    }
-    Ok(value)
+    decode_persisted_tool_batch_value_with(
+        payload,
+        &crate::host::resolve_tool_batch_body_global,
+    )
 }
 
 /// Mixed-format decode for every caller that holds a durable payload_ref:
@@ -710,11 +697,20 @@ pub(crate) fn decode_persisted_tool_batch_value_with(
     payload: &str,
     resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
 ) -> Result<serde_json::Value, serde_json::Error> {
-    if is_persisted_batch_ref(payload) {
-        decode_persisted_batch_ref_value(payload, resolve)
+    let mut value = if is_persisted_batch_ref(payload) {
+        decode_persisted_batch_ref_value(payload, resolve)?
     } else {
-        decode_persisted_tool_batch_value(payload)
+        decode_persisted_batch_value(payload, PersistedBatchKind::Normal)?
+    };
+    // v59 tool-catalog pointers live inside the Step snapshots this batch
+    // carries; every reader reaches them through this one decoder.
+    if !crate::runtime_event_store::tools_ref::expand_tools_refs_with(&mut value, resolve) {
+        return Err(serde_json::Error::io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "tool catalog pointer is not resolvable",
+        )));
     }
+    Ok(value)
 }
 
 #[cfg(feature = "test-fixtures")]
@@ -2259,5 +2255,57 @@ mod batch_ref_tests {
         assert_eq!(resolved, value);
         let inline = encode_persisted_tool_batch(&value).unwrap();
         assert_eq!(decode_persisted_tool_batch_value_any(&inline).unwrap(), value);
+    }
+
+    #[test]
+    fn canonical_batch_decode_expands_tool_catalog_pointers() {
+        let root = std::env::temp_dir().join(format!(
+            "cowd-tools-ref-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let store = crate::ArtifactStore::for_test_default(&root);
+        let tools = serde_json::json!([{"name":"read_file","description":"read"}]);
+        let tools_bytes = serde_json::to_vec(&tools).unwrap();
+        let tools_sha = format!("sha256:{:x}", { use sha2::Digest; sha2::Sha256::digest(&tools_bytes) });
+        store.write_pre_pinned_blocking(
+            "session:tools-catalog",
+            &format!("step-tools:{tools_sha}"),
+            &tools_bytes,
+            &crate::PreparedArtifactOrigin::EventBody {
+                stream_id: "session:s".into(), idempotency_key: "k".into(), kind: "step_tools".into(),
+            },
+        ).unwrap();
+        let batch = serde_json::json!({
+            "session_id": "s",
+            "calls": [],
+            "step_snapshots": { "step-1": {
+                "contract_version": 1,
+                "catalog_digest": "digest",
+                "__cowd_tools_ref__": { "sha256": tools_sha, "bytes": tools_bytes.len() }
+            }},
+            "continue_with_tool_batch": false
+        });
+        let bytes = serde_json::to_vec(&batch).unwrap();
+        let sha = format!("sha256:{:x}", { use sha2::Digest; sha2::Sha256::digest(&bytes) });
+        store.write_pre_pinned_blocking(
+            "session:s",
+            &format!("tool-batch-body:{sha}"),
+            &bytes,
+            &crate::PreparedArtifactOrigin::EventBody {
+                stream_id: "agentic-graph:fixture:tool-batch-body".into(),
+                idempotency_key: "fixture-key".into(),
+                kind: "tool_batch_body".into(),
+            },
+        ).unwrap();
+        let envelope = referenced_tool_batch_envelope("s", bytes.len() as u64, &sha).unwrap();
+        let resolved = decode_persisted_tool_batch_value_with(&envelope, &|requested, extent| {
+            crate::host::resolve_tool_batch_body_compact(&store, requested, extent)
+        })
+        .expect("batch resolves");
+        assert_eq!(resolved["step_snapshots"]["step-1"]["tools"], tools);
+        assert!(resolved["step_snapshots"]["step-1"].get("__cowd_tools_ref__").is_none());
+        // A catalog pointer that cannot be resolved fails closed.
+        assert!(decode_persisted_tool_batch_value_with(&envelope, &|_, _| None).is_err());
     }
 }
