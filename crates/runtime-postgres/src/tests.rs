@@ -4460,3 +4460,20 @@ fn activity_bindings_are_stored_once_and_hydrated_back() {
     assert_eq!(bindings, 1, "identical bindings must be stored once");
 }
 
+
+#[test]
+#[ignore = "requires an isolated COWD_TEST_POSTGRES_URL"]
+fn r671_commit_watermark_matches_durable_cursor_across_appends() {
+    let fixture = PostgresTestScope::new();
+    let backend = Arc::new(PostgresRuntimeEventStore::new(fixture.reconnect()).unwrap());
+    let store = RuntimeEventStore::from_backend(backend);
+    let initial = store.durable_commit_cursor().unwrap();
+    assert_eq!(store.commit_watermark(), initial);
+    for index in 0..3 {
+        let mut event = input("r671-watermark", RuntimeEventScope::Session, "r671.watermark");
+        event.payload = serde_json::json!({"index": index});
+        let record = store.append(event).unwrap();
+        assert_eq!(store.commit_watermark(), record.commit_cursor);
+        assert_eq!(store.durable_commit_cursor().unwrap(), store.commit_watermark());
+    }
+}
