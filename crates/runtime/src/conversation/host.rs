@@ -1985,6 +1985,10 @@ where
         let mut stall_progress = host_backend::VerifiedCollaborationProgress::default();
         let mut stalled_checks: u32 = 0;
         let mut last_completion_drive: Option<u64> = None;
+        // A completion refused for a missing user-intent review gets a bounded
+        // window. Without it a root that never publishes that review keeps the
+        // turn active until an external observation limit (run14).
+        let mut review_wait_since: Option<std::time::Instant> = None;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2156,16 +2160,30 @@ where
                     services.execution_supervisor().as_ref(), true,
                 ).await.map_err(RuntimeError::new)?;
             }
+            let review_waiting = goal.goal.waiting.as_ref().is_some_and(|wait|
+                wait.reason.contains("original_intent_review_required")
+                    || wait.reason.contains("latest review missing"));
+            if review_waiting {
+                review_wait_since.get_or_insert_with(std::time::Instant::now);
+            } else {
+                review_wait_since = None;
+            }
+            let review_wait_elapsed = review_wait_since
+                .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(180));
             if advanced || legitimate_wait || program.completion_request.is_some() {
                 stalled_checks = 0;
             } else {
                 stalled_checks = stalled_checks.saturating_add(1);
             }
-            if !legitimate_wait && program.completion_request.is_none()
-                && (stalled_checks >= turn_stall_checks_bound || budget_elapsed) {
+            if review_wait_elapsed
+                || (!legitimate_wait && program.completion_request.is_none()
+                    && (stalled_checks >= turn_stall_checks_bound || budget_elapsed)) {
                 match settle_agentic_program_stall(
                     services.as_ref(), &state, &session_id, &turn_id, &graph_id, &goal, &program,
-                    AgenticProgramStallTrigger::LoopProgress { stalled_checks, budget_elapsed },
+                    AgenticProgramStallTrigger::LoopProgress {
+                        stalled_checks,
+                        budget_elapsed: budget_elapsed || review_wait_elapsed,
+                    },
                 ).await? {
                     AgenticProgramStallOutcome::Settled => { stalled_checks = 0; }
                     AgenticProgramStallOutcome::NotBlocked => { stalled_checks = 0; continue; }
