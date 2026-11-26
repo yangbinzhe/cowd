@@ -356,7 +356,12 @@ const fn provider_admission_timeout_ms(
 }
 
 /// How many times a provider admission may expire before the turn gives up.
-const MAX_PROVIDER_ADMISSION_EXPIRY_RETRIES: usize = 16;
+///
+/// Each interactive expiry is 30s and each delegated one is 300s; sixteen
+/// expiries parked a blocked synthesis node for most of a 20-minute live
+/// evaluation window with no receipt. Four still survives a normal queue
+/// window while leaving room for the bounded provider retries to matter.
+const MAX_PROVIDER_ADMISSION_EXPIRY_RETRIES: usize = 4;
 
 /// Wait for one Provider slot, re-queuing an expired wait instead of failing
 /// the turn.
