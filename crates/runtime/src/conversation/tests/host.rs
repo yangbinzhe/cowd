@@ -743,6 +743,22 @@ fn same_state_owed_context_separates_mutations_reads_and_unknown_wire() {
 }
 
 #[test]
+fn framing_names_the_objective_review_route() {
+    use super::host_backend::framing_requires_objective_review;
+    let required = serde_json::json!({
+        "remaining": [{"step":"objective_review"}, {"step":"task_publish"}],
+        "blocked": null
+    });
+    assert!(framing_requires_objective_review(&required));
+    let not_required = serde_json::json!({
+        "remaining": [{"step":"task_publish"}],
+        "blocked": null
+    });
+    assert!(!framing_requires_objective_review(&not_required));
+    assert!(!framing_requires_objective_review(&serde_json::json!({})));
+}
+
+#[test]
 fn same_state_optional_review_route_is_not_an_immediate_root_mutation() {
     use super::host_backend::owed_action_context;
     let names = ["objective_review", "team_create", "task_publish", "read_ref"]

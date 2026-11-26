@@ -20,6 +20,7 @@ pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState
         prompter: SharedPrompter::none(),
         first_model_step: true,
         pending_next_model_context: Vec::new(),
+        review_wait_steps: 0,
         persistent_collaboration_context: Vec::new(),
         assistant_messages: Vec::new(),
         tool_results: Vec::new(),

@@ -2425,6 +2425,37 @@ where
                 item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
                 runtime.push_next_model_context_item(item);
             }
+            // A completion gap that names the original-objective review must be
+            // actionable on every model step, not only in a terminal wait loop:
+            // the graph supervisor runs the whole model chain before that loop
+            // observes a wait (run20 kept publishing Tasks after the reopen).
+            let review_required = request_framing
+                .as_ref()
+                .is_some_and(framing_requires_objective_review);
+            {
+                let mut state = self.state.lock().await;
+                if review_required {
+                    state.review_wait_steps = state.review_wait_steps.saturating_add(1);
+                } else {
+                    state.review_wait_steps = 0;
+                }
+            }
+            if review_required {
+                let steps = self.state.lock().await.review_wait_steps;
+                runtime.push_next_model_context_item(
+                    crate::host::objective_review_requirement_instruction(u64::from(steps)),
+                );
+                if steps >= 6 {
+                    let mut state = self.state.lock().await;
+                    if state.terminal_override.is_none() {
+                        state.terminal_override = Some((
+                            GoalCompletion::Partial,
+                            "objective review was requested by the reopened completion but no review was issued inside the bounded review window; stopping the turn instead of publishing more work".to_string(),
+                        ));
+                    }
+                    runtime.require_next_model_final_response();
+                }
+            }
             if let Some(effort) = force_reasoning_effort {
                 runtime.require_next_model_reasoning_effort(effort);
             }
@@ -5035,6 +5066,15 @@ pub(super) fn mandatory_action_tool_ids(
         return tools;
     }
     tools
+}
+
+/// The closure framing names `objective_review` exactly when a reopened
+/// completion owes the original-objective review; the per-step instruction uses
+/// the same projection the owed-action context uses.
+pub(super) fn framing_requires_objective_review(framing: &serde_json::Value) -> bool {
+    framing["remaining"].as_array().is_some_and(|entries| {
+        entries.iter().any(|entry| entry["step"] == "objective_review")
+    })
 }
 
 pub(super) fn owed_action_context(
@@ -13612,6 +13652,7 @@ mod closed_host_continuity_475_tests {
             prompter: SharedPrompter::none(),
             first_model_step: true,
             pending_next_model_context: Vec::new(),
+            review_wait_steps: 0,
             persistent_collaboration_context: Vec::new(),
             assistant_messages: Vec::new(),
             tool_results: Vec::new(),

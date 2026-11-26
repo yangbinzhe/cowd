@@ -930,6 +930,7 @@ fn prepare_turn_graph_state(
         clean_terminal_synthesis_attempted: false,
         clean_terminal_retry_attempted: false,
         terminal_failure_narration: None,
+        review_wait_steps: 0,
         consecutive_tool_failure_batches: 0,
         cold_start_failure_replans: 0,
         consecutive_low_novelty_batches: 0,
@@ -1189,7 +1190,7 @@ fn collaboration_tasks_are_concluded<'a>(
     saw_accepted
 }
 
-fn objective_review_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
+pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
     let mut item = ContextItem::new(
         format!("objective-review-required:{goal_stream_revision}"),
         ContextSourceKind::Task,
@@ -5235,6 +5236,8 @@ pub(crate) struct TurnGraphState {
     /// terminal. A local projection proves no narration call is permitted;
     /// provider output retains the exact observed attempt identity.
     terminal_failure_narration: Option<TerminalFailureNarration>,
+    /// Consecutive model steps that saw a review-required completion gap.
+    review_wait_steps: u8,
     consecutive_tool_failure_batches: usize,
     /// Any turn may receive one Runtime-owned semantic replan after
     /// consecutive tool failures with no retained evidence. This is a bounded
