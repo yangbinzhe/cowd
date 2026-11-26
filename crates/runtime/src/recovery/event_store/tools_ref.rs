@@ -51,9 +51,12 @@ pub(crate) fn tools_refs_write_enabled() -> bool {
     {
         std::env::var_os("COWD_TOOLS_REFS").is_some()
     }
+    // Opt-in until a live run proves the pointer path end-to-end. Catalog
+    // refs are a storage optimization, not a liveness requirement, so the
+    // certification run must not risk an unvalidated reader on them.
     #[cfg(not(test))]
     {
-        std::env::var_os("COWD_TOOLS_REFS_DISABLED").is_none()
+        std::env::var_os("COWD_TOOLS_REFS").is_some()
     }
 }
 

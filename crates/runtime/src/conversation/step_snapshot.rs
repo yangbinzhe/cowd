@@ -671,6 +671,16 @@ fn encode_persisted_batch(
 pub(crate) fn decode_persisted_tool_batch_value(
     payload: &str,
 ) -> Result<serde_json::Value, serde_json::Error> {
+    // Ref-awareness lives in the canonical decoder so no caller can bypass
+    // it: the reserved run failed because three call sites invoked the inline
+    // decoder directly on a v59 referenced payload. A missing store fails
+    // closed; inline payloads keep their exact bytes and path.
+    if is_persisted_batch_ref(payload) {
+        return decode_persisted_batch_ref_value(
+            payload,
+            &crate::host::resolve_tool_batch_body_global,
+        );
+    }
     decode_persisted_batch_value(payload, PersistedBatchKind::Normal)
 }
 
