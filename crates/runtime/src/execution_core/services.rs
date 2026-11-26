@@ -2932,7 +2932,7 @@ impl RuntimeServices {
                 &workspace_root,
             ))
         });
-        Ok(Self {
+        let services = Self {
             workspace_root,
             workspace_key: workspace_key.clone(),
             path_identity_resolver,
@@ -3028,7 +3028,13 @@ impl RuntimeServices {
                 crate::execution_projection::ExecutionProjectionCache::default(),
             ),
             _ephemeral_root: ephemeral_root,
-        })
+        };
+        // Install the v59 content-plane resolvers at assembly, not per turn:
+        // recovery reads events before any turn starts and must be able to
+        // expand referenced bodies and tool catalogs.
+        crate::host::install_tool_batch_body_store(&services.artifact_store);
+        crate::runtime_event_store::tools_ref::install_tools_body_store(&services.artifact_store);
+        Ok(services)
     }
 
     /// A settled callback only wakes the original durable consumer. The reactor
