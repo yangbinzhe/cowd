@@ -2340,7 +2340,12 @@ impl RuntimeEventStore {
         );
         #[cfg(test)]
         if result.is_ok() { self.after_test_read(stream_id, "list_stream_after"); }
-        result
+        result.and_then(|events| {
+            events
+                .into_iter()
+                .map(Self::expand_tools_string)
+                .collect()
+        })
     }
 
     #[cfg(any(test, feature = "test-fixtures"))]
@@ -2354,7 +2359,16 @@ impl RuntimeEventStore {
         if request.max_events == 0 || request.max_bytes == 0 {
             return Err("Unavailable: budget exhausted before read");
         }
-        self.backend.fixture_evidence_page(request)
+        let mut page = self.backend.fixture_evidence_page(request)?;
+        let mut expanded = Vec::with_capacity(page.records.len());
+        for record in page.records {
+            expanded.push(
+                Self::expand_tools_string(record)
+                    .map_err(|_| "Corrupt: step tool catalog reference unresolved")?,
+            );
+        }
+        page.records = expanded;
+        Ok(page)
     }
 
     pub fn timeline_event_range(&self, request: &TimelineEventRangeRequest<'_>) -> Result<Option<TimelineEventRange>, String> {
@@ -2370,7 +2384,15 @@ impl RuntimeEventStore {
         &self, scope: RuntimeEventScope, identity: &str, kind: Option<&str>,
         after: Option<(u64, u32)>, through_cursor: u64, max_events: usize, max_bytes: usize,
     ) -> Result<Vec<DurableRuntimeEvent>, PositionPageError> {
-        self.backend.position_page_classified(scope, identity, kind, after, through_cursor, max_events, max_bytes)
+        self.backend
+            .position_page_classified(scope, identity, kind, after, through_cursor, max_events, max_bytes)
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect::<Result<Vec<_>, String>>()
+                    .map_err(PositionPageError::from)
+            })
     }
 
     pub fn position_page(
@@ -2383,15 +2405,22 @@ impl RuntimeEventStore {
         max_events: usize,
         max_bytes: usize,
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
-        self.backend.position_page(
-            scope,
-            identity,
-            kind,
-            after,
-            through_cursor,
-            max_events,
-            max_bytes,
-        )
+        self.backend
+            .position_page(
+                scope,
+                identity,
+                kind,
+                after,
+                through_cursor,
+                max_events,
+                max_bytes,
+            )
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect()
+            })
     }
 
     pub fn list_stream_before(
@@ -2405,7 +2434,12 @@ impl RuntimeEventStore {
             .list_stream_before(stream_id, through_sequence, max_events, max_bytes);
         #[cfg(test)]
         if result.is_ok() { self.after_test_read(stream_id, "list_stream_before"); }
-        result
+        result.and_then(|events| {
+            events
+                .into_iter()
+                .map(Self::expand_tools_string)
+                .collect()
+        })
     }
 
     pub fn count_stream_kinds(
