@@ -180,6 +180,7 @@ fn the_closure_view_never_calls_a_gap_both_open_and_closed() {
                 superseded_reason: None,
                 superseded_by: None,
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,
@@ -349,6 +350,7 @@ fn the_control_plane_requirement_is_derived_from_the_program_not_written_as_lite
             superseded_reason: None,
             superseded_by: None,
             cancel_requested_by: None,
+            cancel_requested_at_ms: None,
             cancel_reason_ref: None,
             cancel_evidence_refs: Vec::new(),
             pending_retirement: None,
@@ -674,6 +676,7 @@ fn multiple_results_do_not_create_synthesis_debt_or_discharge_goal_review() {
                 superseded_reason: None,
                 superseded_by: None,
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,
@@ -763,6 +766,15 @@ fn review_wait_transition_bounds_every_read_outcome() {
         review_wait_transition(false, false, Some(0), 180_000),
         (Some(0), false, true)
     );
+}
+
+#[test]
+fn cancellation_wait_is_measured_only_for_cancel_requested_tasks() {
+    use super::host_backend::cancellation_waited_ms;
+    use crate::AgenticTaskStatus::{CancelRequested, Claimed};
+    assert_eq!(cancellation_waited_ms(&CancelRequested, Some(1_000), 121_000), Some(120_000));
+    assert_eq!(cancellation_waited_ms(&CancelRequested, None, 121_000), None);
+    assert_eq!(cancellation_waited_ms(&Claimed, Some(1_000), 121_000), None);
 }
 
 #[test]

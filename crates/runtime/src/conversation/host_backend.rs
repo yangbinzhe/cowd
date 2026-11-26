@@ -2479,6 +2479,63 @@ where
                     }),
                 );
             }
+            // A Task that entered CancelRequested stops being schedulable, but
+            // its retirement waits for the physical attempt to exit. When that
+            // exit never arrives the completion barrier never opens (run23:
+            // one CancelRequested Task held 4 accepted Tasks until the
+            // evaluator cancelled the turn). Name it to the model and bound it.
+            let stalled_cancellations = goal_projection
+                .as_ref()
+                .and_then(|projection| projection.goal.execution_binding.as_ref())
+                .and_then(|binding| {
+                    self.services
+                        .agent_action_service()
+                        .project(&binding.agentic_program_id)
+                        .ok()
+                })
+                .map(|program| {
+                    program
+                        .tasks
+                        .values()
+                        .filter_map(|task| {
+                            cancellation_waited_ms(&task.status, task.cancel_requested_at_ms, now_ms)
+                                .filter(|waited| *waited >= CANCELLATION_RETIREMENT_NOTICE_MS)
+                                .map(|waited| (task.task_id.clone(), waited))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Some((task_id, waited_ms)) = stalled_cancellations.into_iter().next() {
+                let overdue = waited_ms >= CANCELLATION_RETIREMENT_BOUND_MS;
+                let mut item = crate::ContextItem::new(
+                    format!("stalled-cancellation:{task_id}"),
+                    crate::ContextSourceKind::Task,
+                    crate::ContextRole::Instruction,
+                    format!(
+                        "Task {task_id} has been CancelRequested for {}s and its attempt retirement is unconfirmed. {}",
+                        waited_ms / 1_000,
+                        if overdue {
+                            "The retirement window elapsed. Stop waiting: give the blocked final answer now and name this Task as the unresolved retirement."
+                        } else {
+                            "Withdraw or supersede it with truthful evidence, or repair the attempt; completion cannot be requested while it stays open."
+                        }
+                    ),
+                );
+                item.authority = crate::ContextAuthority::System;
+                item.visibility = crate::ContextVisibility::Private;
+                runtime.push_next_model_context_item(item);
+                runtime.require_next_model_tool_call();
+                if overdue {
+                    let mut state = self.state.lock().await;
+                    if state.terminal_override.is_none() {
+                        state.terminal_override = Some((
+                            GoalCompletion::Partial,
+                            format!("Task {task_id} stayed CancelRequested beyond the bounded retirement window; the turn terminates instead of waiting for an attempt that never exits"),
+                        ));
+                    }
+                    runtime.require_next_model_final_response();
+                }
+            }
             if let Some(since) = first_wait {
                 runtime.push_next_model_context_item(
                     crate::host::objective_review_requirement_instruction(since),
@@ -5133,6 +5190,21 @@ pub(super) fn mandatory_action_tool_ids(
 /// step that observed the durable wait; a model that keeps working instead is
 /// stopped there rather than idling to the evaluator's observation limit.
 const REVIEW_WAIT_BOUND_MS: u64 = 180_000;
+/// CancelRequested retirement: notify the model after this long, and take the
+/// bounded terminal after the wider bound when the attempt still has not exited.
+pub(super) fn cancellation_waited_ms(
+    status: &crate::AgenticTaskStatus,
+    cancel_requested_at_ms: Option<u64>,
+    now_ms: u64,
+) -> Option<u64> {
+    if *status != crate::AgenticTaskStatus::CancelRequested {
+        return None;
+    }
+    cancel_requested_at_ms.map(|at| now_ms.saturating_sub(at))
+}
+
+const CANCELLATION_RETIREMENT_NOTICE_MS: u64 = 120_000;
+const CANCELLATION_RETIREMENT_BOUND_MS: u64 = 300_000;
 
 pub(super) fn review_wait_deadline_reached(first_wait_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(first_wait_ms) >= REVIEW_WAIT_BOUND_MS
@@ -13120,6 +13192,7 @@ mod zero_recovery_guard_tests {
                     execution_requirements: Vec::new(),
                     expertise_hints: Vec::new(),
                     cancel_requested_by: None,
+                    cancel_requested_at_ms: None,
                     cancel_reason_ref: None,
                     cancel_evidence_refs: Vec::new(),
                     pending_retirement: None,

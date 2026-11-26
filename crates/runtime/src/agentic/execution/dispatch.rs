@@ -3097,6 +3097,7 @@ mod cohort_tests {
                 execution_requirements: Vec::new(),
                 expertise_hints: Vec::new(),
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,

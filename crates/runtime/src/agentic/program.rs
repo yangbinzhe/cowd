@@ -600,6 +600,10 @@ pub struct AgenticTaskProjection {
     pub cancel_reason_ref: Option<String>,
     #[serde(default)]
     pub cancel_evidence_refs: Vec<String>,
+    /// When the Task entered CancelRequested; bounds how long its retirement
+    /// may stay unconfirmed before the active turn must adjudicate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_retirement: Option<AgenticTaskRetirement>,
 }

@@ -393,6 +393,7 @@ pub(crate) fn apply_task_publish(
             superseded_reason: None,
             superseded_by: None,
             cancel_requested_by: None,
+            cancel_requested_at_ms: None,
             cancel_reason_ref: None,
             cancel_evidence_refs: Vec::new(),
             pending_retirement: None,
@@ -857,6 +858,14 @@ pub(crate) fn apply_task_release(
     }
 }
 
+fn cancel_transition_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
 pub(crate) fn apply_task_supersede(
     projection: &mut AgenticProgramProjection,
     envelope: &AgentActionEnvelope,
@@ -870,6 +879,7 @@ pub(crate) fn apply_task_supersede(
             task.cancel_requested_by = Some(envelope.actor.actor_id.clone());
             task.cancel_reason_ref = None;
             task.cancel_evidence_refs.clone_from(&input.evidence_refs);
+            task.cancel_requested_at_ms = Some(cancel_transition_now_ms());
         } else {
             task.status = AgenticTaskStatus::Superseded;
         }
@@ -929,6 +939,7 @@ pub(crate) fn apply_task_withdraw(
             task.cancel_requested_by = Some(envelope.actor.actor_id.clone());
             task.cancel_reason_ref = Some(input.reason_ref.clone());
             task.cancel_evidence_refs.clone_from(&input.evidence_refs);
+            task.cancel_requested_at_ms = Some(cancel_transition_now_ms());
         } else {
             task.status = AgenticTaskStatus::Withdrawn;
             task.claimant = None;
@@ -1353,6 +1364,7 @@ mod tests {
                 superseded_reason: None,
                 superseded_by: None,
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,
@@ -1421,6 +1433,7 @@ mod tests {
                 superseded_reason: None,
                 superseded_by: None,
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,
@@ -1525,6 +1538,7 @@ mod tests {
                 execution_requirements: Vec::new(),
                 expertise_hints: Vec::new(),
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,
@@ -1596,6 +1610,7 @@ mod tests {
                 execution_requirements: Vec::new(),
                 expertise_hints: Vec::new(),
                 cancel_requested_by: None,
+                cancel_requested_at_ms: None,
                 cancel_reason_ref: None,
                 cancel_evidence_refs: Vec::new(),
                 pending_retirement: None,
@@ -1670,6 +1685,7 @@ mod tests {
             execution_requirements: Vec::new(),
             expertise_hints: Vec::new(),
             cancel_requested_by: None,
+            cancel_requested_at_ms: None,
             cancel_reason_ref: None,
             cancel_evidence_refs: Vec::new(),
             pending_retirement: None,
@@ -1742,6 +1758,7 @@ mod tests {
             superseded_reason: None,
             superseded_by: None,
             cancel_requested_by: None,
+            cancel_requested_at_ms: None,
             cancel_reason_ref: None,
             cancel_evidence_refs: Vec::new(),
             pending_retirement: None,
@@ -1873,6 +1890,7 @@ mod post_state_tests {
             superseded_reason: None,
             superseded_by: None,
             cancel_requested_by: None,
+            cancel_requested_at_ms: None,
             cancel_reason_ref: None,
             cancel_evidence_refs: Vec::new(),
             pending_retirement: None,
@@ -2366,6 +2384,7 @@ mod dispatch_fence_tests {
             superseded_reason: None,
             superseded_by: None,
             cancel_requested_by: None,
+            cancel_requested_at_ms: None,
             cancel_reason_ref: None,
             cancel_evidence_refs: Vec::new(),
             pending_retirement: None,
