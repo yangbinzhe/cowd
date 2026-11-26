@@ -2845,8 +2845,13 @@ impl RuntimeEventStore {
         through: u64,
         max_bytes: usize,
     ) -> RuntimeEventStoreResult<RuntimeBoundedEventLookup> {
-        self.backend.bounded_event_by_idempotency_key(stream, key, through, max_bytes)
-    }
+        self.backend
+            .bounded_event_by_idempotency_key(stream, key, through, max_bytes)
+            .and_then(|lookup| match lookup {
+                RuntimeBoundedEventLookup::Record { record, encoded_bytes } => Self::expand_tools_store(*record)
+                    .map(|record| RuntimeBoundedEventLookup::Record { record: Box::new(record), encoded_bytes }),
+                other => Ok(other),
+            })    }
 
     pub fn stream_revision(&self, stream_id: &str) -> RuntimeEventStoreResult<u64> {
         let result = self.backend.stream_revision(stream_id);
@@ -2889,7 +2894,12 @@ impl RuntimeEventStore {
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
         self.backend
             .execution_events_for_session(session_id, after_position, limit)
-    }
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect()
+            })    }
 
     pub fn events_for_root_execution(
         &self,
@@ -2899,7 +2909,12 @@ impl RuntimeEventStore {
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
         self.backend
             .events_for_root_execution(root_execution_id, after_position, limit)
-    }
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect()
+            })    }
 
     pub fn events_for_root_execution_kind(
         &self,
@@ -2910,7 +2925,12 @@ impl RuntimeEventStore {
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
         self.backend
             .events_for_root_execution_kind(root_execution_id, kind, after_position, limit)
-    }
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect()
+            })    }
 
     pub fn events_for_activity(
         &self,
@@ -2920,15 +2940,26 @@ impl RuntimeEventStore {
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
         self.backend
             .events_for_activity(activity_id, after_position, limit)
-    }
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect()
+            })    }
 
     pub fn list_scope(
         &self,
         scope: RuntimeEventScope,
         limit: usize,
     ) -> Result<Vec<DurableRuntimeEvent>, String> {
-        self.backend.list_scope(scope, limit)
-    }
+        self.backend
+            .list_scope(scope, limit)
+            .and_then(|events| {
+                events
+                    .into_iter()
+                    .map(Self::expand_tools_string)
+                    .collect()
+            })    }
 
     pub fn list_scope_page_asc(
         &self,
