@@ -2040,6 +2040,65 @@ where
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=drive_begin");
         }
+        // Completion must not depend on the root taking another model step:
+        // when every Task is concluded the graph can idle waiting for a drive
+        // that only a model step would have issued (run25 ended with 4 accepted
+        // + 2 terminal-blocked Tasks and no completion request).
+        {
+            let services = Arc::downgrade(&services);
+            let state = Arc::downgrade(&state);
+            let session_id = session_id.clone();
+            let turn_id = turn_ref.clone();
+            let graph_id = registered.id.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    let (Some(services), Some(state)) = (services.upgrade(), state.upgrade()) else {
+                        break;
+                    };
+                    let program_id = harness_contract::agent_action::program_id_for_objective(
+                        &harness_contract::agent_action::root_objective_id(&session_id, &turn_id),
+                    );
+                    let Ok(program) = services.agent_action_service().project(&program_id) else {
+                        continue;
+                    };
+                    let statuses = program
+                        .tasks
+                        .values()
+                        .map(|task| (task.terminal_note.is_some(), &task.status))
+                        .collect::<Vec<_>>();
+                    let goal_waiting = services
+                        .goal_store()
+                        .projection(&format!("goal:{graph_id}"))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|goal| goal.goal.waiting.is_some());
+                    let needs_drive = collaboration_tasks_are_concluded(statuses.into_iter())
+                        && program.completion_request.is_none()
+                        && program.objective_verdict.is_none()
+                        && !goal_waiting;
+                    if !needs_drive {
+                        continue;
+                    }
+                    let already = {
+                        let state = state.lock().await;
+                        state.completion_drive_revision == Some(program.revision)
+                    };
+                    if already {
+                        continue;
+                    }
+                    {
+                        state.lock().await.completion_drive_revision = Some(program.revision);
+                    }
+                    if let Err(error) = services
+                        .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
+                        .await
+                    {
+                        tracing::warn!(%error, "idle completion drive failed; the durable lane retries");
+                    }
+                }
+            });
+        }
         let run_result = services.execution_supervisor()
             .drive_registered(&registered.id).await.map(|(_, report)| report);
         #[cfg(test)]
