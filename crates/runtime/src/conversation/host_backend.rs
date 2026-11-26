@@ -2429,59 +2429,90 @@ where
             // actionable on every model step, not only in a terminal wait loop:
             // the graph supervisor runs the whole model chain before that loop
             // observes a wait (run20 kept publishing Tasks after the reopen).
-            let mut review_required = request_framing
+            let goal_id = format!("goal:{}", ticket.graph_id);
+            let goal_projection = self.services.goal_store().projection(&goal_id).ok().flatten();
+            let durable_review_wait = goal_projection
                 .as_ref()
-                .is_some_and(framing_requires_objective_review);
-            if !review_required {
-                // The framing is re-rendered from the bound Goal, but a step
-                // whose goal-state item was drained earlier can lack it. Read
-                // the durable wait itself: a `completion_gap` wait that names
-                // the original-objective review is the same obligation.
-                let goal_id = format!("goal:{}", ticket.graph_id);
-                review_required = self.services.goal_store().projection(&goal_id).ok().flatten()
-                    .and_then(|state| state.goal.waiting)
-                    .is_some_and(|wait| {
-                        wait.reason_code == "completion_gap"
-                            && (wait.reason.contains("original_intent_review_required")
-                                || wait.reason.contains("criterion_review_required"))
-                    });
-            }
+                .and_then(|projection| projection.goal.waiting.as_ref())
+                .is_some_and(|wait| {
+                    wait.reason_code == "completion_gap"
+                        && (wait.reason.contains("original_intent_review_required")
+                            || wait.reason.contains("criterion_review_required"))
+                });
+            let review_required = request_framing
+                .as_ref()
+                .is_some_and(framing_requires_objective_review)
+                || durable_review_wait;
+            let waiting_cleared = goal_projection
+                .as_ref()
+                .is_some_and(|projection| projection.goal.waiting.is_none());
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            let mut first_wait = None;
+            let mut began_waiting = false;
             {
                 let mut state = self.state.lock().await;
                 if review_required {
-                    state.review_wait_steps = state.review_wait_steps.saturating_add(1);
-                } else {
-                    state.review_wait_steps = 0;
+                    if state.review_wait_since_ms.is_none() {
+                        state.review_wait_since_ms = Some(now_ms);
+                        began_waiting = true;
+                    }
+                    first_wait = state.review_wait_since_ms;
+                } else if waiting_cleared {
+                    state.review_wait_since_ms = None;
                 }
             }
-            if review_required {
-                let steps = self.state.lock().await.review_wait_steps;
-                if steps == 1 {
-                    runtime.append_execution_runtime_event(
-                        crate::RuntimeEventScope::Tool,
-                        "model.review_required",
-                        Some("review_required".to_string()),
-                        vec![crate::RuntimeEventRef {
-                            kind: "execution_node".to_string(),
-                            id: ticket.node_id.clone(),
-                        }],
-                        serde_json::json!({
-                            "graph_id": ticket.graph_id,
-                            "framing_present": request_framing.is_some(),
-                            "note": "a reopened completion owes the original-objective review; the instruction is queued on every model step and the turn stops after the bounded window"
-                        }),
-                    );
-                }
-                runtime.push_next_model_context_item(
-                    crate::host::objective_review_requirement_instruction(u64::from(steps)),
+            if began_waiting {
+                runtime.append_execution_runtime_event(
+                    crate::RuntimeEventScope::Tool,
+                    "model.review_required",
+                    Some("review_required".to_string()),
+                    vec![crate::RuntimeEventRef {
+                        kind: "execution_node".to_string(),
+                        id: ticket.node_id.clone(),
+                    }],
+                    serde_json::json!({
+                        "graph_id": ticket.graph_id,
+                        "framing_present": request_framing.is_some(),
+                        "framing_remaining": request_framing.as_ref().and_then(|framing| framing["remaining"].as_array()).map_or(0, Vec::len),
+                        "note": "a reopened completion owes the original-objective review; the instruction is queued on every model step and the turn stops after the bounded window"
+                    }),
                 );
-                if steps >= 6 {
+            }
+            if let Some(since) = first_wait {
+                runtime.push_next_model_context_item(
+                    crate::host::objective_review_requirement_instruction(since),
+                );
+                // The closure view can render an empty `remaining` while the
+                // durable Goal wait still owes the review (run22 ended that way).
+                // In that state prose is not progress: make the next request
+                // take a real tool call so the model cannot idle to the
+                // observation limit.
+                runtime.require_next_model_tool_call();
+                if review_wait_deadline_reached(since, now_ms) {
                     let mut state = self.state.lock().await;
                     if state.terminal_override.is_none() {
                         state.terminal_override = Some((
                             GoalCompletion::Partial,
                             "objective review was requested by the reopened completion but no review was issued inside the bounded review window; stopping the turn instead of publishing more work".to_string(),
                         ));
+                        runtime.append_execution_runtime_event(
+                            crate::RuntimeEventScope::Tool,
+                            "model.review_required_timeout",
+                            Some("review_timeout".to_string()),
+                            vec![crate::RuntimeEventRef {
+                                kind: "execution_node".to_string(),
+                                id: ticket.node_id.clone(),
+                            }],
+                            serde_json::json!({
+                                "graph_id": ticket.graph_id,
+                                "waited_ms": now_ms.saturating_sub(since),
+                                "note": "the bounded review window elapsed; the turn terminates instead of publishing more work"
+                            }),
+                        );
                     }
                     runtime.require_next_model_final_response();
                 }
@@ -5101,6 +5132,15 @@ pub(super) fn mandatory_action_tool_ids(
 /// The closure framing names `objective_review` exactly when a reopened
 /// completion owes the original-objective review; the per-step instruction uses
 /// the same projection the owed-action context uses.
+/// The reopened-completion review has a bounded window measured from the first
+/// step that observed the durable wait; a model that keeps working instead is
+/// stopped there rather than idling to the evaluator's observation limit.
+const REVIEW_WAIT_BOUND_MS: u64 = 180_000;
+
+pub(super) fn review_wait_deadline_reached(first_wait_ms: u64, now_ms: u64) -> bool {
+    now_ms.saturating_sub(first_wait_ms) >= REVIEW_WAIT_BOUND_MS
+}
+
 pub(super) fn framing_requires_objective_review(framing: &serde_json::Value) -> bool {
     framing["remaining"].as_array().is_some_and(|entries| {
         entries.iter().any(|entry| entry["step"] == "objective_review")
@@ -13682,7 +13722,7 @@ mod closed_host_continuity_475_tests {
             prompter: SharedPrompter::none(),
             first_model_step: true,
             pending_next_model_context: Vec::new(),
-            review_wait_steps: 0,
+            review_wait_since_ms: None,
             persistent_collaboration_context: Vec::new(),
             assistant_messages: Vec::new(),
             tool_results: Vec::new(),

@@ -743,6 +743,14 @@ fn same_state_owed_context_separates_mutations_reads_and_unknown_wire() {
 }
 
 #[test]
+fn review_wait_deadline_is_bounded() {
+    use super::host_backend::review_wait_deadline_reached;
+    assert!(!review_wait_deadline_reached(1_000, 180_999));
+    assert!(review_wait_deadline_reached(1_000, 181_000));
+    assert!(!review_wait_deadline_reached(181_000, 181_000));
+}
+
+#[test]
 fn framing_names_the_objective_review_route() {
     use super::host_backend::framing_requires_objective_review;
     let required = serde_json::json!({
