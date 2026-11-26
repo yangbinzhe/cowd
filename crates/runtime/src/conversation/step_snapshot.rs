@@ -640,7 +640,29 @@ fn encode_persisted_batch(
     let session_id = kind
         .session_id(value)
         .ok_or_else(|| persisted_batch_error("tool batch Session missing"))?;
-    let decoded = serde_json::to_vec(value)?;
+    // v59: the inline batch can carry tool-catalog pointers too, so enabling
+    // COWD_TOOLS_REFS does not silently depend on COWD_TOOL_BATCH_REFS.
+    let encoded_source = if matches!(kind, PersistedBatchKind::Normal)
+        && crate::runtime_event_store::tools_ref::tools_refs_write_enabled()
+    {
+        let mut owned = value.clone();
+        let digest = format!(
+            "{:x}",
+            {
+                use sha2::Digest;
+                sha2::Sha256::digest(serde_json::to_vec(value)?)
+            }
+        );
+        let _ = crate::runtime_event_store::tools_ref::encode_tools_refs_with_global_store(
+            &mut owned,
+            "session:inline-step-tools",
+            &format!("step-tools:{digest}"),
+        );
+        owned
+    } else {
+        value.clone()
+    };
+    let decoded = serde_json::to_vec(&encoded_source)?;
     if decoded.len() > PERSISTED_BATCH_LIMIT {
         return Err(persisted_batch_error("tool batch decoded budget exceeded"));
     }
