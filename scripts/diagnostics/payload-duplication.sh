@@ -22,3 +22,21 @@ GROUP BY kind
 ORDER BY sum(CASE WHEN copies > 1 THEN bytes - bytes / copies ELSE 0 END) DESC NULLS LAST
 LIMIT 15;
 SQL
+
+echo
+echo 'nested tool_batch zlib bodies (payload_ref.sha256):'
+psql "$COWD_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 <<'SQL'
+WITH bodies AS (
+  SELECT (payload->'ticket'->>'payload_ref')::jsonb->>'sha256' AS sha,
+         ((payload->'ticket'->>'payload_ref')::jsonb->>'decoded_bytes')::bigint AS bytes
+  FROM runtime_events
+  WHERE payload->'ticket'->>'payload_ref' LIKE '%cowd_tool_batch_zlib_v1%'
+), per_sha AS (
+  SELECT sha, count(*) AS copies, max(bytes) AS bytes FROM bodies GROUP BY sha
+)
+SELECT count(*) AS distinct_bodies,
+       sum(copies) AS writes,
+       pg_size_pretty(sum(bytes * copies)) AS logical_body_bytes,
+       pg_size_pretty((sum(bytes * copies) - sum(bytes))::bigint) AS redundant_body_bytes
+FROM per_sha;
+SQL
