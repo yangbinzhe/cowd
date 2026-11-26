@@ -4072,8 +4072,12 @@ fn collect_actual_acquisition_candidate(
                     }],
                 )
             })?;
-            if !scope.complete
-                || *start_line == 0
+            // v58: a scope that does not claim completeness may still carry a
+            // real partial window - that is representable evidence, not an
+            // unsupported extent. Only a zero/absent start or a preview that
+            // claims the whole body stays refused here; acceptance of the
+            // merged windows is decided later by windowed_material_covered.
+            if *start_line == 0
                 || *source_omitted && *start_line == 1 && line_count == total_lines
             {
                 return Err(crate::agentic::fact_admission::refusal(
