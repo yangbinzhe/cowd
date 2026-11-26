@@ -32,7 +32,6 @@ thread_local! {
         const { Cell::new(None) };
 }
 
-pub(crate) mod body_dedup;
 pub(crate) mod content;
 pub(crate) mod tool_digest;
 mod ports;
@@ -64,6 +63,10 @@ pub struct RuntimeEventStore {
     /// use this signal to yield during a foreground burst without reducing
     /// their idle catch-up throughput or starving indefinitely.
     last_foreground_commit_ms: AtomicU64,
+    /// v60 commit watermark: highest durable commit cursor visible to this
+    /// store, advanced on every successful append. Readers use it as a
+    /// lock-free consistency fence (group commit hinges on the same value).
+    commit_watermark: AtomicU64,
     /// Per-stream serialization for the read-revision-then-append window.
     /// One stream (for example `session:<id>`) is written by many Runtime
     /// tasks (model events, early-tool authorizations, approval grants), so
@@ -613,6 +616,7 @@ impl RuntimeEventStore {
             artifacts: OnceLock::new(),
             commit_signal,
             last_foreground_commit_ms: AtomicU64::new(0),
+            commit_watermark: AtomicU64::new(latest_cursor),
             stream_locks: StdMutex::new(std::collections::HashMap::new()),
             retained_checked_members: StdMutex::new(std::collections::BTreeMap::new()),
             #[cfg(any(test, feature = "test-fixtures"))]
@@ -2551,7 +2555,14 @@ impl RuntimeEventStore {
         self.commit_signal.subscribe()
     }
 
+    /// Highest commit cursor this store has durably published.
+    #[must_use]
+    pub fn commit_watermark(&self) -> u64 {
+        self.commit_watermark.load(Ordering::Acquire)
+    }
+
     fn publish_commit(&self, cursor: u64) {
+        self.commit_watermark.fetch_max(cursor, Ordering::AcqRel);
         if Self::current_projection_work_class().is_none() {
             self.last_foreground_commit_ms
                 .store(monotonic_elapsed_ms(), Ordering::Release);
@@ -3229,5 +3240,34 @@ mod read_fault_tests {
         assert_eq!(store.stream_revision("fault-stream").unwrap(), 0);
         assert_eq!(store.stream_revision("fault-stream").unwrap(), 1);
         assert_eq!(store.stream_revision("fault-stream").unwrap(), 1);
+    }
+}
+
+#[cfg(test)]
+mod commit_watermark_tests {
+    use super::*;
+
+    #[test]
+    fn watermark_tracks_only_durable_commits_and_never_regresses() {
+        let store = RuntimeEventStore::for_test();
+        let append = |store: &RuntimeEventStore| {
+            store
+                .append(RuntimeEventInput {
+                    stream_id: "watermark-stream".into(),
+                    scope: RuntimeEventScope::Program,
+                    kind: "test.watermark".into(),
+                    status: None,
+                    actor: None,
+                    refs: vec![],
+                    payload: serde_json::json!({}),
+                })
+                .unwrap()
+        };
+        assert_eq!(store.commit_watermark(), 0);
+        let first = append(&store);
+        assert_eq!(store.commit_watermark(), first.commit_cursor);
+        let second = append(&store);
+        assert!(second.commit_cursor >= first.commit_cursor);
+        assert_eq!(store.commit_watermark(), second.commit_cursor);
     }
 }
