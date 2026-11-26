@@ -2479,6 +2479,53 @@ where
                     }),
                 );
             }
+            // The completion owner must be asked from inside the model loop:
+            // the turn-level settle loop only runs after the graph supervisor
+            // returns, so run24 reached 4/4 accepted and still ended with
+            // `objective_complete_requested=false`.
+            let program_projection = goal_projection
+                .as_ref()
+                .and_then(|projection| projection.goal.execution_binding.as_ref())
+                .and_then(|binding| {
+                    self.services
+                        .agent_action_service()
+                        .project(&binding.agentic_program_id)
+                        .ok()
+                });
+            if let Some(program) = program_projection.as_ref() {
+                let statuses = program
+                    .tasks
+                    .values()
+                    .map(|task| (task.terminal_note.is_some(), &task.status))
+                    .collect::<Vec<_>>();
+                let goal_waiting = goal_projection
+                    .as_ref()
+                    .is_some_and(|projection| projection.goal.waiting.is_some());
+                if crate::host::collaboration_tasks_are_concluded(statuses.into_iter())
+                    && program.completion_request.is_none()
+                    && program.objective_verdict.is_none()
+                    && !goal_waiting
+                {
+                    let (session_id, turn_id, already_driven) = {
+                        let state = self.state.lock().await;
+                        (
+                            state.session_id.clone(),
+                            state.turn_id.clone(),
+                            state.completion_drive_revision == Some(program.revision),
+                        )
+                    };
+                    if !already_driven {
+                        self.state.lock().await.completion_drive_revision = Some(program.revision);
+                        if let Err(error) = self
+                            .services
+                            .drive_agentic_objective_completion(&session_id, &turn_id, &ticket.graph_id)
+                            .await
+                        {
+                            tracing::warn!(%error, "per-step completion drive failed; the durable lane retries");
+                        }
+                    }
+                }
+            }
             // A Task that entered CancelRequested stops being schedulable, but
             // its retirement waits for the physical attempt to exit. When that
             // exit never arrives the completion barrier never opens (run23:
@@ -13822,6 +13869,7 @@ mod closed_host_continuity_475_tests {
             first_model_step: true,
             pending_next_model_context: Vec::new(),
             review_wait_since_ms: None,
+            completion_drive_revision: None,
             persistent_collaboration_context: Vec::new(),
             assistant_messages: Vec::new(),
             tool_results: Vec::new(),

@@ -931,6 +931,7 @@ fn prepare_turn_graph_state(
         clean_terminal_retry_attempted: false,
         terminal_failure_narration: None,
         review_wait_since_ms: None,
+        completion_drive_revision: None,
         consecutive_tool_failure_batches: 0,
         cold_start_failure_replans: 0,
         consecutive_low_novelty_batches: 0,
@@ -1175,7 +1176,7 @@ enum AgenticProgramStallOutcome {
 /// note still carry work. Run18 had 4/5 accepted plus a replacement Task; run19
 /// had one Task forced Blocked by the review-round budget, so the strict
 /// `all == Accepted` test never fired in either.
-fn collaboration_tasks_are_concluded<'a>(
+pub(super) fn collaboration_tasks_are_concluded<'a>(
     tasks: impl Iterator<Item = (bool, &'a crate::AgenticTaskStatus)>,
 ) -> bool {
     let mut saw_accepted = false;
@@ -5285,6 +5286,8 @@ pub(crate) struct TurnGraphState {
     /// terminal. A local projection proves no narration call is permitted;
     /// provider output retains the exact observed attempt identity.
     terminal_failure_narration: Option<TerminalFailureNarration>,
+    /// Last Program revision for which the per-step owner asked for completion.
+    completion_drive_revision: Option<u64>,
     /// First model step (epoch ms) that saw a review-required completion gap;
     /// cleared only when the Goal wait itself disappears.
     review_wait_since_ms: Option<u64>,
