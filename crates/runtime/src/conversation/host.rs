@@ -1257,6 +1257,7 @@ where
     runtime.set_in_place_runtime_event_store(Arc::clone(services.event_store()));
     runtime.set_in_place_outcome_runtime(Arc::clone(services.outcome_service()), Arc::clone(services.outcome_projector()));
     runtime.set_in_place_artifact_store(Arc::clone(services.artifact_store()));
+    install_tool_batch_body_store(services.artifact_store());
     runtime.set_in_place_maintenance_supervisor(services.maintenance_supervisor());
     runtime.set_in_place_tool_execution_plane(Arc::clone(services.tool_execution_plane()));
     if execution_role == TurnExecutionRole::RootTurn && runtime.cowd_bus().is_none() {
@@ -6006,6 +6007,14 @@ pub(crate) fn decode_tool_batch(
 
 /// v59 mixed-format reader: a referenced body is resolved through `resolve`
 /// (digest, extent); inline zlib payloads keep decoding exactly as before.
+/// Convenience for call sites without a store handle: referenced bodies go
+/// through the process-wide content plane installed at composition.
+pub(crate) fn decode_tool_batch_with_global_refs(
+    payload: &str,
+) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
+    decode_tool_batch_with_refs(payload, &resolve_tool_batch_body_global)
+}
+
 pub(crate) fn decode_tool_batch_with_refs(
     payload: &str,
     resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
@@ -6016,6 +6025,23 @@ pub(crate) fn decode_tool_batch_with_refs(
         crate::step_snapshot::decode_persisted_tool_batch_value(payload)?
     };
     decode_persisted_batch_calls(value)
+}
+
+/// v59 process-wide body resolver for call sites that only see the durable
+/// payload text (runner/scopers/recovery). The composition root installs the
+/// one content plane serving this process; a missing/weakly-collected store
+/// resolves to None, so a referenced payload fails closed instead of guessing.
+static TOOL_BATCH_BODY_STORE: std::sync::OnceLock<
+    std::sync::Weak<crate::ArtifactStore>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn install_tool_batch_body_store(store: &std::sync::Arc<crate::ArtifactStore>) {
+    let _ = TOOL_BATCH_BODY_STORE.set(std::sync::Arc::downgrade(store));
+}
+
+pub(crate) fn resolve_tool_batch_body_global(sha256: &str, decoded_bytes: u64) -> Option<Vec<u8>> {
+    let store = TOOL_BATCH_BODY_STORE.get()?.upgrade()?;
+    resolve_tool_batch_body_compact(&store, sha256, decoded_bytes)
 }
 
 /// v59 resolver for compact tool-batch bodies: the artifact repository keeps

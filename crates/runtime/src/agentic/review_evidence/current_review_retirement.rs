@@ -228,7 +228,7 @@ fn continuation_calls_are_original(
 fn original_continuation_plans<'a>(
     payload: &str, graph: &str, events: &'a [crate::DurableRuntimeEvent],
 ) -> Option<Vec<&'a crate::DurableRuntimeEvent>> {
-    let (calls, _) = crate::host::decode_tool_batch(payload).ok()?;
+    let (calls, _) = crate::host::decode_tool_batch_with_global_refs(payload).ok()?;
     if calls.is_empty() { return None; }
     let mut selected = Vec::new();
     for call in calls {

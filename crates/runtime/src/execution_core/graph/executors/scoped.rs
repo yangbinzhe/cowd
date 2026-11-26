@@ -859,7 +859,7 @@ impl NodeExecutor for ScopedNodeExecutor {
             };
             #[cfg(feature = "test-fixtures")]
             let trace_completion = std::env::var_os("COWD_RC_TRACE_COMPLETION").is_some()
-                && crate::host::decode_tool_batch(&ticket.payload_ref).is_ok_and(|(calls, _)|
+                && crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref).is_ok_and(|(calls, _)|
                     calls.iter().any(|call| call.id == "recovery-complete" && call.name == "objective_complete_request"));
             let result = backend.execute(ticket).await;
             #[cfg(feature = "test-fixtures")]

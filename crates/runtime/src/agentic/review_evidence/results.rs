@@ -3169,7 +3169,7 @@ pub(super) fn original_tool_primary_and_index(
                     return Err("graph-bound root output original start kind conflicts".into());
                 }
                 if spec.kind == harness_contract::execution_graph::ExecutionNodeKind::ToolBatch {
-                    let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref)
+                    let (calls, _) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref)
                         .map_err(|error| error.to_string())?;
                     let mut originals = calls.iter().filter(|call| call.id == step.origin.call_id);
                     let call = originals

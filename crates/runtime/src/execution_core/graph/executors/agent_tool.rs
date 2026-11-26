@@ -154,7 +154,7 @@ pub(crate) fn no_dispatch_calls(
             refusal_event_id: None,
         }]);
     }
-    let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref)?;
+    let (calls, _) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref)?;
     let mut seen = std::collections::BTreeSet::new();
     calls
         .iter()
@@ -235,7 +235,7 @@ pub(crate) fn validate_original_call_request(
         }
         return Ok(());
     }
-    let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref)?;
+    let (calls, _) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut matched = 0usize;
     for call in calls {

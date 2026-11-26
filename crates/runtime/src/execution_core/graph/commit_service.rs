@@ -13612,7 +13612,11 @@ impl ExecutionCommitService {
         let Some(parent) = graph.parent_execution.as_ref() else {
             return Ok(None);
         };
-        let (calls, _) = crate::host::decode_tool_batch(&spec.payload_ref)?;
+        let (calls, _) = crate::host::decode_tool_batch_with_refs(&spec.payload_ref, &|sha, bytes| {
+            self.proof_artifacts.as_ref().and_then(|store| {
+                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+            })
+        })?;
         if calls.is_empty() {
             return Ok(None);
         }
@@ -14520,7 +14524,11 @@ impl ExecutionCommitService {
                             || effect_keys.get(id).is_some_and(|key| refused.contains(key)) {
                             return Err(invalid("original early read conflicts with batch evidence"));
                         }
-                        let (planned_calls, _) = crate::host::decode_tool_batch(&spec.payload_ref)?;
+                        let (planned_calls, _) = crate::host::decode_tool_batch_with_refs(&spec.payload_ref, &|sha, bytes| {
+                            self.proof_artifacts.as_ref().and_then(|store| {
+                                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+                            })
+                        })?;
                         if planned_calls.iter().filter(|planned| **planned == matching[0].call).count() != 1 {
                             return Err(invalid("original early read differs from batch call"));
                         }

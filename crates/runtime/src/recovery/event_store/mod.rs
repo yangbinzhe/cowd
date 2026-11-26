@@ -493,7 +493,7 @@ impl RuntimeEventStore {
         let selector = self.read_fault.lock().unwrap().as_ref().and_then(|fault| fault.selector.clone());
         let phase = selector.and_then(|selector| {
             if selector.graph != ticket.graph_id || selector.stream != stream || ticket.node_id.is_empty() || ticket.attempt == 0 { return None; }
-            let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref).ok()?;
+            let (calls, _) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref).ok()?;
             if calls.iter().filter(|call| call.id == selector.call).count() != 1 { return None; }
             Some(FixtureGoalReadPhase { graph: ticket.graph_id.clone(), node: ticket.node_id.clone(), attempt: ticket.attempt,
                 stream: stream.into(), call: selector.call })

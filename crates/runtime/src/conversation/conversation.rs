@@ -4103,7 +4103,7 @@ impl PendingAgentBatch {
         let already_captured = self.2;
         self.2 = true;
         if ticket.executor_kind != "tool_batch" { self.1 = None; return self; }
-        let Ok((calls, _)) = crate::host::decode_tool_batch(&ticket.payload_ref) else { self.1 = None; return self };
+        let Ok((calls, _)) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref) else { self.1 = None; return self };
         let unique = calls.iter().map(|call| call.id.as_str()).collect::<std::collections::BTreeSet<_>>();
         if !call_id.is_empty() && unique.len() == calls.len()
             && calls.iter().filter(|call| call.id == call_id).count() == 1 {

@@ -51,7 +51,7 @@ impl OriginalMemberCallCarrier {
         if ticket.executor_kind != "tool_batch" {
             return Err("original Host call set requires its ToolBatch ticket".into());
         }
-        let (original, _) = crate::host::decode_tool_batch(&ticket.payload_ref)
+        let (original, _) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref)
             .map_err(|error| error.to_string())?;
         if original != calls
             || calls.iter().filter(|call| call.id == self.original_request.tool_use_id

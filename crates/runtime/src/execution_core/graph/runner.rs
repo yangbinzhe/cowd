@@ -94,7 +94,7 @@ fn accepts_goal_revalidation(
 #[cfg(feature = "test-fixtures")]
 pub(super) fn k05_completion_trace_enabled(ticket: &NodeExecutionTicket) -> bool {
     std::env::var_os("COWD_RC_TRACE_COMPLETION").is_some()
-        && crate::host::decode_tool_batch(&ticket.payload_ref).is_ok_and(|(calls, _)| {
+        && crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref).is_ok_and(|(calls, _)| {
             calls.iter().any(|call| {
                 (call.id == "recovery-complete" && call.name == "objective_complete_request")
                     || (call.id == "d-objective-review" && call.name == "objective_review")
@@ -123,7 +123,7 @@ pub(crate) fn k05_trace_emit(line: String) {
 #[cfg(feature = "test-fixtures")]
 pub(crate) fn k05_completion_trace(ticket: &NodeExecutionTicket, stage: &'static str, revision: Option<u64>, ok: Option<bool>) {
     use sha2::{Digest, Sha256};
-    let call = if crate::host::decode_tool_batch(&ticket.payload_ref).is_ok_and(|(calls, _)|
+    let call = if crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref).is_ok_and(|(calls, _)|
         calls.iter().any(|call| call.id == "d-objective-review" && call.name == "objective_review")) {
         "d-objective-review"
     } else { "recovery-complete" };

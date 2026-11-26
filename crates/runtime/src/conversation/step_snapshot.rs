@@ -1727,7 +1727,7 @@ impl OriginalMemberCommitCapability {
         let ticket = self.admission.original_ticket()?;
         crate::execution_core::graph::validate_node_ticket_start(store, ticket, None)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
-        let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref)
+        let (calls, _) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
         let mut matching = calls.iter().filter(|call| call.id == self.original.tool_use_id);
         let call = matching.next().ok_or_else(|| RuntimeError::new("original ticket call absent"))?;
