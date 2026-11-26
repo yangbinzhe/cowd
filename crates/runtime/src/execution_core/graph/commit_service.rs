@@ -8236,8 +8236,15 @@ impl ExecutionCommitService {
             // call. The original first-effect owner and close token remain
             // required; a decoded call alone cannot authorize release.
             if ticket.executor_kind != "tool_batch" { return Err(invalid("original unbound ToolBatch owner missing")); }
-            let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref)
-                .map_err(|error| invalid(&error.to_string()))?;
+            let (calls, _) = crate::host::decode_tool_batch_with_refs(
+                &ticket.payload_ref,
+                &|sha, bytes| {
+                    self.proof_artifacts.as_ref().and_then(|store| {
+                        crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+                    })
+                },
+            )
+            .map_err(|error| invalid(&error.to_string()))?;
             let mut matches = calls.iter().filter(|call| call.id == request.tool_use_id);
             let call = matches.next().ok_or_else(|| invalid("original unbound call missing"))?;
             if matches.next().is_some() || call.binding.is_some() || call.name != request.tool_name {
@@ -9545,7 +9552,12 @@ impl ExecutionCommitService {
     ) -> Result<serde_json::Value, ExecutionCommitError> {
         let invalid = || ExecutionCommitError::InvalidCommand("original replay node fact differs".into());
         let program = replay.program_event(); let receipt = replay.receipt();
-        let (calls, _) = crate::host::decode_tool_batch(&ticket.payload_ref).map_err(|_| invalid())?;
+        let (calls, _) = crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+            self.proof_artifacts.as_ref().and_then(|store| {
+                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+            })
+        })
+        .map_err(|_| invalid())?;
         if !replay.belongs_to(&self.event_store) || replay.ticket() != ticket
             || calls.iter().filter(|call| call.id == replay.call_id()).count() != 1
             || program.scope != RuntimeEventScope::Program || program.kind != "agentic.action_applied"
