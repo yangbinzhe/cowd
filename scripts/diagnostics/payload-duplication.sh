@@ -40,3 +40,17 @@ SELECT count(*) AS distinct_bodies,
        pg_size_pretty((sum(bytes * copies) - sum(bytes))::bigint) AS redundant_body_bytes
 FROM per_sha;
 SQL
+
+echo
+echo 'nested tools arrays (payload.**.tools):'
+psql "$COWD_TEST_POSTGRES_URL" -v ON_ERROR_STOP=1 <<'SQL'
+WITH t AS (
+  SELECT jsonb_path_query(payload, '$.**.tools') AS tools FROM runtime_events
+), d AS (
+  SELECT DISTINCT tools FROM t
+)
+SELECT count(*) AS occurrences,
+       pg_size_pretty(sum(length(tools::text))::bigint) AS logical_tools_bytes,
+       pg_size_pretty((sum(length(tools::text)) - (SELECT coalesce(sum(length(x::text)),0) FROM d x))::bigint) AS redundant_tools_bytes
+FROM t;
+SQL
