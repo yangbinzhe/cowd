@@ -4275,6 +4275,7 @@ impl AgentActionService {
             ) {
                 Ok(context) => context,
                 Err(message) => {
+                    let message = completion_rejection_guidance(&message);
                     self.record_completion_rejection(
                         &projection,
                         envelope,
@@ -8490,6 +8491,22 @@ pub(crate) const BLOCKED_EXIT_MAX_REMAINING_WORK: usize = 0;
 
 /// True when every Task is terminal, i.e. the Program can make no further
 /// progress on its own and only the model's judgement remains.
+/// A completion rejection that names a missing review must also name the tool
+/// that settles it. The gap marker alone reached the model in live runs and it
+/// cycled completion requests without ever calling `objective_review`.
+fn completion_rejection_guidance(message: &str) -> String {
+    if message.contains("original_intent_review_required")
+        || message.contains("criterion_review_required")
+    {
+        format!(
+            "{message}\n\nBefore requesting completion again, call the objective_review tool for criterion user_intent with the delivered result and durable evidence. {}",
+            super::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
+        )
+    } else {
+        message.to_string()
+    }
+}
+
 fn agentic_program_is_quiescent(projection: &AgenticProgramProjection) -> bool {
     projection
         .tasks
