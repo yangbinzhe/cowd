@@ -3102,9 +3102,15 @@ fn windowed_material_covered(
     if super::file_windows::windows_cover_total(&dependency.target.windows, total) {
         return true;
     }
+    // The window total is the whole-source size; bind the reviewer's read to
+    // that same source digest so a same-size content change cannot pass.
+    if dependency.source_bytes != 0 && dependency.source_bytes != total {
+        return false;
+    }
     reads.iter().any(|read| {
         read.content_ref == dependency.target.path.workspace_relative_path
             && read.bytes >= total
+            && read.sha256 == dependency.source_sha256
     })
 }
 
@@ -11397,20 +11403,25 @@ mod tests {
         use harness_contract::goal::{ObjectiveResultReadProof, ProofFileWindow};
         let mut dependency = actual_dependency_fixture();
         dependency.target.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
+        dependency.source_bytes = 4;
         assert!(!windowed_material_covered(&dependency, &[]));
         let read = |bytes: u64| ObjectiveResultReadProof {
             result_ref: "result".into(),
             result_kind: Default::default(),
             effect_observation_refs: Vec::new(),
             content_ref: dependency.target.path.workspace_relative_path.clone(),
-            sha256: "full-body-sha".into(),
+            sha256: dependency.source_sha256.clone(),
             bytes,
             receipt_refs: Vec::new(),
         };
         // A shorter reviewer read leaves the window uncovered.
         assert!(!windowed_material_covered(&dependency, &[read(3)]));
-        // The reviewer's own full-file read covers the producer's window.
+        // The reviewer's own full-file read covers the producer's window, but
+        // only when it carries the same whole-source digest.
         assert!(windowed_material_covered(&dependency, &[read(4)]));
+        let mut changed = read(4);
+        changed.sha256 = "different-body".into();
+        assert!(!windowed_material_covered(&dependency, &[changed]));
     }
 
     #[test]
