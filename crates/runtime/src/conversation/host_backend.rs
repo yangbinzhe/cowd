@@ -4777,17 +4777,14 @@ where
                             // allowed to run: only a user-requested
                             // cancellation may suppress it.
                             state.provider_block_terminal_pending = true;
-                            let mut node = dynamic_node(
-                                ticket,
-                                iteration,
-                                "provider-block-synthesize",
-                                ExecutionNodeKind::Synthesize,
-                                crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND,
-                                "inline_model",
-                            );
-                            node.executor_kind = crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND.to_string();
-                            seal_override_node_terminal_at(self.services.as_ref(), &state.session_id, &state.turn_id, &ticket.graph_id, &node, GoalCompletion::Partial, "provider-block-synthesize");
-                            (node, None)
+                            // Do not schedule a provider-dependent synthesize
+                            // node for a blocked provider: it can never earn a
+                            // canonical outcome/retirement (run28: custody for
+                            // `provider-block-synthesize` stayed unknown and the
+                            // turn failed before any narration). The precommitted
+                            // outcome replans the canonical synthesize node,
+                            // whose narration is the cached local blocked answer.
+                            return Ok(precommitted_terminal_outcome(ticket));
                         }
                         RuntimeInterventionKind::Switch => {
                             let instruction = "Runtime recovery strategy (mandatory): the prior provider path failed repeatedly. Reassess the objective from already committed goal/evidence, avoid repeating the failed transport path, reduce the next step to the smallest independently verifiable action, and state any remaining blocker explicitly.".to_string();
