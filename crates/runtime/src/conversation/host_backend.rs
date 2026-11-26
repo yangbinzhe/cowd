@@ -4557,14 +4557,16 @@ where
                                 &intervention.reason,
                                 protocol_failure_detail.as_deref().unwrap_or(&reason),
                             );
-                            if terminal_provider_route_failure {
-                                let language =
-                                    crate::conversation::user_reply_language(&state.content);
-                                state.terminal_failure_narration =
-                                    Some(TerminalFailureNarration::Local(
-                                        user_facing_blocked_answer(&blocked_reason, language),
-                                    ));
-                            }
+                            // Any Block intervention means the provider path already
+                            // failed; do not spend another provider request only to
+                            // narrate it. Cache the structured local answer so the
+                            // terminal presentation cannot depend on the same route.
+                            let language =
+                                crate::conversation::user_reply_language(&state.content);
+                            state.terminal_failure_narration =
+                                Some(TerminalFailureNarration::Local(
+                                    user_facing_blocked_answer(&blocked_reason, language),
+                                ));
                             state.terminal_override =
                                 Some((GoalCompletion::Partial, blocked_reason));
                             // The provider failure that chose this branch also
