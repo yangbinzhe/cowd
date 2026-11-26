@@ -2168,8 +2168,15 @@ where
             } else {
                 review_wait_since = None;
             }
-            let review_wait_elapsed = review_wait_since
-                .is_some_and(|since| since.elapsed() >= std::time::Duration::from_secs(180));
+            // Bounded window is tunable for fixtures that observe a shorter
+            // interval than the production default.
+            let review_wait_bound = std::env::var("COWD_COMPLETION_REVIEW_WAIT_SECS")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .map_or(180, |seconds| seconds.max(1));
+            let review_wait_elapsed = review_wait_since.is_some_and(|since| {
+                since.elapsed() >= std::time::Duration::from_secs(review_wait_bound)
+            });
             if advanced || legitimate_wait || program.completion_request.is_some() {
                 stalled_checks = 0;
             } else {
