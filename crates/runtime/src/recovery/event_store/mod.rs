@@ -32,6 +32,7 @@ thread_local! {
         const { Cell::new(None) };
 }
 
+pub(crate) mod body_dedup;
 pub(crate) mod content;
 mod ports;
 pub use content::QuiescedContentRoots;
