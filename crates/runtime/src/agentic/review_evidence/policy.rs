@@ -533,17 +533,14 @@ pub(crate) fn validate_applied_proof_for_conclusion(
         let dependencies = &snapshot.dependency_frame;
         let frame = readers.process_inputs;
         let file_is_guarded = |dependency: &ActualFileDependency| {
-            if frame.is_some_and(|frame| {
-                frame.retains_exact_file(&dependency.target, &dependency.source_sha256, None)
-            }) {
-                return true;
-            }
-            // v58 windowed evidence: a producer that acquired only part of a
-            // file is covered when the reviewer independently read the whole
-            // body (the read itself is pinned/authenticated by the same
-            // materials check below). A windowed dependency with neither the
-            // exact frame retention nor a full reviewer read stays unguarded.
-            frame.is_some() && windowed_material_covered(dependency, &proof.reads)
+            material_file_is_guarded(
+                dependency,
+                frame.is_some_and(|frame| {
+                    frame.retains_exact_file(&dependency.target, &dependency.source_sha256, None)
+                }),
+                frame.is_some(),
+                &proof.reads,
+            )
         };
         let pinned_artifact = |content: &harness_contract::context::ArtifactRef| frame.is_some_and(|frame|
             content.selector.starts_with("artifact://") && frame.retains_exact_artifact(content));
@@ -3098,6 +3095,21 @@ fn declared_scope_covers_actual(
             window.total,
         )
     })
+}
+
+/// One file dependency counts as covered when either the pinned artifact frame
+/// retains the exact file, or the v58 windowed rule holds with an authenticated
+/// frame present. This is the exact predicate `materials_guarded` uses.
+fn material_file_is_guarded(
+    dependency: &ActualFileDependency,
+    frame_retains_exact: bool,
+    frame_exists: bool,
+    reads: &[harness_contract::goal::ObjectiveResultReadProof],
+) -> bool {
+    if frame_retains_exact {
+        return true;
+    }
+    frame_exists && windowed_material_covered(dependency, reads)
 }
 
 fn windowed_material_covered(
@@ -11438,6 +11450,31 @@ mod tests {
         assert!(declared_scope_covers_actual(&full, &actual));
         assert!(!declared_scope_covers_actual(&narrower, &actual));
         assert!(!declared_scope_covers_actual(&actual, &full));
+    }
+
+    #[test]
+    fn material_guard_needs_frame_and_reviewer_full_read_for_windows() {
+        use harness_contract::goal::{ObjectiveResultReadProof, ProofFileWindow};
+        let mut dependency = actual_dependency_fixture();
+        dependency.target.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
+        dependency.source_bytes = 4;
+        // Exact frame retention keeps the full-file path unchanged.
+        assert!(material_file_is_guarded(&dependency, true, true, &[]));
+        // A windowed dependency without the reviewer's own read stays unguarded.
+        assert!(!material_file_is_guarded(&dependency, false, true, &[]));
+        let read = |bytes: u64| ObjectiveResultReadProof {
+            result_ref: "result".into(),
+            result_kind: Default::default(),
+            effect_observation_refs: Vec::new(),
+            content_ref: dependency.target.path.workspace_relative_path.clone(),
+            sha256: dependency.source_sha256.clone(),
+            bytes,
+            receipt_refs: Vec::new(),
+        };
+        // No authenticated frame: a window can never be guarded.
+        assert!(!material_file_is_guarded(&dependency, false, false, &[read(4)]));
+        // Frame + the reviewer's full-source read is the v58 acceptance.
+        assert!(material_file_is_guarded(&dependency, false, true, &[read(4)]));
     }
 
     #[test]
