@@ -128,7 +128,12 @@ pub(crate) fn encode_tools_refs_with_global_store(
         resolve_compact_body(&store, &sha256, bytes.len() as u64)?;
         Some(sha256)
     };
-    encode_tools_refs(value, &publish)
+    let saved = encode_tools_refs(value, &publish);
+    if saved > 0 {
+        crate::execution_core::performance::observe_count("tools_ref_saved_bytes", saved);
+        crate::execution_core::performance::observe_count("tools_ref_encoded_batches", 1);
+    }
+    saved
 }
 
 fn is_step_snapshot(object: &serde_json::Map<String, Value>) -> bool {

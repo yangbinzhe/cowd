@@ -1167,6 +1167,24 @@ enum AgenticProgramStallOutcome {
 /// is the missing original-objective review. The reopen lives in Goal state; a
 /// runtime-driven completion request produces no model tool result, so without
 /// this item the model never learns which tool settles the gap.
+/// A Program is ready to ask for completion when every Task that still carries
+/// work is accepted. Withdrawn/superseded Tasks no longer carry work; a Rework,
+/// Blocked, Claimed or CancelRequested Task still does. Run18 had 4/5 accepted
+/// plus one replacement Task, so the old `all == Accepted` test never fired.
+fn collaboration_tasks_are_all_accepted<'a>(
+    statuses: impl Iterator<Item = &'a crate::AgenticTaskStatus>,
+) -> bool {
+    let mut saw_accepted = false;
+    for status in statuses {
+        match status {
+            crate::AgenticTaskStatus::Accepted => saw_accepted = true,
+            crate::AgenticTaskStatus::Withdrawn | crate::AgenticTaskStatus::Superseded => {}
+            _ => return false,
+        }
+    }
+    saw_accepted
+}
+
 fn objective_review_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
     let mut item = ContextItem::new(
         format!("objective-review-required:{goal_stream_revision}"),
@@ -2135,11 +2153,9 @@ where
             if program.completion_request.is_none()
                 && program.objective_verdict.is_none()
                 && goal.goal.waiting.is_none()
-                && !program.tasks.is_empty()
-                && program
-                    .tasks
-                    .values()
-                    .all(|task| task.status == crate::AgenticTaskStatus::Accepted)
+                && collaboration_tasks_are_all_accepted(
+                    program.tasks.values().map(|task| &task.status),
+                )
                 && last_completion_drive != Some(program.revision)
             {
                 last_completion_drive = Some(program.revision);
@@ -9625,6 +9641,19 @@ mod turn_framing_tests {
 #[cfg(test)]
 mod objective_review_instruction_tests {
     use super::*;
+
+    #[test]
+    fn all_accepted_drive_ignores_withdrawn_and_superseded_tasks() {
+        use crate::AgenticTaskStatus::{Accepted, Blocked, Rework, Superseded, Withdrawn};
+        let ready = [Accepted, Withdrawn, Superseded];
+        assert!(collaboration_tasks_are_all_accepted(ready.iter()));
+        for outstanding in [Blocked, Rework] {
+            let statuses = [Accepted, outstanding];
+            assert!(!collaboration_tasks_are_all_accepted(statuses.iter()));
+        }
+        let none = [Withdrawn, Superseded];
+        assert!(!collaboration_tasks_are_all_accepted(none.iter()));
+    }
 
     #[test]
     fn reopened_completion_names_the_review_tool_and_criterion() {
