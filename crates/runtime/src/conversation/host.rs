@@ -2102,6 +2102,26 @@ where
             ).await.map_err(RuntimeError::new)?;
             let legitimate_wait = !active.is_empty()
                 || services.goal_store().exhausted_program_work_cut(&program).map_err(RuntimeError::new)?.is_none();
+            // Run 3 evidence: the weak production model accepted every Task
+            // (4/4 reviewed+accepted) and then never issued an objective
+            // completion request, so only the evaluator's hard deadline ended
+            // the turn. When verified work advanced and no waitable work is
+            // left, ask the existing single completion owner to propose the
+            // request. It still declines on a real Goal gap, so this cannot
+            // force an incomplete objective; it only stops the turn from
+            // idling after the last acceptance.
+            if advanced
+                && !legitimate_wait
+                && program.completion_request.is_none()
+                && program.objective_verdict.is_none()
+            {
+                if let Err(error) = services
+                    .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
+                    .await
+                {
+                    tracing::warn!(%error, "completion drive after verified progress failed; the durable lane retries");
+                }
+            }
             if budget_elapsed && legitimate_wait {
                 // The existing durable deadline wakes the root to account for
                 // outstanding work; a live child or lease is not a failure.
