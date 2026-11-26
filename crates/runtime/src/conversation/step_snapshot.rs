@@ -736,6 +736,67 @@ fn decode_persisted_batch_value(
     Ok(value)
 }
 
+
+/// v59 cross-event body reference. A writer that already published this exact
+/// decoded tool-batch body (content-addressed) can carry only the digest and
+/// size; the resolver supplies the bytes at decode time. Inline zlib envelopes
+/// keep their existing format, so mixed readers stay compatible.
+pub(crate) const PERSISTED_BATCH_REF_KIND: &str = "cowd_tool_batch_ref_v1";
+
+/// Resolve one referenced tool-batch body. The resolver must return the exact
+/// decoded JSON bytes; this function re-checks size, digest and Session so a
+/// wrong or truncated reference can never become tool input.
+pub(crate) fn decode_persisted_batch_ref_value(
+    payload: &str,
+    resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
+) -> Result<serde_json::Value, serde_json::Error> {
+    use sha2::Digest;
+    if payload.len() > PERSISTED_BATCH_LIMIT {
+        return Err(persisted_batch_error("tool batch encoded budget exceeded"));
+    }
+    let envelope = harness_contract::step::parse_strict_json(payload)
+        .map_err(|_| persisted_batch_error("invalid tool batch ref envelope JSON"))?;
+    if envelope.get("kind").and_then(serde_json::Value::as_str) != Some(PERSISTED_BATCH_REF_KIND) {
+        return Err(persisted_batch_error("not a tool batch ref envelope"));
+    }
+    let session_id = envelope
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|session_id| !session_id.is_empty())
+        .ok_or_else(|| persisted_batch_error("tool batch ref Session missing"))?;
+    let decoded_bytes = envelope
+        .get("decoded_bytes")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|bytes| *bytes > 0)
+        .ok_or_else(|| persisted_batch_error("tool batch ref extent missing"))?;
+    let sha256 = envelope
+        .get("sha256")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| persisted_batch_error("tool batch ref digest missing"))?;
+    if payload
+        .len()
+        .checked_add(decoded_bytes as usize)
+        .is_none_or(|bytes| bytes > PERSISTED_BATCH_LIMIT)
+    {
+        return Err(persisted_batch_error("tool batch ref codec extent invalid"));
+    }
+    let decoded = resolve(sha256, decoded_bytes)
+        .ok_or_else(|| persisted_batch_error("tool batch ref body unavailable"))?;
+    if decoded.len() as u64 != decoded_bytes
+        || format!("sha256:{:x}", sha2::Sha256::digest(&decoded)) != sha256
+    {
+        return Err(persisted_batch_error("tool batch ref bytes/digest conflict"));
+    }
+    let text = std::str::from_utf8(&decoded)
+        .map_err(|_| persisted_batch_error("tool batch ref UTF8 invalid"))?;
+    let value = harness_contract::step::parse_strict_json(text)
+        .map_err(|_| persisted_batch_error("tool batch ref body JSON invalid"))?;
+    if PersistedBatchKind::Normal.session_id(&value) != Some(session_id) {
+        return Err(persisted_batch_error("tool batch ref Session conflict"));
+    }
+    Ok(value)
+}
+
 /// A redundant copy of the persisted batch payload inside one action payload
 /// is replaced by a pointer to the single copy that event keeps.
 const BATCH_PAYLOAD_REF_POINTER: &str = "__cowd_batch_payload_ref__";
@@ -2056,5 +2117,41 @@ mod member_facts_dedup_tests {
         let rebuilt = rebuild_member_admission_payload(&stored.payload).expect("rebuild payload");
         let rebuilt: &serde_json::Value = &rebuilt;
         assert_eq!(rebuilt["member_admission"], inline);
+    }
+}
+
+#[cfg(test)]
+mod batch_ref_tests {
+    use super::*;
+    use sha2::Digest;
+
+    fn fixture() -> (serde_json::Value, String, String) {
+        let value = serde_json::json!({"session_id":"session-ref","calls":[],"step_snapshots":{}});
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let sha = format!("sha256:{:x}", sha2::Sha256::digest(&bytes));
+        let payload = serde_json::json!({
+            "kind": PERSISTED_BATCH_REF_KIND,
+            "session_id": "session-ref",
+            "decoded_bytes": bytes.len(),
+            "sha256": sha,
+        })
+        .to_string();
+        (value, sha, payload)
+    }
+
+    #[test]
+    fn referenced_body_is_size_digest_and_session_checked() {
+        let (value, sha, payload) = fixture();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let resolver = |requested: &str, extent: u64| {
+            (requested == sha && extent == bytes.len() as u64).then(|| bytes.clone())
+        };
+        assert_eq!(decode_persisted_batch_ref_value(&payload, &resolver).unwrap(), value);
+        // A missing body, a wrong extent and a wrong Session all refuse.
+        assert!(decode_persisted_batch_ref_value(&payload, &|_, _| None).is_err());
+        assert!(decode_persisted_batch_ref_value(&payload, &|_, _| Some(b"{}".to_vec())).is_err());
+        let mut wrong_session: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        wrong_session["session_id"] = serde_json::json!("other-session");
+        assert!(decode_persisted_batch_ref_value(&wrong_session.to_string(), &resolver).is_err());
     }
 }
