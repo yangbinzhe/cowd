@@ -255,6 +255,14 @@ pub(crate) fn attempt_failure_family(reason: &str) -> AttemptFailureFamily {
         AttemptFailureFamily::PhysicalExtentUnsupported
     } else if reason.contains("original child receipt remains unsettled")
         || reason.contains("original tool effect remains unknown")
+        // Observed live in run9: the tool_batch effect intent never got a
+        // terminal receipt, custody stayed unknown, and the turn cleanup still
+        // held the conversation runtime. Re-dispatching cannot invent that
+        // receipt - it is a structural (receipt) fault.
+        || reason.contains("original terminal effect receipt missing")
+        || reason.contains("original call custody")
+        || reason.contains("uncertain completion")
+        || reason.contains("turn executors still hold the conversation runtime")
     {
         AttemptFailureFamily::ReceiptUnsettled
     } else if reason.contains("has no canonical durable receipt")
@@ -3118,4 +3126,28 @@ mod criterion_source_tests {
         assert_eq!(program.tasks["task"].rework_directives.len(), 1, "no gaps, no new directive");
     }
 
+}
+
+#[cfg(test)]
+mod attempt_failure_family_tests {
+    use super::*;
+
+    #[test]
+    fn custody_and_missing_effect_receipts_are_receipt_family() {
+        for reason in [
+            "in-process agent turn failed: original callback action unconfirmed: executor effect for node execution-graph-1:3:tools-1 has uncertain completion: execution graph command is not valid in the current state: original terminal effect receipt missing; turn cleanup failed: turn executors still hold the conversation runtime",
+            "original call custody for node execution-graph-1:3:tools-1 remains unknown",
+        ] {
+            assert_eq!(attempt_failure_family(reason), AttemptFailureFamily::ReceiptUnsettled);
+        }
+        assert_eq!(
+            attempt_failure_family("some unrelated model refusal"),
+            AttemptFailureFamily::Unclassified
+        );
+    }
+
+    #[test]
+    fn receipt_family_is_structural() {
+        assert!(AttemptFailureFamily::ReceiptUnsettled.is_structural());
+    }
 }
