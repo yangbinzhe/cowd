@@ -13505,8 +13505,12 @@ impl ExecutionCommitService {
     /// second association has to be carried to the closure. A plan that
     /// cannot be read yields no key at all, and a call without a key cannot
     /// be told apart from its admissions.
-    fn planned_effect_keys(spec: &ExecutionNodeSpec) -> BTreeMap<String, String> {
-        let Ok((calls, _)) = crate::host::decode_tool_batch(&spec.payload_ref) else {
+    fn planned_effect_keys(&self, spec: &ExecutionNodeSpec) -> BTreeMap<String, String> {
+        let Ok((calls, _)) = crate::host::decode_tool_batch_with_refs(&spec.payload_ref, &|sha, bytes| {
+            self.proof_artifacts.as_ref().and_then(|store| {
+                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+            })
+        }) else {
             return BTreeMap::new();
         };
         calls
@@ -14490,7 +14494,7 @@ impl ExecutionCommitService {
                 // identity check below. The reading is per call and per
                 // effect stream, so it holds the same way for a delegated
                 // owner and for a plan this runtime never delegated.
-                let effect_keys = Self::planned_effect_keys(spec);
+                let effect_keys = self.planned_effect_keys(spec);
                 let admitted = self.admitted_calls(&effect_keys)?;
                 let mut carrier_ids = BTreeSet::new();
                 if original_reads.iter().any(|receipt| !carrier_ids.insert(receipt.call.id.clone())
