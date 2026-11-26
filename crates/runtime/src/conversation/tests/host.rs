@@ -769,6 +769,16 @@ fn review_wait_transition_bounds_every_read_outcome() {
 }
 
 #[test]
+fn claimed_attempt_overdue_is_bounded() {
+    use super::host_backend::claimed_attempt_overdue;
+    use crate::AgenticTaskStatus::{Accepted, Claimed};
+    assert!(!claimed_attempt_overdue(&Claimed, Some(0), 299_999));
+    assert!(claimed_attempt_overdue(&Claimed, Some(0), 300_000));
+    assert!(!claimed_attempt_overdue(&Claimed, None, 300_000));
+    assert!(!claimed_attempt_overdue(&Accepted, Some(0), 300_000));
+}
+
+#[test]
 fn cancellation_wait_is_measured_only_for_cancel_requested_tasks() {
     use super::host_backend::cancellation_waited_ms;
     use crate::AgenticTaskStatus::{CancelRequested, Claimed};

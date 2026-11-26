@@ -5239,6 +5239,18 @@ pub(super) fn mandatory_action_tool_ids(
 const REVIEW_WAIT_BOUND_MS: u64 = 180_000;
 /// CancelRequested retirement: notify the model after this long, and take the
 /// bounded terminal after the wider bound when the attempt still has not exited.
+/// A Claimed Task whose attempt has not submitted or exited within the bound is
+/// an unconfirmed lifecycle, not live work. The idle supervisor will use this
+/// predicate to settle it through the existing attempt-failure reducer.
+pub(super) fn claimed_attempt_overdue(
+    status: &crate::AgenticTaskStatus,
+    claimed_at_ms: Option<u64>,
+    now_ms: u64,
+) -> bool {
+    *status == crate::AgenticTaskStatus::Claimed
+        && claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 300_000)
+}
+
 pub(super) fn cancellation_waited_ms(
     status: &crate::AgenticTaskStatus,
     cancel_requested_at_ms: Option<u64>,
