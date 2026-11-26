@@ -2168,7 +2168,24 @@ where
                 wait.reason.contains("original_intent_review_required")
                     || wait.reason.contains("latest review missing"));
             if review_waiting {
-                review_wait_since.get_or_insert_with(std::time::Instant::now);
+                if review_wait_since.is_none() {
+                    review_wait_since = Some(std::time::Instant::now());
+                    // The resume turn must be told, in System context, that the
+                    // reopened completion owes the original-objective review.
+                    // A reopen string in Goal state alone reached no model step.
+                    let mut item = ContextItem::new(
+                        format!("objective-review-required:{}", goal.stream_revision),
+                        ContextSourceKind::Task,
+                        ContextRole::Instruction,
+                        format!(
+                            "Completion was reopened because the original objective criterion has no semantic review. Before requesting completion again, call the objective_review tool for criterion user_intent with the delivered result and durable evidence. {}",
+                            crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
+                        ),
+                    );
+                    item.authority = ContextAuthority::System;
+                    item.visibility = ContextVisibility::Private;
+                    state.lock().await.pending_next_model_context.push(item);
+                }
             } else {
                 review_wait_since = None;
             }
