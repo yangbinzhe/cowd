@@ -6001,6 +6001,26 @@ pub(crate) fn decode_tool_batch(
     payload: &str,
 ) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
     let value = crate::step_snapshot::decode_persisted_tool_batch_value(payload)?;
+    decode_persisted_batch_calls(value)
+}
+
+/// v59 mixed-format reader: a referenced body is resolved through `resolve`
+/// (digest, extent); inline zlib payloads keep decoding exactly as before.
+pub(crate) fn decode_tool_batch_with_refs(
+    payload: &str,
+    resolve: &dyn Fn(&str, u64) -> Option<Vec<u8>>,
+) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
+    let value = if crate::step_snapshot::is_persisted_batch_ref(payload) {
+        crate::step_snapshot::decode_persisted_batch_ref_value(payload, resolve)?
+    } else {
+        crate::step_snapshot::decode_persisted_tool_batch_value(payload)?
+    };
+    decode_persisted_batch_calls(value)
+}
+
+fn decode_persisted_batch_calls(
+    value: serde_json::Value,
+) -> Result<(Vec<ModelToolCall>, bool), serde_json::Error> {
     let batch = serde_json::from_value::<PersistedToolBatch>(value)?;
     let calls = batch
         .calls
@@ -9644,5 +9664,36 @@ mod original_host_admission_tests {
             reason.contains("durable_admission_fact=absent_or_unreadable"),
             "the refusal names the durable admission fact: {reason}"
         );
+    }
+}
+
+#[cfg(test)]
+mod mixed_tool_batch_reader_tests {
+    use super::*;
+    use sha2::Digest;
+
+    #[test]
+    fn inline_and_referenced_batches_decode_through_the_same_reader() {
+        let value = serde_json::json!({
+            "session_id": "session-mixed",
+            "calls": [],
+            "continue_with_tool_batch": false
+        });
+        let inline = crate::step_snapshot::encode_persisted_tool_batch(&value).unwrap();
+        let (calls, continuation) = decode_tool_batch_with_refs(&inline, &|_, _| None).unwrap();
+        assert!(calls.is_empty() && !continuation);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let sha = format!("sha256:{:x}", sha2::Sha256::digest(&bytes));
+        let referenced = serde_json::json!({
+            "kind": crate::step_snapshot::PERSISTED_BATCH_REF_KIND,
+            "session_id": "session-mixed",
+            "decoded_bytes": bytes.len(),
+            "sha256": sha,
+        })
+        .to_string();
+        let (calls, continuation) =
+            decode_tool_batch_with_refs(&referenced, &|_, _| Some(bytes.clone())).unwrap();
+        assert!(calls.is_empty() && !continuation);
+        assert!(decode_tool_batch_with_refs(&referenced, &|_, _| None).is_err());
     }
 }
