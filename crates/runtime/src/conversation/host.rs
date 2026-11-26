@@ -2110,8 +2110,12 @@ where
             // heartbeat-driven progress signal: ask the single completion owner
             // once per Program revision. The owner still declines on a real Goal
             // gap, so this can never forge a satisfied objective.
+            // Never re-drive while the Goal is already waiting on a reopened
+            // completion: the model needs that window to publish the missing
+            // objective_review instead of the driver reopening it in a loop.
             if program.completion_request.is_none()
                 && program.objective_verdict.is_none()
+                && goal.goal.waiting.is_none()
                 && !program.tasks.is_empty()
                 && program
                     .tasks
