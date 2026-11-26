@@ -9779,7 +9779,10 @@ where
             )
         };
         let (calls, continue_with_tool_batch) =
-            decode_tool_batch(&ticket.payload_ref).map_err(|error| NodeExecutorError::Poll {
+            crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+                crate::host::resolve_tool_batch_body_compact(services.artifact_store(), sha, bytes)
+            })
+            .map_err(|error| NodeExecutorError::Poll {
                 node_id: ticket.node_id.clone(),
                 reason: format!("tool batch persistent payload is invalid: {error}"),
             })?;
@@ -12381,7 +12384,10 @@ where
         let services = self.services.upgrade().ok_or_else(|| NodeExecutorError::Uncertain {
             node_id: ticket.node_id.clone(), reason: "original ToolBatch services unavailable".into(),
         })?;
-        let (calls, _) = decode_tool_batch(&ticket.payload_ref).map_err(|error| NodeExecutorError::Poll {
+        let (calls, _) = crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+            crate::host::resolve_tool_batch_body_compact(services.artifact_store(), sha, bytes)
+        })
+        .map_err(|error| NodeExecutorError::Poll {
             node_id: ticket.node_id.clone(),
             reason: format!("tool batch persistent payload is invalid after commit: {error}"),
         })?;
