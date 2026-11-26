@@ -2160,6 +2160,12 @@ where
                 && last_completion_drive != Some(program.revision)
             {
                 last_completion_drive = Some(program.revision);
+                tracing::info!(
+                    target: "cowd::completion_drive",
+                    program_id = %program.program_id,
+                    revision = program.revision,
+                    "every effective Task is accepted; asking the completion owner"
+                );
                 if let Err(error) = services
                     .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
                     .await
