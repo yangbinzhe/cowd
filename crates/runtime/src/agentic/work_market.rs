@@ -667,23 +667,44 @@ pub(crate) fn apply_task_attempt_fail_with_origin(
                 } else {
                     task.failed_attempts = task.failed_attempts.saturating_add(1);
                 }
-                let attempts_exhausted = task
-                    .failed_attempts
-                    .saturating_add(task.structural_execution_stalls)
-                    >= MAX_TASK_EXECUTION_ATTEMPTS;
+                // A failed turn that still holds its conversation runtime has
+                // leaked a physical owner: no new attempt can settle that
+                // graph's effect, so retrying cannot produce a different
+                // durable fact. Block on the first such failure instead of
+                // spending the structural budget (run9 burned ~5 minutes per
+                // identical retry this way).
+                let leaked_turn_executor = input
+                    .reason
+                    .contains("turn executors still hold the conversation runtime");
+                let attempts_exhausted = leaked_turn_executor
+                    || task
+                        .failed_attempts
+                        .saturating_add(task.structural_execution_stalls)
+                        >= MAX_TASK_EXECUTION_ATTEMPTS;
                 task.claimant = None;
                 task.claim_execution_id = None;
                 task.claimed_at_ms = None;
                 task.lease_expires_at_ms = None;
                 task.status = if attempts_exhausted {
-                    task.terminal_note = Some(blocked_exhaustion_note(
-                        "execution attempts",
-                        MAX_TASK_EXECUTION_ATTEMPTS,
-                        task.last_failure.as_deref(),
-                        family,
-                        task.failed_attempts,
-                        task.structural_execution_stalls,
-                    ));
+                    task.terminal_note = Some(if leaked_turn_executor {
+                        format!(
+                            "task_blocked: turn executor leaked after failure; failure_family={}; \
+account=structural; model_attempts_charged={}; structural_stalls={}; the conversation runtime is \
+still held, so a new attempt cannot settle its effect; remaining: not accepted",
+                            family.note_name(),
+                            task.failed_attempts,
+                            task.structural_execution_stalls,
+                        )
+                    } else {
+                        blocked_exhaustion_note(
+                            "execution attempts",
+                            MAX_TASK_EXECUTION_ATTEMPTS,
+                            task.last_failure.as_deref(),
+                            family,
+                            task.failed_attempts,
+                            task.structural_execution_stalls,
+                        )
+                    });
                     AgenticTaskStatus::Blocked
                 } else if input.retryable && !repeats_same_failure {
                     AgenticTaskStatus::Rework
@@ -2886,6 +2907,31 @@ mod criterion_source_tests {
                 assert!(note.contains(if structural { "structural_stalls=3" } else { "structural_stalls=0" }), "{note}");
             }
         }
+    }
+
+    /// run9: a failed turn that still holds its conversation runtime leaks a
+    /// physical owner. A retry cannot settle that effect, so the task must
+    /// block after one failure and say so, instead of spending the structural
+    /// budget on identical five-minute retries.
+    #[test]
+    fn a_leaked_turn_executor_blocks_after_one_failure() {
+        use harness_contract::agent_action::{AgentAttemptMode, TaskAttemptFailInput};
+        let mut program = program_with_objective("Read source");
+        super::apply_task_publish(&mut program, &envelope(), &publish_input("source evidence"), Some("task"));
+        super::apply_task_attempt_fail(&mut program, &TaskAttemptFailInput {
+            task_ref: "task".into(),
+            execution_id: "exec-leak".into(),
+            mode: AgentAttemptMode::Execute,
+            reason: "in-process agent turn failed: original terminal effect receipt missing; \
+turn cleanup failed: turn executors still hold the conversation runtime"
+                .into(),
+            retryable: true,
+        });
+        let task = &program.tasks["task"];
+        assert_eq!(task.status, AgenticTaskStatus::Blocked);
+        let note = task.terminal_note.as_deref().expect("blocked note");
+        assert!(note.contains("turn executor leaked"), "{note}");
+        assert!(note.contains("failure_family=receipt_unsettled"), "{note}");
     }
 
     /// 033 S7 (causal accounting): a structural stall is charged to the
