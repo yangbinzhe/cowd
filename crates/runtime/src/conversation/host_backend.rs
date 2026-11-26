@@ -2589,10 +2589,18 @@ where
                 );
                 // The closure view can render an empty `remaining` while the
                 // durable Goal wait still owes the review (run22 ended that way).
-                // In that state prose is not progress: make the next request
-                // take a real tool call so the model cannot idle to the
-                // observation limit.
-                runtime.require_next_model_tool_call();
+                // A generic "call some tool" was not enough: run27 answered the
+                // reopen by publishing a NEW Task instead of reviewing. Restrict
+                // this request to the review route plus its reads, so the model
+                // cannot grow the Program while the Goal waits on the review.
+                runtime.require_next_model_tool_action(vec![
+                    harness_contract::agent_action::OBJECTIVE_REVIEW_TOOL_ID.to_string(),
+                    harness_contract::agent_action::STATE_INSPECT_TOOL_ID.to_string(),
+                    harness_contract::agent_action::ARTIFACT_COMMIT_TOOL_ID.to_string(),
+                    "read_file".to_string(),
+                    "artifact_publish".to_string(),
+                    "tool_search".to_string(),
+                ]);
                 if review_window_elapsed {
                     let mut state = self.state.lock().await;
                     if state.terminal_override.is_none() {
