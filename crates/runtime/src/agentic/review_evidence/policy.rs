@@ -532,8 +532,19 @@ pub(crate) fn validate_applied_proof_for_conclusion(
         // original Process owner's File leases survive the checked append.
         let dependencies = &snapshot.dependency_frame;
         let frame = readers.process_inputs;
-        let file_is_guarded = |dependency: &ActualFileDependency| frame.is_some_and(|frame|
-            frame.retains_exact_file(&dependency.target, &dependency.source_sha256, None));
+        let file_is_guarded = |dependency: &ActualFileDependency| {
+            if frame.is_some_and(|frame| {
+                frame.retains_exact_file(&dependency.target, &dependency.source_sha256, None)
+            }) {
+                return true;
+            }
+            // v58 windowed evidence: a producer that acquired only part of a
+            // file is covered when the reviewer independently read the whole
+            // body (the read itself is pinned/authenticated by the same
+            // materials check below). A windowed dependency with neither the
+            // exact frame retention nor a full reviewer read stays unguarded.
+            frame.is_some() && windowed_material_covered(dependency, &proof.reads)
+        };
         let pinned_artifact = |content: &harness_contract::context::ArtifactRef| frame.is_some_and(|frame|
             content.selector.starts_with("artifact://") && frame.retains_exact_artifact(content));
         let guarded_file_content = |reference: &str, digest: &str, bytes: u64| {
@@ -3074,6 +3085,29 @@ struct ActualFileWindow {
     dependency: ActualFileDependency,
 }
 
+/// v58 windowed evidence: the producer's merged extents cover the body, or the
+/// reviewer independently read the whole file. Anything else stays unguarded.
+fn windowed_material_covered(
+    dependency: &ActualFileDependency,
+    reads: &[harness_contract::goal::ObjectiveResultReadProof],
+) -> bool {
+    let Some(total) = dependency
+        .target
+        .windows
+        .first()
+        .map(|window| window.total)
+    else {
+        return false;
+    };
+    if super::file_windows::windows_cover_total(&dependency.target.windows, total) {
+        return true;
+    }
+    reads.iter().any(|read| {
+        read.content_ref == dependency.target.path.workspace_relative_path
+            && read.bytes >= total
+    })
+}
+
 fn complete_actual_file_windows(
     mut windows: Vec<ActualFileWindow>,
 ) -> Result<ActualFileDependency, String> {
@@ -3083,6 +3117,7 @@ fn complete_actual_file_windows(
     windows.sort_by_key(|window| std::cmp::Reverse(window.dependency.acquisition_cursor));
     let total = windows[0].total;
     let mut extents = std::collections::BTreeMap::<u64, u64>::new();
+    let mut latest: Option<ActualFileDependency> = None;
     for window in windows {
         if window.total != total || window.begin > window.end || window.end > total {
             return Err("actual File acquisition windows disagree about extent".into());
@@ -3107,6 +3142,21 @@ fn complete_actual_file_windows(
         if extents.get(&0) == Some(&total) {
             return Ok(window.dependency);
         }
+        latest = Some(window.dependency);
+    }
+    // A windowed producer read is no longer an unconditional refusal: keep
+    // the merged extents so the acceptance policy can require an independent
+    // full-file read by the reviewer before treating the material as covered.
+    if let Some(mut dependency) = latest {
+        dependency.target.windows = extents
+            .iter()
+            .map(|(begin, end)| harness_contract::goal::ProofFileWindow {
+                begin: *begin,
+                end: *end,
+                total,
+            })
+            .collect();
+        return Ok(dependency);
     }
     Err(crate::agentic::fact_admission::refusal(
         harness_contract::refusal_codes::FactAdmissionCode::ScopeIncomplete,
@@ -11301,7 +11351,7 @@ mod tests {
     }
 
     #[test]
-    fn actual_windows_keep_original_preuse_cursor_and_reject_incomplete_coverage() {
+    fn actual_windows_keep_original_preuse_cursor_and_record_incomplete_coverage() {
         let original = actual_dependency_fixture();
         let mut later = original.clone();
         later.acquisition_cursor = 14;
@@ -11320,7 +11370,16 @@ mod tests {
         let dependency = complete_actual_file_windows(vec![first.clone(), second]).unwrap();
         assert_eq!(dependency.acquisition_cursor, 10);
         assert_eq!(dependency.source_sha256, "original-preimage");
-        assert!(complete_actual_file_windows(vec![first.clone()]).is_err());
+        // v58: an incomplete producer read is recorded as windows instead of
+        // being refused here; acceptance (below the merge) still requires the
+        // reviewer's own full-file read before the material counts as covered.
+        let partial = complete_actual_file_windows(vec![first.clone()])
+            .expect("a windowed producer read is representable, not refused");
+        assert_eq!(partial.target.windows.len(), 1);
+        assert_eq!(
+            (partial.target.windows[0].begin, partial.target.windows[0].end, partial.target.windows[0].total),
+            (0, 2, 4)
+        );
         assert!(complete_actual_file_windows(vec![
             first,
             ActualFileWindow {
@@ -11331,6 +11390,27 @@ mod tests {
             }
         ])
         .is_err());
+    }
+
+    #[test]
+    fn windowed_material_needs_the_reviewer_full_read() {
+        use harness_contract::goal::{ObjectiveResultReadProof, ProofFileWindow};
+        let mut dependency = actual_dependency_fixture();
+        dependency.target.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
+        assert!(!windowed_material_covered(&dependency, &[]));
+        let read = |bytes: u64| ObjectiveResultReadProof {
+            result_ref: "result".into(),
+            result_kind: Default::default(),
+            effect_observation_refs: Vec::new(),
+            content_ref: dependency.target.path.workspace_relative_path.clone(),
+            sha256: "full-body-sha".into(),
+            bytes,
+            receipt_refs: Vec::new(),
+        };
+        // A shorter reviewer read leaves the window uncovered.
+        assert!(!windowed_material_covered(&dependency, &[read(3)]));
+        // The reviewer's own full-file read covers the producer's window.
+        assert!(windowed_material_covered(&dependency, &[read(4)]));
     }
 
     #[test]
