@@ -3273,6 +3273,42 @@ impl AgentActionService {
         if let Err(error) = envelope.validate() {
             return Ok(rejected(envelope, 0, "invalid_action", &error.to_string()));
         }
+        // While the Objective waits on the original-intent review, every new
+        // result moves the coverage target the reviewer must reach. run45
+        // committed fifteen artifacts after its completion request and the
+        // review never covered them (`uncovered_result_refs: artifact:...` x6).
+        // Freeze result production, not the review route itself.
+        if !internal_root_owner && !internal_supervisor {
+            let freezes = matches!(&envelope.action, AgentAction::ArtifactCommit(_))
+                || matches!(&envelope.action, AgentAction::TaskPublish(input)
+                    if input.purpose == harness_contract::agent_action::TaskPurpose::Delivery);
+            if freezes {
+                let goal = envelope
+                    .actor
+                    .root_execution_id
+                    .as_deref()
+                    .map(|root| {
+                        crate::execution_core::goal::GoalStore::new(Arc::clone(&self.store))
+                            .projection(&format!("goal:{root}"))
+                    })
+                    .transpose()
+                    .map_err(AgentActionServiceError::Corrupt)?
+                    .flatten();
+                if goal.as_ref().is_some_and(|goal| {
+                    goal.goal.waiting.as_ref().is_some_and(|wait| {
+                        wait.reason.contains("original_intent_review_required")
+                    })
+                }) {
+                    let revision = self.project(&envelope.actor.program_id)?.revision;
+                    return Ok(rejected(
+                        envelope,
+                        revision,
+                        "review_pending_results_frozen",
+                        "The Objective is waiting on the original-intent review (original_intent_review_required). Do not commit more results or publish more delivery Tasks: each new result moves the coverage target the reviewer must reach. Have a distinct admitted Agent read the current result refs (artifact://) and call objective_review, then request completion again.",
+                    ));
+                }
+            }
+        }
         let stream_id = program_stream(&envelope.actor.program_id);
         let mut streams = vec![stream_id.clone()];
         if matches!(&envelope.action, AgentAction::TeamCreate(_))
