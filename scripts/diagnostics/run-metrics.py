@@ -82,6 +82,22 @@ for line in psql("""
     print(line)
 print("hint: grep the run's gateway.log for cowd::completion_drive and cowd::objective_review_instruction to confirm those runtime paths fired")
 
+
+print("\n== review apply health (A/B2 acceptance) ==")
+for line in psql("""
+    SELECT 'review_phase_events', count(*)::text FROM runtime_events WHERE kind='agentic.review_apply.phase'
+    UNION ALL SELECT 'review_phase_evidence_validated_p50_ms', coalesce((percentile_cont(0.5) WITHIN GROUP (ORDER BY (payload->>'elapsed_ms')::int))::int,0)::text FROM runtime_events WHERE kind='agentic.review_apply.phase' AND payload->>'phase'='evidence_validated'
+    UNION ALL SELECT 'review_phase_evidence_built_p95_ms', coalesce((percentile_cont(0.95) WITHIN GROUP (ORDER BY (payload->>'elapsed_ms')::int))::int,0)::text FROM runtime_events WHERE kind='agentic.review_apply.phase' AND payload->>'phase'='evidence_built'
+    UNION ALL SELECT 'review_fail_total', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review'
+    UNION ALL SELECT 'review_fail_cut_changed', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review' AND payload->>'output_preview' LIKE '%cut changed%'
+    UNION ALL SELECT 'review_fail_custody', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review' AND payload->>'output_preview' LIKE '%custody%'
+    UNION ALL SELECT 'review_fail_form', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review' AND (payload->>'output_preview' LIKE '%review_requirement_not_in_objective%' OR payload->>'output_preview' LIKE '%rework_without_declared_criterion%')
+    UNION ALL SELECT 'review_verdicts', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_review'
+    UNION ALL SELECT 'review_verdict_unverified', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_review' AND payload->'envelope'->'action'->>'unverified_reason' IS NOT NULL
+    UNION ALL SELECT 'task_attempt_fail_review', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_attempt_fail' AND payload->'envelope'->'action'->'input'->>'mode'='review'
+    UNION ALL SELECT 'task_attempt_fail_review_custody', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_attempt_fail' AND payload->'envelope'->'action'->'input'->>'mode'='review' AND payload->'envelope'->'action'->'input'->>'reason' LIKE '%custody%'
+    """):
+    print(line)
 print("\n== phase timeline ==")
 for line in psql("""
     SELECT kind, count(*)::text,
