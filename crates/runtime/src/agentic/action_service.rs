@@ -684,6 +684,19 @@ impl AgentActionService {
                 schema_version: 1,
             }],
         };
+        // A wait pass runs on every reconcile; once this exact (revision,
+        // disposition) is recorded the retry is a duplicate, not new evidence.
+        // run41 flooded 14 MB of gateway log and held the gateway near 60% CPU
+        // re-attempting this deterministic transaction while a review stalled.
+        if self
+            .store
+            .original_transaction_receipt(&request.transaction_id)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
         loop {
             let expected = self.store.stream_revision(&stream_id).unwrap_or_default();
             let request = AppendTransactionRequest {
