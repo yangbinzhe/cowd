@@ -2480,22 +2480,39 @@ where
                         if !already_driven {
                             self.state.lock().await.completion_drive_revision = Some(program.revision);
                             drive_attempted = true;
-                            if let Err(error) = self
+                            match self
                                 .services
                                 .drive_agentic_objective_completion(&session_id, &turn_id, &ticket.graph_id)
                                 .await
                             {
-                                // The request may already be durably applied even
-                                // when reconciliation reports an error (run30:
-                                // applied at .111, reopen committed at .204, drive
-                                // returned Err at .214). Re-read either way so the
-                                // wait this step just created is actionable now
-                                // instead of waiting for a step that may never run.
-                                super::record_agentic_completion_drive_failure(
-                                    self.services.as_ref(), &ticket.graph_id, "model_step",
-                                    program.revision, &error.to_string(),
-                                );
-                                tracing::warn!(%error, "per-step completion drive failed; the durable lane retries");
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    // A decline used to be an info-level log only, so a
+                                    // run that never issued a request could not say
+                                    // why (run38: 4/4 accepted at 06:39, request=0).
+                                    let reason = goal_projection
+                                        .as_ref()
+                                        .and_then(|projection| projection.goal.waiting.as_ref())
+                                        .map(|wait| wait.reason.clone())
+                                        .unwrap_or_else(|| "no durable Goal wait; the closure gap was not review-shaped or no accepted results were cited".to_string());
+                                    super::record_agentic_completion_drive_failure(
+                                        self.services.as_ref(), &ticket.graph_id, "model_step_declined",
+                                        program.revision, &format!("completion drive declined: {reason}"),
+                                    );
+                                }
+                                Err(error) => {
+                                    // The request may already be durably applied even
+                                    // when reconciliation reports an error (run30:
+                                    // applied at .111, reopen committed at .204, drive
+                                    // returned Err at .214). Re-read either way so the
+                                    // wait this step just created is actionable now
+                                    // instead of waiting for a step that may never run.
+                                    super::record_agentic_completion_drive_failure(
+                                        self.services.as_ref(), &ticket.graph_id, "model_step",
+                                        program.revision, &error.to_string(),
+                                    );
+                                    tracing::warn!(%error, "per-step completion drive failed; the durable lane retries");
+                                }
                             }
                         }
                     }

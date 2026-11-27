@@ -989,6 +989,10 @@ impl RuntimeServices {
         }
         self.ensure_session_recovery_admitted(&envelope.actor.session_id)
             .map_err(|error| error.to_string())?;
+        let phase_started = std::time::Instant::now();
+        let phase_of = |since: std::time::Instant| {
+            u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+        };
         let actions = self.agent_action_service();
         if member_call.is_none() && owner_call.is_none() {
             if let Some(replay) = actions
@@ -1000,6 +1004,15 @@ impl RuntimeServices {
         }
         self.validate_agent_action_evidence(&envelope.actor, &envelope.action)
             .await?;
+        if matches!(envelope.action, AgentAction::TaskReview(_) | AgentAction::ObjectiveReview(_)) {
+            actions.record_review_apply_phase(
+                &envelope.actor.program_id,
+                &envelope.action_id,
+                "evidence_validated",
+                phase_of(phase_started),
+                0,
+            );
+        }
         let positive_review = matches!(&envelope.action,
             AgentAction::ObjectiveReview(input) if input.decision == harness_contract::agent_action::ObjectiveReviewDecision::Satisfied)
             || matches!(&envelope.action, AgentAction::TaskReview(input)
@@ -1058,6 +1071,13 @@ impl RuntimeServices {
                     .await;
                 match built {
                     Ok(review) => {
+                        actions.record_review_apply_phase(
+                            &envelope.actor.program_id,
+                            &envelope.action_id,
+                            "evidence_built",
+                            phase_of(phase_started),
+                            rebuilds,
+                        );
                         // A verdict settles the window question for this ticket:
                         // the rebuild budget is bookkeeping for an in-flight
                         // wedge, not a score to carry into the next attempt.

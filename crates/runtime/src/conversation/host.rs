@@ -2339,14 +2339,23 @@ where
                     {
                         state.lock().await.completion_drive_revision = Some(program.revision);
                     }
-                    if let Err(error) = services
+                    match services
                         .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
                         .await
                     {
-                        record_agentic_completion_drive_failure(
-                            &services, &graph_id, "turn_idle", program.revision, &error.to_string(),
-                        );
-                        tracing::warn!(%error, "idle completion drive failed; the durable lane retries");
+                        Ok(true) => {}
+                        Ok(false) => {
+                            record_agentic_completion_drive_failure(
+                                &services, &graph_id, "turn_idle_declined", program.revision,
+                                "completion drive declined: the closure gap was not review-shaped or no accepted results were cited",
+                            );
+                        }
+                        Err(error) => {
+                            record_agentic_completion_drive_failure(
+                                &services, &graph_id, "turn_idle", program.revision, &error.to_string(),
+                            );
+                            tracing::warn!(%error, "idle completion drive failed; the durable lane retries");
+                        }
                     }
                 }
             });
@@ -2663,18 +2672,36 @@ where
                     revision = program.revision,
                     "every effective Task is accepted; asking the completion owner"
                 );
-                if let Err(error) = services
+                match services
                     .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
                     .await
                 {
-                    // The failure was only a log line, and the log is not the
-                    // record a run is judged by. run30's drive failed 0.1s after
-                    // it applied the request, and nothing in the durable store
-                    // said so; the next reader had to guess. Keep the reason.
-                    record_agentic_completion_drive_failure(
-                        &services, &graph_id, "turn_settle", program.revision, &error.to_string(),
-                    );
-                    tracing::warn!(%error, "all-accepted completion drive failed; the durable lane retries");
+                    Ok(true) => {}
+                    Ok(false) => {
+                        // A decline used to be an info-level log only. Keep the
+                        // reason durably: a run that never issues a request has to
+                        // be able to say which gate declined it.
+                        let reason = goal
+                            .goal
+                            .waiting
+                            .as_ref()
+                            .map(|wait| wait.reason.clone())
+                            .unwrap_or_else(|| "no durable Goal wait; the closure gap was not review-shaped or no accepted results were cited".to_string());
+                        record_agentic_completion_drive_failure(
+                            &services, &graph_id, "turn_settle_declined", program.revision,
+                            &format!("completion drive declined: {reason}"),
+                        );
+                    }
+                    Err(error) => {
+                        // The failure was only a log line, and the log is not the
+                        // record a run is judged by. run30's drive failed 0.1s after
+                        // it applied the request, and nothing in the durable store
+                        // said so; the next reader had to guess. Keep the reason.
+                        record_agentic_completion_drive_failure(
+                            &services, &graph_id, "turn_settle", program.revision, &error.to_string(),
+                        );
+                        tracing::warn!(%error, "all-accepted completion drive failed; the durable lane retries");
+                    }
                 }
             }
             let active = crate::execution_core::graph::executors::active_agentic_child_graphs(

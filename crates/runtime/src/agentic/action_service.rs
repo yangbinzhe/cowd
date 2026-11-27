@@ -712,6 +712,68 @@ impl AgentActionService {
         }
     }
 
+
+    /// Durable phase timing for one review apply.
+    ///
+    /// The tool deadline aborts the invocation, not the work: run39's five
+    /// `task_review` calls each spent the whole 300s window and two of those
+    /// nodes completed 0.5s and 2.0s *after* the abort. Without a phase split a
+    /// timeout cannot say whether the evidence build, the checked-append lock
+    /// wait, or the apply itself consumed the window, so every fix is a guess.
+    /// Two phases are recorded here (`evidence_validated`, `evidence_built`);
+    /// the tool invocation's own `duration_ms` closes the decomposition.
+    pub(crate) fn record_review_apply_phase(
+        &self,
+        program_id: &str,
+        action_id: &str,
+        phase: &'static str,
+        elapsed_ms: u64,
+        rebuilds: u32,
+    ) {
+        let store = Arc::clone(&self.store);
+        let stream_id = format!("agentic-review-apply:{program_id}");
+        let key = format!("{action_id}:{phase}");
+        if store
+            .event_by_idempotency_key(&stream_id, &key)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        let expected = store.stream_revision(&stream_id).unwrap_or_default();
+        let payload = serde_json::json!({
+            "program_id": program_id,
+            "action_id": action_id,
+            "phase": phase,
+            "elapsed_ms": elapsed_ms,
+            "rebuilds": rebuilds,
+        });
+        let request = crate::AppendTransactionRequest {
+            transaction_id: format!("review-apply-phase:{action_id}:{phase}"),
+            expected_streams: vec![crate::ExpectedStreamRevision {
+                stream_id: stream_id.clone(),
+                expected_revision: expected,
+            }],
+            events: vec![crate::RuntimeTransactionEventInput {
+                event: crate::RuntimeEventInput {
+                    stream_id,
+                    scope: crate::RuntimeEventScope::Relation,
+                    kind: "agentic.review_apply.phase".to_string(),
+                    status: Some(phase.to_string()),
+                    actor: Some("runtime.review_apply".to_string()),
+                    refs: Vec::new(),
+                    payload,
+                },
+                idempotency_key: Some(key),
+                schema_version: 1,
+            }],
+        };
+        if let Err(error) = store.append_transaction(request) {
+            tracing::warn!(%error, action_id, "review apply phase record not appended");
+        }
+    }
+
     /// Append one dispatch decline record.
     ///
     /// The dispatch machinery declines for nine different reasons and, until now,
