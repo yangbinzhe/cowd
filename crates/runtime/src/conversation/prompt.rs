@@ -669,10 +669,18 @@ pub(crate) fn discover_project_context_items_for_profile(
     }
 
     let items = discover_project_context_items(cwd);
+    // A delegated Agent runs a bounded objective; the repository's workspace
+    // instruction files (AGENTS.md and its AOCI block, ~8.8 KB per request) are
+    // root orientation, not this Agent's task input. run40 sent them to every
+    // leaf on every iteration and no tool ever read them (prompt audit). A leaf
+    // that genuinely needs repository conventions can still read the file.
     let items = if profile == crate::context_runtime::ContextProfile::SubAgent {
         items
             .into_iter()
-            .filter(|item| !item.id.starts_with("workspace:git-"))
+            .filter(|item| {
+                !item.id.starts_with("workspace:git-")
+                    && item.source_reason.as_deref() != Some("workspace_instruction_file")
+            })
             .collect()
     } else {
         items
