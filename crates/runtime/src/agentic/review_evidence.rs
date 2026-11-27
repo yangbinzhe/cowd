@@ -2017,6 +2017,34 @@ impl RuntimeServices {
         .map_err(|error| error.to_string())
     }
 
+
+    /// Durable stage timing for one review build.
+    ///
+    /// `agentic.review_apply.phase` says the build itself is 228-240s, not the
+    /// validation (<=120ms) and not the material scan direction (the bounded
+    /// descending read did not move it). Without the split every optimization is
+    /// a guess, so the build records four stages: started, materials, actual_input,
+    /// assembled.
+    fn record_review_stage(&self, program_id: &str, stage: &str, started: std::time::Instant) {
+        let payload = serde_json::json!({
+            "program_id": program_id,
+            "stage": stage,
+            "elapsed_ms": u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+        let event = crate::RuntimeEventInput {
+            stream_id: format!("agentic-review-stage:{program_id}"),
+            scope: crate::RuntimeEventScope::Relation,
+            kind: "agentic.review_evidence.stage".to_string(),
+            status: Some(stage.to_string()),
+            actor: Some("runtime.review_evidence".to_string()),
+            refs: Vec::new(),
+            payload,
+        };
+        if let Err(error) = self.event_store().append(event) {
+            tracing::warn!(%error, stage, "review evidence stage not appended");
+        }
+    }
+
     pub(crate) async fn independent_result_review_with_evidence(
         &self,
         actor: &AgentActorBinding,
@@ -2026,6 +2054,8 @@ impl RuntimeServices {
         explicit_evidence_refs: &[String],
         current_review: Option<&CurrentReviewContext<'_>>,
     ) -> Result<IndependentReview, results::ReviewEvidenceError> {
+        let stage_started = std::time::Instant::now();
+        self.record_review_stage(&program.program_id, "started", stage_started);
         let process_verifier = ProcessInputVerifier::new(std::sync::Arc::clone(self.scope_locks()));
         let process_frame = process_verifier.frame();
         // A review names the delivered results it covers, and a model routinely
@@ -3557,6 +3587,7 @@ impl RuntimeServices {
             }
 
         }
+        self.record_review_stage(&program.program_id, "materials", stage_started);
         verification.producer_execution_ids.sort();
         verification.producer_execution_ids.dedup();
         verification.effect_source_refs.sort();
@@ -3581,6 +3612,7 @@ impl RuntimeServices {
         });
         material_events.dedup();
         let actual_history = self.session_history_reader();
+        self.record_review_stage(&program.program_id, "before_actual_input", stage_started);
         let actual = policy::actual_input_snapshot(
             self.event_store(),
             program,
@@ -3745,6 +3777,7 @@ impl RuntimeServices {
         inputs.source_revisions = retain_producer_material_cuts(
             &inputs.source_revisions, &snapshot.sources,
         )?;
+        self.record_review_stage(&program.program_id, "assembled", stage_started);
         Ok(IndependentReview {
             producers: producers.into_iter().collect(),
             verification,
