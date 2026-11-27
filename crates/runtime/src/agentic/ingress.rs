@@ -1461,12 +1461,28 @@ impl RuntimeServices {
         // that can publish the missing review.
         if let Some(gap) = crate::agentic::agentic_program_completion_gap(self, session_id, turn_id)
         {
+            // A review-shaped gap is the one case where submitting the request
+            // is the point: the governed reopen turns the gap into a durable
+            // Goal wait, which is what makes the root's next model step carry the
+            // objective_review instruction (run29: declining here meant no wait,
+            // no instruction, and 4/4 accepted Tasks idled to failure). The
+            // bounded review window and the review-only tool allowlist keep this
+            // from becoming the old reopen loop.
+            let review_shaped = gap.contains("original_intent_review_required")
+                || gap.contains("criterion_review_required");
+            if !review_shaped {
+                tracing::info!(
+                    program_id = %program_id,
+                    gap = %gap,
+                    "drive_agentic_objective_completion declined: the Goal still records a completion gap"
+                );
+                return Ok(false);
+            }
             tracing::info!(
                 program_id = %program_id,
                 gap = %gap,
-                "drive_agentic_objective_completion declined: the Goal still records a completion gap"
+                "drive_agentic_objective_completion submits through a review-shaped gap so the root receives the bounded review instruction"
             );
-            return Ok(false);
         }
         // Cite exactly the accepted work; an empty result set is not completable.
         let Some(input) = completion_objective_input(&program) else {
