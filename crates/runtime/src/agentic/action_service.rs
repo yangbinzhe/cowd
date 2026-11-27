@@ -3352,11 +3352,21 @@ impl AgentActionService {
                     .transpose()
                     .map_err(AgentActionServiceError::Corrupt)?
                     .flatten();
-                if goal.as_ref().is_some_and(|goal| {
-                    goal.goal.waiting.as_ref().is_some_and(|wait| {
-                        wait.reason.contains("original_intent_review_required")
+                // The Goal wait is a projection that can lag the request by a
+                // commit; the Program's own completion_request is the durable
+                // fact that the Objective asked to close. run56 kept committing
+                // results while the Goal already waited, so both are checked.
+                let program_asked = self
+                    .project(&envelope.actor.program_id)
+                    .ok()
+                    .is_some_and(|program| program.completion_request.is_some());
+                if program_asked
+                    || goal.as_ref().is_some_and(|goal| {
+                        goal.goal.waiting.as_ref().is_some_and(|wait| {
+                            wait.reason.contains("original_intent_review_required")
+                        })
                     })
-                }) {
+                {
                     let revision = self.project(&envelope.actor.program_id)?.revision;
                     return Ok(rejected(
                         envelope,

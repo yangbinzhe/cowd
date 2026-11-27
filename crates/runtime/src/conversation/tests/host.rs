@@ -774,11 +774,12 @@ fn claimed_attempt_overdue_is_bounded() {
     use crate::AgenticTaskStatus::{Accepted, Claimed};
     // A review Task claimed by an admitted reviewer can legitimately outlast one
     // slow provider step (run36: settled at 300s while the review was in flight
-    // and landed eleven seconds later). The bound is wider, not removed.
-    assert!(!claimed_attempt_overdue(&Claimed, Some(0), 899_999));
-    assert!(claimed_attempt_overdue(&Claimed, Some(0), 900_000));
-    assert!(!claimed_attempt_overdue(&Claimed, None, 900_000));
-    assert!(!claimed_attempt_overdue(&Accepted, Some(0), 900_000));
+    // and landed eleven seconds later). run56 read 47 receipts and still missed a
+    // 15-minute window, so the bound is 25 minutes: wider, not removed.
+    assert!(!claimed_attempt_overdue(&Claimed, Some(0), 1_499_999));
+    assert!(claimed_attempt_overdue(&Claimed, Some(0), 1_500_000));
+    assert!(!claimed_attempt_overdue(&Claimed, None, 1_500_000));
+    assert!(!claimed_attempt_overdue(&Accepted, Some(0), 1_500_000));
 }
 
 #[test]

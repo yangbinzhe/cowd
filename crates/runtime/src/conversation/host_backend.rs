@@ -5460,8 +5460,14 @@ pub(crate) fn claimed_attempt_overdue(
     // retry load. run36 settled a mid-review claim at 300s; the review landed
     // eleven seconds after the root's window had already given up. The bound is
     // still bounded, only wider than one slow provider step.
+    // 25 minutes. run56 published the exploration review carrier and a reviewer
+    // claimed it within five seconds, then read 47 tool receipts without
+    // submitting; the 15-minute settlement failed it at exactly the window and
+    // the root turn ended with `awaiting_review_reconstruction`. The review is
+    // the one step that must outlive a long read, so the bound stays bounded but
+    // wider than the worst review pass observed so far.
     *status == crate::AgenticTaskStatus::Claimed
-        && claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 900_000)
+        && claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 1_500_000)
 }
 
 pub(super) fn cancellation_waited_ms(
