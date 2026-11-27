@@ -2430,7 +2430,80 @@ where
             // the graph supervisor runs the whole model chain before that loop
             // observes a wait (run20 kept publishing Tasks after the reopen).
             let goal_id = format!("goal:{}", ticket.graph_id);
-            let goal_projection = self.services.goal_store().projection(&goal_id).ok().flatten();
+            let mut goal_projection = self.services.goal_store().projection(&goal_id).ok().flatten();
+            // The completion owner must be asked from inside the model loop:
+            // the turn-level settle loop only runs after the graph supervisor
+            // returns, so run24 reached 4/4 accepted and still ended with
+            // `objective_complete_requested=false`.
+            //
+            // Drive BEFORE the review projection below. A request this step
+            // applies is reopened in the same second, and the reopened Goal wait
+            // is what puts the objective_review instruction and the review-only
+            // tool allowlist on the provider request this step is about to make.
+            // Projecting first (the run29/run30 order) let the step that caused
+            // the reopen issue a request that could not carry its own
+            // instruction, and left the obligation to a later model step that
+            // the graph never reached.
+            let mut drive_attempted = false;
+            {
+                let program_projection = goal_projection
+                    .as_ref()
+                    .and_then(|projection| projection.goal.execution_binding.as_ref())
+                    .and_then(|binding| {
+                        self.services
+                            .agent_action_service()
+                            .project(&binding.agentic_program_id)
+                            .ok()
+                    });
+                if let Some(program) = program_projection.as_ref() {
+                    let statuses = program
+                        .tasks
+                        .values()
+                        .map(|task| (task.terminal_note.is_some(), &task.status))
+                        .collect::<Vec<_>>();
+                    let goal_waiting = goal_projection
+                        .as_ref()
+                        .is_some_and(|projection| projection.goal.waiting.is_some());
+                    if crate::host::collaboration_tasks_are_concluded(statuses.into_iter())
+                        && program.completion_request.is_none()
+                        && program.objective_verdict.is_none()
+                        && !goal_waiting
+                    {
+                        let (session_id, turn_id, already_driven) = {
+                            let state = self.state.lock().await;
+                            (
+                                state.session_id.clone(),
+                                state.turn_id.clone(),
+                                state.completion_drive_revision == Some(program.revision),
+                            )
+                        };
+                        if !already_driven {
+                            self.state.lock().await.completion_drive_revision = Some(program.revision);
+                            drive_attempted = true;
+                            if let Err(error) = self
+                                .services
+                                .drive_agentic_objective_completion(&session_id, &turn_id, &ticket.graph_id)
+                                .await
+                            {
+                                // The request may already be durably applied even
+                                // when reconciliation reports an error (run30:
+                                // applied at .111, reopen committed at .204, drive
+                                // returned Err at .214). Re-read either way so the
+                                // wait this step just created is actionable now
+                                // instead of waiting for a step that may never run.
+                                super::record_agentic_completion_drive_failure(
+                                    self.services.as_ref(), &ticket.graph_id, "model_step",
+                                    program.revision, &error.to_string(),
+                                );
+                                tracing::warn!(%error, "per-step completion drive failed; the durable lane retries");
+                            }
+                        }
+                    }
+                }
+            }
+            if drive_attempted {
+                goal_projection = self.services.goal_store().projection(&goal_id).ok().flatten();
+            }
             let durable_review_wait = goal_projection
                 .as_ref()
                 .and_then(|projection| projection.goal.waiting.as_ref())
@@ -2478,53 +2551,6 @@ where
                         "note": "a reopened completion owes the original-objective review; the instruction is queued on every model step and the turn stops after the bounded window"
                     }),
                 );
-            }
-            // The completion owner must be asked from inside the model loop:
-            // the turn-level settle loop only runs after the graph supervisor
-            // returns, so run24 reached 4/4 accepted and still ended with
-            // `objective_complete_requested=false`.
-            let program_projection = goal_projection
-                .as_ref()
-                .and_then(|projection| projection.goal.execution_binding.as_ref())
-                .and_then(|binding| {
-                    self.services
-                        .agent_action_service()
-                        .project(&binding.agentic_program_id)
-                        .ok()
-                });
-            if let Some(program) = program_projection.as_ref() {
-                let statuses = program
-                    .tasks
-                    .values()
-                    .map(|task| (task.terminal_note.is_some(), &task.status))
-                    .collect::<Vec<_>>();
-                let goal_waiting = goal_projection
-                    .as_ref()
-                    .is_some_and(|projection| projection.goal.waiting.is_some());
-                if crate::host::collaboration_tasks_are_concluded(statuses.into_iter())
-                    && program.completion_request.is_none()
-                    && program.objective_verdict.is_none()
-                    && !goal_waiting
-                {
-                    let (session_id, turn_id, already_driven) = {
-                        let state = self.state.lock().await;
-                        (
-                            state.session_id.clone(),
-                            state.turn_id.clone(),
-                            state.completion_drive_revision == Some(program.revision),
-                        )
-                    };
-                    if !already_driven {
-                        self.state.lock().await.completion_drive_revision = Some(program.revision);
-                        if let Err(error) = self
-                            .services
-                            .drive_agentic_objective_completion(&session_id, &turn_id, &ticket.graph_id)
-                            .await
-                        {
-                            tracing::warn!(%error, "per-step completion drive failed; the durable lane retries");
-                        }
-                    }
-                }
             }
             // A Task that entered CancelRequested stops being schedulable, but
             // its retirement waits for the physical attempt to exit. When that

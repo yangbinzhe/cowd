@@ -1137,6 +1137,36 @@ mod agentic_program_stall_trigger_tests {
         }
     }
 
+
+    #[test]
+    fn a_running_node_owns_the_graph_head_and_blocks_a_completion_drive() {
+        // run30: the framework completion request landed 0.4s after
+        // `<graph>:24:tools-1` went Running, and that node never reached a
+        // terminal transition. The drive must not write the Program/Goal under
+        // a node that already captured its own cuts.
+        assert!(graph_head_is_owned([ExecutionNodeStatus::Running].into_iter()));
+        assert!(graph_head_is_owned([
+            ExecutionNodeStatus::Completed,
+            ExecutionNodeStatus::Running,
+        ]
+        .into_iter()));
+        // A parked or not-yet-started node owns nothing, so a quiescent graph
+        // still lets the turn loop ask the completion owner.
+        for status in [
+            ExecutionNodeStatus::Planned,
+            ExecutionNodeStatus::Ready,
+            ExecutionNodeStatus::Completed,
+            ExecutionNodeStatus::WaitingExternal,
+            ExecutionNodeStatus::Failed,
+        ] {
+            assert!(
+                !graph_head_is_owned([status].into_iter()),
+                "{status:?} must not block the completion drive"
+            );
+        }
+        assert!(!graph_head_is_owned(std::iter::empty()));
+    }
+
     #[test]
     fn a9_loop_progress_trigger_keeps_its_original_reason() {
         let stalled = AgenticProgramStallTrigger::LoopProgress { stalled_checks: 7, budget_elapsed: false };
@@ -1237,6 +1267,157 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
     item.authority = ContextAuthority::System;
     item.visibility = ContextVisibility::Private;
     item
+}
+
+/// A completion drive mutates the Program and Goal streams. A node whose
+/// executor future is in flight has already captured its own Program/Goal cuts
+/// and will commit them when it finishes, so writing under it turns that commit
+/// into a stale-source failure nothing retries (run30: the framework request
+/// applied at the same second as `<node>:tools-1` was running, and the node
+/// never reached a terminal transition).
+///
+/// `Running` is the only status that owns the head this way: a `Planned`, `Ready`
+/// or `WaitingExternal` node has captured nothing yet, so a drive from the turn
+/// loop cannot stale it.
+fn graph_head_is_owned(mut statuses: impl Iterator<Item = ExecutionNodeStatus>) -> bool {
+    statuses.any(|status| status == ExecutionNodeStatus::Running)
+}
+
+/// Name the node that keeps a reopened completion from reaching a model step.
+///
+/// The durable Goal wait says the original-objective review is owed, and the
+/// review instruction is queued, but a model step only runs when the root graph
+/// advances. In run30 the graph never advanced again: tools-1 stayed Running
+/// and the loop waited until the evaluator's inactivity window, leaving only
+/// a goal.blocked that named neither the node nor the reason. Relation-scoped
+/// and idempotent, so it can never re-arm the Program lane or repeat per tick.
+fn record_graph_head_stall(
+    services: &crate::RuntimeServices,
+    session_id: &str,
+    turn_id: &str,
+    graph_id: &str,
+    graph_revision: u64,
+    goal: &crate::execution_core::goal::GoalProjection,
+    program: &crate::AgenticProgramProjection,
+    running_nodes: &[String],
+    waited_ms: u64,
+    review_waiting: bool,
+) {
+    let store = services.event_store();
+    let stream_id = format!("agentic-graph-head:{}", program.program_id);
+    let key = format!(
+        "running-node:{graph_id}:{graph_revision}:{}:{}",
+        running_nodes.join("+"),
+        waited_ms / 60_000
+    );
+    if store
+        .event_by_idempotency_key(&stream_id, &key)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let expected = store.stream_revision(&stream_id).unwrap_or_default();
+    let payload = serde_json::json!({
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "graph_id": graph_id,
+        "graph_revision": graph_revision,
+        "program_id": program.program_id,
+        "program_revision": program.revision,
+        "goal_id": goal.goal.id,
+        "goal_waiting_reason": goal.goal.waiting.as_ref().map(|wait| wait.reason.clone()),
+        "running_nodes": running_nodes,
+        "review_waiting": review_waiting,
+        "waited_ms": waited_ms,
+        "note": "the reopened completion owes an objective review, but a node still owns the graph head and no model step can carry the instruction",
+    });
+    let request = crate::AppendTransactionRequest {
+        transaction_id: format!("agentic-graph-head-stall:{graph_id}:{key}"),
+        expected_streams: vec![crate::ExpectedStreamRevision {
+            stream_id: stream_id.clone(),
+            expected_revision: expected,
+        }],
+        events: vec![crate::RuntimeTransactionEventInput {
+            event: crate::RuntimeEventInput {
+                stream_id,
+                scope: crate::RuntimeEventScope::Relation,
+                kind: "agentic.graph_head.stalled".to_string(),
+                status: Some("stalled".to_string()),
+                actor: Some("runtime.completion_drive".to_string()),
+                refs: Vec::new(),
+                payload,
+            },
+            idempotency_key: Some(key),
+            schema_version: 1,
+        }],
+    };
+    if let Err(error) = store.append_transaction(request) {
+        tracing::warn!(%error, graph_id, "graph head stall record not appended");
+    }
+}
+
+/// One durable line for a framework completion drive that failed.
+///
+/// run30's drive applied the completion request and then failed 0.1s later; the
+/// only trace was a `tracing::warn!` in a log neither the evaluator nor the
+/// next reader sees. The wait that followed had no owner for ten minutes and
+/// nothing in `runtime_events` said why. This stream is Relation-scoped so it
+/// can never re-arm the Program lane, and the idempotency key keeps a retrying
+/// drive from burying the first failure.
+fn record_agentic_completion_drive_failure(
+    services: &crate::RuntimeServices,
+    graph_id: &str,
+    origin: &'static str,
+    program_revision: u64,
+    error: &str,
+) {
+    let store = services.event_store();
+    let stream_id = format!("agentic-completion-drive:{graph_id}");
+    let key = format!(
+        "drive-failed:{origin}:{program_revision}:{:x}",
+        Sha256::digest(error.as_bytes())
+    );
+    if store
+        .event_by_idempotency_key(&stream_id, &key)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let expected = store.stream_revision(&stream_id).unwrap_or_default();
+    let payload = serde_json::json!({
+        "graph_id": graph_id,
+        "origin": origin,
+        "program_revision": program_revision,
+        "error": error,
+        "note": "a framework completion drive failed; the durable Program/Goal state is unchanged by this record",
+    });
+    let request = crate::AppendTransactionRequest {
+        transaction_id: format!("agentic-completion-drive-failure:{graph_id}:{key}"),
+        expected_streams: vec![crate::ExpectedStreamRevision {
+            stream_id: stream_id.clone(),
+            expected_revision: expected,
+        }],
+        events: vec![crate::RuntimeTransactionEventInput {
+            event: crate::RuntimeEventInput {
+                stream_id,
+                scope: crate::RuntimeEventScope::Relation,
+                kind: "agentic.completion_drive.failed".to_string(),
+                status: Some("failed".to_string()),
+                actor: Some("runtime.completion_drive".to_string()),
+                refs: Vec::new(),
+                payload,
+            },
+            idempotency_key: Some(key),
+            schema_version: 1,
+        }],
+    };
+    if let Err(error) = store.append_transaction(request) {
+        tracing::warn!(%error, graph_id, "completion drive failure record not appended");
+    }
 }
 
 async fn settle_agentic_program_stall(
@@ -2136,6 +2317,28 @@ where
                     if !needs_drive {
                         continue;
                     }
+                    // Never mutate the Program while a node owns the graph head.
+                    // A tool batch commits its own Program/Goal cut; an idle
+                    // driver writing the completion request under it turns the
+                    // batch's in-flight commit into a stale-source failure that
+                    // no actor retries (run30: tools-1 Running for ten minutes
+                    // after a request applied at the same second).
+                    let graph_busy = services
+                        .graph_state_store()
+                        .load_async(&graph_id)
+                        .await
+                        .map(|graph| {
+                            graph_head_is_owned(
+                                graph
+                                    .nodes
+                                    .iter()
+                                    .filter_map(|node| graph.node_statuses.get(&node.id).copied()),
+                            )
+                        })
+                        .unwrap_or(false);
+                    if graph_busy {
+                        continue;
+                    }
                     let already = {
                         let state = state.lock().await;
                         state.completion_drive_revision == Some(program.revision)
@@ -2150,6 +2353,9 @@ where
                         .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
                         .await
                     {
+                        record_agentic_completion_drive_failure(
+                            &services, &graph_id, "turn_idle", program.revision, &error.to_string(),
+                        );
                         tracing::warn!(%error, "idle completion drive failed; the durable lane retries");
                     }
                 }
@@ -2181,6 +2387,12 @@ where
         // turn active until an external observation limit (run14).
         let mut review_wait_since: Option<std::time::Instant> = None;
         let mut review_wait_generation: Option<u64> = None;
+        // A review wait only advances when the root graph reaches another model
+        // step. A node that stays Running instead leaves the wait with no owner,
+        // so track that shape and name it once it outlives a notice window.
+        let mut review_wait_stall_probe: Option<(u64, String)> = None;
+        let mut review_wait_stall_since: Option<std::time::Instant> = None;
+        let mut review_wait_stall_recorded: Option<(u64, String)> = None;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2210,6 +2422,26 @@ where
                     .unwrap_or(ExecutionNodeStatus::Planned)
                     .is_terminal()
             });
+            // A node whose executor future is still in flight owns the graph
+            // head. Mutating the Program from this loop at that moment races the
+            // node's own Program/Goal commit: run30 showed the framework's
+            // completion request landing while tools-1 was Running, then the
+            // node never reached a terminal transition and the wait loop spun on
+            // a Running node until the evaluator's inactivity window.
+            let head_owned = graph_head_is_owned(
+                graph
+                    .nodes
+                    .iter()
+                    .filter_map(|node| graph.node_statuses.get(&node.id).copied()),
+            );
+            let running_nodes = graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    graph.node_statuses.get(&node.id) == Some(&ExecutionNodeStatus::Running)
+                })
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>();
             if !has_program_barrier || !has_non_terminal_work {
                 // One assessment on the way out. When the root graph has no live
                 // work left, the Program can still be open and unfinished; the
@@ -2308,6 +2540,7 @@ where
             if program.completion_request.is_none()
                 && program.objective_verdict.is_none()
                 && goal.goal.waiting.is_none()
+                && !head_owned
                 && collaboration_tasks_are_concluded(
                     program
                         .tasks
@@ -2327,6 +2560,13 @@ where
                     .drive_agentic_objective_completion(&session_id, &turn_id, &graph_id)
                     .await
                 {
+                    // The failure was only a log line, and the log is not the
+                    // record a run is judged by. run30's drive failed 0.1s after
+                    // it applied the request, and nothing in the durable store
+                    // said so; the next reader had to guess. Keep the reason.
+                    record_agentic_completion_drive_failure(
+                        &services, &graph_id, "turn_settle", program.revision, &error.to_string(),
+                    );
                     tracing::warn!(%error, "all-accepted completion drive failed; the durable lane retries");
                 }
             }
@@ -2413,6 +2653,30 @@ where
             let review_wait_elapsed = review_wait_since.is_some_and(|since| {
                 since.elapsed() >= std::time::Duration::from_secs(review_wait_bound)
             });
+            if !running_nodes.is_empty() {
+                let probe = (graph.revision, running_nodes.join(","));
+                if review_wait_stall_probe.as_ref() != Some(&probe) {
+                    review_wait_stall_probe = Some(probe);
+                    review_wait_stall_since = Some(std::time::Instant::now());
+                    review_wait_stall_recorded = None;
+                }
+                let waited_ms = review_wait_stall_since
+                    .map(|since| since.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
+                    .unwrap_or_default();
+                if waited_ms >= 60_000
+                    && review_wait_stall_recorded.as_ref() != review_wait_stall_probe.as_ref()
+                {
+                    review_wait_stall_recorded = review_wait_stall_probe.clone();
+                    record_graph_head_stall(
+                        &services, &session_id, &turn_id, &graph_id, graph.revision, &goal,
+                        &program, &running_nodes, waited_ms, review_waiting,
+                    );
+                }
+            } else {
+                review_wait_stall_probe = None;
+                review_wait_stall_since = None;
+                review_wait_stall_recorded = None;
+            }
             if advanced || legitimate_wait || program.completion_request.is_some() {
                 stalled_checks = 0;
             } else {
