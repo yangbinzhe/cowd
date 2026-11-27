@@ -3067,7 +3067,7 @@ impl RuntimeServices {
                     .saturating_add(consumed);
                 let events = self
                     .event_store()
-                    .list_stream_page_desc(&source, 64, skip)?;
+                    .list_stream_page_desc(&source, 512, skip)?;
                 if events.is_empty() {
                     break;
                 }

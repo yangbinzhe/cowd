@@ -2499,7 +2499,10 @@ pub(super) fn result_source_events(
     let mut after = 0;
     let mut events = Vec::new();
     while after < head {
-        let page = store.list_stream_after(source, after, head, 64, 4 * 1024 * 1024)?;
+        // A review build re-reads the whole Session; page size is the difference
+        // between one round trip per 64 events and one per 512 (run54: the full
+        // read dominates the 228s build).
+        let page = store.list_stream_after(source, after, head, 512, 16 * 1024 * 1024)?;
         if page.is_empty() {
             return Err("result metadata source has an incomplete durable page".into());
         }
@@ -2529,7 +2532,7 @@ pub(super) fn result_source_events_at_session_cut(
     let mut after = 0;
     let mut events = Vec::new();
     while after < historical_cut {
-        let page = store.list_stream_after(source, after, historical_cut, 64, 4 * 1024 * 1024)?;
+        let page = store.list_stream_after(source, after, historical_cut, 512, 16 * 1024 * 1024)?;
         if page.is_empty() { return Err("original Session material page incomplete".into()); }
         for event in page {
             if event.stream_id != source || event.sequence != after + 1 || event.sequence > historical_cut {
