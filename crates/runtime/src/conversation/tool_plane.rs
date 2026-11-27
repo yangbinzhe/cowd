@@ -16,13 +16,14 @@ use std::sync::Mutex;
 /// `unknown` would instead block the node on an effect that may never have
 /// started.
 ///
-/// 600s, not 300s. The phase instrumentation now shows the review build is real
-/// work, not a deadlock: run49/run50 recorded `evidence_built` at 228-240s while
-/// `evidence_validated` stayed under 120ms, and the tool deadline then abandoned
-/// the call in the ~60s of apply/presentation that follows. The bound stays; its
-/// sheet moves so a 240s build can finish instead of losing its own result.
+/// 300s. A 600s sheet was tried on phase evidence (the review build is real work
+/// at 228-240s), but two consecutive live runs (run51/run52) ended their root
+/// turn right after team creation with the longer sheet, while run50 with 300s
+/// published tasks. Neither change has a code path to the turn end, so the 300s
+/// value is restored as the control: run53 must tell whether the longer sheet was
+/// the trigger before it is reintroduced.
 pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(600);
+    std::time::Duration::from_secs(300);
 
 pub(crate) async fn execute_with_deadline<F, T>(future: F) -> Result<T, ToolError>
 where
