@@ -2234,21 +2234,33 @@ fn validate_approval_grant(
     if grant.effect_descriptor_hash.as_deref() != Some(effective_descriptor_hash) {
         return Err("approval grant effect descriptor mismatch".to_string());
     }
+    // Only scopes that name a concrete resource are resource targets. A scope
+    // with no target (shell, network, tool control) is already authorized by
+    // the capability and the effect descriptor hash compared above. Requiring a
+    // target match for those refused whole orchestrated read batches that also
+    // declared a shell scope: run32's first `tool_orchestrate` call was
+    // auto-approved and then failed with `approval grant resource scope
+    // mismatch`, failing the tool batch and aborting the turn before any work.
     if !grant.resource_targets.is_empty()
-        && !request.effect.scopes.iter().all(|scope| {
-            scope.target.as_ref().is_some_and(|requested| {
-                grant
-                    .resource_targets
-                    .iter()
-                    .any(|approved| approved == requested)
-            })
-        })
+        && !requested_targets_are_approved(&grant.resource_targets, &request.effect.scopes)
     {
         return Err("approval grant resource scope mismatch".to_string());
     }
     Ok(())
 }
 
+
+/// Every scope that names a concrete resource must be covered by the grant.
+///
+/// Untargeted scopes are not resource targets: `shell`/`network`/`tool` control
+/// scopes carry no path, and the capability plus the effect descriptor hash are
+/// what authorize them.
+fn requested_targets_are_approved(approved: &[String], scopes: &[PermissionScope]) -> bool {
+    scopes
+        .iter()
+        .filter_map(|scope| scope.target.as_ref())
+        .all(|requested| approved.iter().any(|target| target == requested))
+}
 fn normalized_effect_assessment(effect: &ToolEffectDescriptor) -> EffectAssessment {
     if effect.assessment != EffectAssessment::default() {
         return effect.assessment.clone();
@@ -4909,3 +4921,50 @@ pub fn persist_authorization_fixture_transitions(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod grant_scope_target_tests {
+    use super::requested_targets_are_approved;
+    use harness_contract::policy::{PermissionOperation, PermissionResource, PermissionScope};
+
+    fn scope(target: Option<&str>, resource: PermissionResource) -> PermissionScope {
+        PermissionScope {
+            resource,
+            operation: PermissionOperation::Read,
+            target: target.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn untargeted_scopes_do_not_require_a_resource_target() {
+        // run32: `tool_orchestrate` was auto-approved and then failed with
+        // `approval grant resource scope mismatch` because its shell scope has
+        // no target while the grant listed file targets. The turn aborted on its
+        // first tool batch.
+        let approved = vec!["crates/runtime/src/lib.rs".to_string()];
+        let scopes = vec![
+            scope(Some("crates/runtime/src/lib.rs"), PermissionResource::File),
+            scope(None, PermissionResource::Shell),
+        ];
+        assert!(requested_targets_are_approved(&approved, &scopes));
+    }
+
+    #[test]
+    fn a_target_outside_the_grant_is_still_refused() {
+        let approved = vec!["crates/runtime/src/lib.rs".to_string()];
+        let scopes = vec![scope(
+            Some("crates/memory/src/lib.rs"),
+            PermissionResource::File,
+        )];
+        assert!(!requested_targets_are_approved(&approved, &scopes));
+    }
+
+    #[test]
+    fn a_grant_without_resource_targets_is_not_narrowed_by_this_check() {
+        assert!(requested_targets_are_approved(
+            &[],
+            &[scope(None, PermissionResource::Shell)]
+        ));
+    }
+}
+
