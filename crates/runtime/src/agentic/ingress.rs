@@ -1046,7 +1046,15 @@ impl RuntimeServices {
                 ) {
                     validate_current_objective_review_scope(&program, &results)?;
                 }
-                let built = self
+                // A review build that never returns used to ride the whole tool
+                // deadline: run40's third review spent 300s per attempt and the
+                // deadline's cancellation then left `original call custody ...
+                // remains unknown` behind (the child node completed 301.6s later
+                // with 0 provider tokens). Fail at 240s with a typed, retryable
+                // reason instead: the reviewer can shrink its evidence set, and
+                // the dispatch sees a named refusal rather than an abandoned call.
+                let build_deadline = std::time::Duration::from_secs(240);
+                let built = tokio::time::timeout(build_deadline, self
                     .independent_result_review_with_evidence(
                         &envelope.actor,
                         &program,
@@ -1067,8 +1075,24 @@ impl RuntimeServices {
                             action: &envelope.action,
                             actor: &envelope.actor,
                         }),
-                    )
+                    ))
                     .await;
+                let built = match built {
+                    Ok(result) => result,
+                    Err(_) => {
+                        actions.record_review_apply_phase(
+                            &envelope.actor.program_id,
+                            &envelope.action_id,
+                            "build_timeout",
+                            phase_of(phase_started),
+                            rebuilds,
+                        );
+                        return Err(format!(
+                            "review_evidence_budget_exceeded: the review material/proof build exceeded {}s; retry with fewer or smaller evidence refs",
+                            build_deadline.as_secs(),
+                        ));
+                    }
+                };
                 match built {
                     Ok(review) => {
                         actions.record_review_apply_phase(
