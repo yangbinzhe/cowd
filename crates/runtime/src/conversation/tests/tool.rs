@@ -21,6 +21,7 @@ pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState
         first_model_step: true,
         pending_next_model_context: Vec::new(),
         review_wait_since_ms: None,
+        terminal_replan_ordinal: 0,
         completion_drive_revision: None,
         persistent_collaboration_context: Vec::new(),
         assistant_messages: Vec::new(),

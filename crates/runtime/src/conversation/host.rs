@@ -931,6 +931,7 @@ fn prepare_turn_graph_state(
         clean_terminal_retry_attempted: false,
         terminal_failure_narration: None,
         review_wait_since_ms: None,
+        terminal_replan_ordinal: 0,
         completion_drive_revision: None,
         consecutive_tool_failure_batches: 0,
         cold_start_failure_replans: 0,
@@ -5705,6 +5706,12 @@ pub(crate) struct TurnGraphState {
     /// First model step (epoch ms) that saw a review-required completion gap;
     /// cleared only when the Goal wait itself disappears.
     review_wait_since_ms: Option<u64>,
+    /// Monotonic ordinal for framework replans that return the root to work
+    /// from presentation. Two presentations at the same iteration built the
+    /// same dynamic node id and the second replan was refused as "must add at
+    /// least one uniquely identified node" (run33: a member settled during
+    /// presentation and the turn died on `settled-member-source-changed`).
+    terminal_replan_ordinal: u32,
     consecutive_tool_failure_batches: usize,
     /// Any turn may receive one Runtime-owned semantic replan after
     /// consecutive tool failures with no retained evidence. This is a bounded

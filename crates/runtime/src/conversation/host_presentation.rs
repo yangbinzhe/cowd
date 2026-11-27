@@ -3438,11 +3438,15 @@ where
                         item.visibility = ContextVisibility::Private;
                         item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
                         self.runtime.lock().await.push_next_model_context_item(item);
-                        let iteration = self.state.lock().await.iterations;
+                        let (iteration, ordinal) = {
+                            let mut state = self.state.lock().await;
+                            state.terminal_replan_ordinal = state.terminal_replan_ordinal.saturating_add(1);
+                            (state.iterations, state.terminal_replan_ordinal)
+                        };
                         let next = dynamic_node(
                             ticket,
                             iteration,
-                            "closure-rung-continuation",
+                            &format!("closure-rung-continuation-{ordinal}"),
                             ExecutionNodeKind::InlineModel,
                             "inline_model",
                             "inline_model",
@@ -3492,8 +3496,17 @@ where
                 state.terminal_presentation = None;
                 state.staged_terminal = None;
             }
-            let iteration = self.state.lock().await.iterations;
-            let next = dynamic_node(ticket, iteration, "settled-member-source-changed",
+            // Two presentations can reach this branch at the same iteration;
+            // the second replan used to rebuild the exact node id that already
+            // existed and was refused as "must add at least one uniquely
+            // identified node" (run33: the turn failed here while a member
+            // settled during presentation).
+            let (iteration, ordinal) = {
+                let mut state = self.state.lock().await;
+                state.terminal_replan_ordinal = state.terminal_replan_ordinal.saturating_add(1);
+                (state.iterations, state.terminal_replan_ordinal)
+            };
+            let next = dynamic_node(ticket, iteration, &format!("settled-member-source-changed-{ordinal}"),
                 ExecutionNodeKind::InlineModel, "inline_model", "inline_model");
             let current_sources = freeze_synthesize_goal_sources(self.services.as_ref(), &session_id, &turn_id, &goal_id)?;
             return inherit_synthesize_sources(
