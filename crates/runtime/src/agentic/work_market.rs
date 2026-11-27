@@ -322,6 +322,14 @@ pub(crate) fn claim_renewal_bound_from(raw: Option<&str>) -> Option<u32> {
 // materially improved retry still gets its opportunities before the bound.
 pub(crate) const MAX_TASK_EXECUTION_ATTEMPTS: u8 = 3;
 pub(crate) const MAX_TASK_REVIEW_ATTEMPTS: u8 = 3;
+/// A structural review stall is not a model failure. Custody-unknown receipts and
+/// torn review cuts exhaust a task when they are charged to the model's review
+/// budget: run39's 8aa83 was Blocked after three `original call custody ...`
+/// stalls, none of which the model caused, and the comment on the family split
+/// already said the model's budget only pays for the model's failures. Structural
+/// stalls keep their own, larger, explicitly named bound so a persistent
+/// infrastructure fault still terminates instead of retrying forever.
+pub(crate) const MAX_TASK_REVIEW_STRUCTURAL_STALLS: u8 = 8;
 /// Bounded review *rounds*. A rework verdict returns the Task to the market, and
 /// the re-executed Task must be reviewable again in its own physical execution:
 /// a dispatched Agent is identified by `digest(program | task | agent | mode |
@@ -756,14 +764,23 @@ still held, so a new attempt cannot settle its effect; remaining: not accepted",
                     task.failed_review_attempts = task.failed_review_attempts.saturating_add(1);
                 }
                 task.review_generation = task.review_generation.saturating_add(1);
-                let reviews_exhausted = task
-                    .failed_review_attempts
-                    .saturating_add(task.structural_review_stalls)
-                    >= MAX_TASK_REVIEW_ATTEMPTS;
+                let reviews_exhausted = task.failed_review_attempts >= MAX_TASK_REVIEW_ATTEMPTS;
+                let structural_exhausted =
+                    task.structural_review_stalls >= MAX_TASK_REVIEW_STRUCTURAL_STALLS;
                 task.status = if reviews_exhausted {
                     task.terminal_note = Some(blocked_exhaustion_note(
                         "review attempts",
                         MAX_TASK_REVIEW_ATTEMPTS,
+                        task.last_failure.as_deref(),
+                        family,
+                        task.failed_review_attempts,
+                        task.structural_review_stalls,
+                    ));
+                    AgenticTaskStatus::Blocked
+                } else if structural_exhausted {
+                    task.terminal_note = Some(blocked_exhaustion_note(
+                        "structural review attempts",
+                        MAX_TASK_REVIEW_STRUCTURAL_STALLS,
                         task.last_failure.as_deref(),
                         family,
                         task.failed_review_attempts,
@@ -2966,13 +2983,25 @@ mod criterion_source_tests {
                         _ => unreachable!(),
                     };
                     assert_eq!((model, stall), if structural { (0, attempt) } else { (attempt, 0) });
-                    assert_eq!(task.status == AgenticTaskStatus::Blocked, attempt == 3);
+                    // A structural stall has its own, larger bound: three of them
+                    // neither touch the model's budget nor end the Task. Only the
+                    // model's three failures exhaust here. Execute mode keeps its
+                    // existing combined bound until Batch 2 splits it with its own
+                    // tests; Review mode is the path run39's 8aa83 took.
+                    let expected_blocked = match mode {
+                        AgentAttemptMode::Execute => attempt == 3,
+                        AgentAttemptMode::Review => !structural && attempt == 3,
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(task.status == AgenticTaskStatus::Blocked, expected_blocked);
                 }
-                let note = program.tasks["task"].terminal_note.as_deref().expect("exhaustion note");
-                assert!(note.contains(&format!("failure_family={family}")), "{note}");
-                assert!(note.contains(if structural { "account=structural" } else { "account=model" }), "{note}");
-                assert!(note.contains(if structural { "model_attempts_charged=0" } else { "model_attempts_charged=3" }), "{note}");
-                assert!(note.contains(if structural { "structural_stalls=3" } else { "structural_stalls=0" }), "{note}");
+                if !structural {
+                    let note = program.tasks["task"].terminal_note.as_deref().expect("exhaustion note");
+                    assert!(note.contains(&format!("failure_family={family}")), "{note}");
+                    assert!(note.contains("account=model"), "{note}");
+                    assert!(note.contains("model_attempts_charged=3"), "{note}");
+                    assert!(note.contains("structural_stalls=0"), "{note}");
+                }
             }
         }
     }
@@ -3026,6 +3055,9 @@ turn cleanup failed: turn executors still hold the conversation runtime"
         };
         let mut program = program_with_objective("Read source");
         super::apply_task_publish(&mut program, &envelope(), &publish_input("source evidence"), Some("task"));
+        // Three structural stalls no longer end the Task: the model's review
+        // budget is untouched, and the structural account keeps its own bound
+        // (run39's 8aa83 was Blocked after three custody stalls it did not cause).
         for attempt in 1..=3 {
             super::apply_task_attempt_fail(
                 &mut program,
@@ -3033,7 +3065,7 @@ turn cleanup failed: turn executors still hold the conversation runtime"
             );
         }
         let task = &program.tasks["task"];
-        assert_eq!(task.status, AgenticTaskStatus::Blocked);
+        assert_eq!(task.status, AgenticTaskStatus::Submitted, "structural stalls do not exhaust");
         assert_eq!(
             task.failed_review_attempts, 0,
             "a structural stall is not the model's review budget"
@@ -3042,15 +3074,24 @@ turn cleanup failed: turn executors still hold the conversation runtime"
             task.structural_review_stalls, 3,
             "the structural account carries the stall"
         );
+        // The structural account still has a bound of its own, and the note names it.
+        for attempt in 4..=8 {
+            super::apply_task_attempt_fail(
+                &mut program,
+                &fail(attempt, format!("{structural} (attempt {attempt})")),
+            );
+        }
+        let task = &program.tasks["task"];
+        assert_eq!(task.status, AgenticTaskStatus::Blocked);
         let note = task.terminal_note.as_deref().expect("the exhaustion is named");
-        assert!(note.contains("review attempts exhausted at bounded 3"), "{note}");
+        assert!(note.contains("structural review attempts exhausted at bounded 8"), "{note}");
+        assert!(note.contains("structural_stalls=8"), "{note}");
         assert!(
             note.contains("failure_family=physical_extent_unsupported"),
             "the note names the family: {note}"
         );
         assert!(note.contains("account=structural"), "{note}");
         assert!(note.contains("model_attempts_charged=0"), "{note}");
-        assert!(note.contains("structural_stalls=3"), "{note}");
 
         // The model's own failures stay on the model's account.
         let mut program = program_with_objective("Read source");
