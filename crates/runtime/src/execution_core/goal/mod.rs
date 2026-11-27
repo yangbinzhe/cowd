@@ -1528,6 +1528,15 @@ impl GoalStore {
             if input.decision == ObjectiveReviewDecision::Satisfied {
                 let proof = verification
                     .ok_or("satisfied review requires Runtime physical-read verification")?;
+                // An unverified review carries no Goal cut at all. Reporting the
+                // CAS mismatch first masked the real reason in run31: the model
+                // re-read state_inspect for a revision that was never the
+                // problem and burned the review window on it.
+                if let Some(reason) = proof.unverified_reason.as_deref() {
+                    return Err(format!(
+                        "satisfied review is not verified: {reason}. Runtime needs the reviewer's own complete reads of the current results inside its own execution; the root's or a Task producer's reads do not count."
+                    ));
+                }
                 if proof.goal_spec_revision != Some(current.spec_revision)
                     || proof.goal_spec_digest.as_deref() != Some(current.spec_digest.as_str())
                 {

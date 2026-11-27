@@ -2619,10 +2619,25 @@ where
                 // reopen by publishing a NEW Task instead of reviewing. Restrict
                 // this request to the review route plus its reads, so the model
                 // cannot grow the Program while the Goal waits on the review.
+                // The review must come from a distinct admitted Agent, so the
+                // wait has to expose the route that admits and retires that
+                // actor. run31 showed the cost of the old six-tool list: the
+                // root discovered the requirement, tried agent_invite, was
+                // refused by this same list, fell back to its own
+                // objective_review, and burned the window on a review that
+                // Runtime refuses as unverified. Task publishing here is the
+                // review Task (purpose=exploration), not new objective work;
+                // the bounded window and the Goal wait stay the authority.
                 runtime.require_next_model_tool_action(vec![
                     harness_contract::agent_action::OBJECTIVE_REVIEW_TOOL_ID.to_string(),
                     harness_contract::agent_action::STATE_INSPECT_TOOL_ID.to_string(),
                     harness_contract::agent_action::ARTIFACT_COMMIT_TOOL_ID.to_string(),
+                    "agent_action_batch".to_string(),
+                    harness_contract::agent_action::AGENT_INVITE_TOOL_ID.to_string(),
+                    harness_contract::agent_action::TASK_PUBLISH_TOOL_ID.to_string(),
+                    harness_contract::agent_action::MESSAGE_PUBLISH_TOOL_ID.to_string(),
+                    harness_contract::agent_action::TASK_WITHDRAW_TOOL_ID.to_string(),
+                    harness_contract::agent_action::TASK_RELEASE_TOOL_ID.to_string(),
                     "read_file".to_string(),
                     "artifact_publish".to_string(),
                     "tool_search".to_string(),

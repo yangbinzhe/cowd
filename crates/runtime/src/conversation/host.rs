@@ -1260,7 +1260,7 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
         ContextSourceKind::Task,
         ContextRole::Instruction,
         format!(
-            "Completion was reopened because the original objective criterion has no semantic review. Before requesting completion again, call the objective_review tool for criterion user_intent with the delivered result and durable evidence. {}",
+            "Completion was reopened because criterion user_intent has no semantic review. Runtime does not accept this review from the root or from any Task producer: a distinct admitted Agent must read the current delivered results in its own execution and then call the objective_review tool for criterion user_intent. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs; (3) that Agent claims the Task and reads those refs itself; (4) the Agent calls objective_review with the results it actually read, its durable read receipts and a reason; (5) after the review is recorded, withdraw or release the review Task. The root calling objective_review itself is refused as unverified and does not count. {}",
             crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
         ),
     );
@@ -1283,30 +1283,25 @@ fn graph_head_is_owned(mut statuses: impl Iterator<Item = ExecutionNodeStatus>) 
     statuses.any(|status| status == ExecutionNodeStatus::Running)
 }
 
-/// Name the node that keeps a reopened completion from reaching a model step.
+/// Name a node that has owned the graph head without movement for a notice window.
 ///
-/// The durable Goal wait says the original-objective review is owed, and the
-/// review instruction is queued, but a model step only runs when the root graph
-/// advances. In run30 the graph never advanced again: tools-1 stayed Running
-/// and the loop waited until the evaluator's inactivity window, leaving only
-/// a goal.blocked that named neither the node nor the reason. Relation-scoped
-/// and idempotent, so it can never re-arm the Program lane or repeat per tick.
+/// Both paid freezes so far (run30, run31) ended the same way: a tool batch
+/// stayed Running after its effect was committed, the turn loop waited for a
+/// terminal transition that never came, and the run ended at the evaluator's
+/// inactivity window with only a goal.blocked that named neither the node nor
+/// the reason. Relation-scoped and idempotent per (revision, node, minute), so it
+/// can never re-arm the Program lane or repeat on every tick.
 fn record_graph_head_stall(
     services: &crate::RuntimeServices,
-    session_id: &str,
-    turn_id: &str,
     graph_id: &str,
     graph_revision: u64,
-    goal: &crate::execution_core::goal::GoalProjection,
-    program: &crate::AgenticProgramProjection,
     running_nodes: &[String],
     waited_ms: u64,
-    review_waiting: bool,
 ) {
     let store = services.event_store();
-    let stream_id = format!("agentic-graph-head:{}", program.program_id);
+    let stream_id = format!("agentic-graph-head:{graph_id}");
     let key = format!(
-        "running-node:{graph_id}:{graph_revision}:{}:{}",
+        "running-node:{graph_revision}:{}:{}",
         running_nodes.join("+"),
         waited_ms / 60_000
     );
@@ -1320,18 +1315,11 @@ fn record_graph_head_stall(
     }
     let expected = store.stream_revision(&stream_id).unwrap_or_default();
     let payload = serde_json::json!({
-        "session_id": session_id,
-        "turn_id": turn_id,
         "graph_id": graph_id,
         "graph_revision": graph_revision,
-        "program_id": program.program_id,
-        "program_revision": program.revision,
-        "goal_id": goal.goal.id,
-        "goal_waiting_reason": goal.goal.waiting.as_ref().map(|wait| wait.reason.clone()),
         "running_nodes": running_nodes,
-        "review_waiting": review_waiting,
         "waited_ms": waited_ms,
-        "note": "the reopened completion owes an objective review, but a node still owns the graph head and no model step can carry the instruction",
+        "note": "a node has owned the graph head without a graph revision change for the notice window; no model step can run and no terminal transition has been committed",
     });
     let request = crate::AppendTransactionRequest {
         transaction_id: format!("agentic-graph-head-stall:{graph_id}:{key}"),
@@ -2387,12 +2375,19 @@ where
         // turn active until an external observation limit (run14).
         let mut review_wait_since: Option<std::time::Instant> = None;
         let mut review_wait_generation: Option<u64> = None;
-        // A review wait only advances when the root graph reaches another model
-        // step. A node that stays Running instead leaves the wait with no owner,
-        // so track that shape and name it once it outlives a notice window.
-        let mut review_wait_stall_probe: Option<(u64, String)> = None;
-        let mut review_wait_stall_since: Option<std::time::Instant> = None;
-        let mut review_wait_stall_recorded: Option<(u64, String)> = None;
+        // Head ownership is a wait, not a stall, until it stops moving: track the
+        // running-node set against the graph revision so a live tool batch is not
+        // mistaken for a wedged one (run31: the root's objective_review batch was
+        // still in flight when the review window settled a blocked verdict under
+        // it, and that node never reached a terminal transition).
+        let mut head_probe: Option<(u64, String)> = None;
+        let mut head_since: Option<std::time::Instant> = None;
+        let mut head_recorded: Option<(u64, String)> = None;
+        // The review window is bounded twice: a short window since the last
+        // durable progress (a reviewer that keeps submitting is never cut off)
+        // and a hard ceiling since the reopen (so the wait still terminates).
+        let mut review_wait_progress: Option<(u64, u64)> = None;
+        let mut review_wait_opened_at: Option<std::time::Instant> = None;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2442,6 +2437,31 @@ where
                 })
                 .map(|node| node.id.clone())
                 .collect::<Vec<_>>();
+            let head_key = (graph.revision, running_nodes.join(","));
+            if running_nodes.is_empty() {
+                head_probe = None;
+                head_since = None;
+                head_recorded = None;
+            } else if head_probe.as_ref() != Some(&head_key) {
+                head_probe = Some(head_key);
+                head_since = Some(std::time::Instant::now());
+                head_recorded = None;
+            }
+            let head_waited_ms = head_since
+                .map(|since| since.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
+                .unwrap_or_default();
+            if !running_nodes.is_empty()
+                && head_waited_ms >= 60_000
+                && head_recorded.as_ref() != head_probe.as_ref()
+            {
+                head_recorded = head_probe.clone();
+                record_graph_head_stall(
+                    &services, &graph_id, graph.revision, &running_nodes, head_waited_ms,
+                );
+            }
+            // A head that has not moved for five minutes is wedged, not live:
+            // only then may this loop settle a bounded stall under it.
+            let head_stalled = !running_nodes.is_empty() && head_waited_ms >= 300_000;
             if !has_program_barrier || !has_non_terminal_work {
                 // One assessment on the way out. When the root graph has no live
                 // work left, the Program can still be open and unfinished; the
@@ -2608,8 +2628,21 @@ where
                     || wait.reason.contains("latest review missing"));
             if review_waiting {
                 let generation = goal.goal.waiting.as_ref().map(|wait| wait.generation);
+                // Any durable Program/Goal advance is review progress: the root
+                // read the Goal, submitted a review, or a refusal told it what to
+                // fix. Restart the short window so an actively reviewing root is
+                // never cut off mid-call (run31: the corrected review started 22s
+                // before the window closed it).
+                let progress_cut = (goal.stream_revision, program.revision);
+                if review_wait_progress.as_ref() != Some(&progress_cut) {
+                    review_wait_progress = Some(progress_cut);
+                    review_wait_since = Some(std::time::Instant::now());
+                }
                 if review_wait_since.is_none() {
                     review_wait_since = Some(std::time::Instant::now());
+                }
+                if review_wait_opened_at.is_none() {
+                    review_wait_opened_at = Some(std::time::Instant::now());
                 }
                 if generation != review_wait_generation {
                     review_wait_generation = generation;
@@ -2643,6 +2676,8 @@ where
             } else {
                 review_wait_since = None;
                 review_wait_generation = None;
+                review_wait_progress = None;
+                review_wait_opened_at = None;
             }
             // Bounded window is tunable for fixtures that observe a shorter
             // interval than the production default.
@@ -2653,38 +2688,24 @@ where
             let review_wait_elapsed = review_wait_since.is_some_and(|since| {
                 since.elapsed() >= std::time::Duration::from_secs(review_wait_bound)
             });
-            if !running_nodes.is_empty() {
-                let probe = (graph.revision, running_nodes.join(","));
-                if review_wait_stall_probe.as_ref() != Some(&probe) {
-                    review_wait_stall_probe = Some(probe);
-                    review_wait_stall_since = Some(std::time::Instant::now());
-                    review_wait_stall_recorded = None;
-                }
-                let waited_ms = review_wait_stall_since
-                    .map(|since| since.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
-                    .unwrap_or_default();
-                if waited_ms >= 60_000
-                    && review_wait_stall_recorded.as_ref() != review_wait_stall_probe.as_ref()
-                {
-                    review_wait_stall_recorded = review_wait_stall_probe.clone();
-                    record_graph_head_stall(
-                        &services, &session_id, &turn_id, &graph_id, graph.revision, &goal,
-                        &program, &running_nodes, waited_ms, review_waiting,
-                    );
-                }
-            } else {
-                review_wait_stall_probe = None;
-                review_wait_stall_since = None;
-                review_wait_stall_recorded = None;
-            }
             if advanced || legitimate_wait || program.completion_request.is_some() {
                 stalled_checks = 0;
             } else {
                 stalled_checks = stalled_checks.saturating_add(1);
             }
-            if review_wait_elapsed
-                || (!legitimate_wait && program.completion_request.is_none()
-                    && (stalled_checks >= turn_stall_checks_bound || budget_elapsed)) {
+            let review_ceiling_elapsed = review_wait_opened_at
+                .is_some_and(|opened| opened.elapsed() >= std::time::Duration::from_secs(600));
+            // Settling a stall writes the Program/Goal. Doing that under a node
+            // that is still running is the run31 freeze: the node's own commit
+            // goes stale and no actor retries it. Wait for the head unless it has
+            // been parked without movement long enough to be wedged, or the
+            // review ceiling has expired.
+            let settle_allowed = !head_owned || head_stalled || review_ceiling_elapsed;
+            if settle_allowed
+                && (review_wait_elapsed
+                    || review_ceiling_elapsed
+                    || (!legitimate_wait && program.completion_request.is_none()
+                        && (stalled_checks >= turn_stall_checks_bound || budget_elapsed))) {
                 match settle_agentic_program_stall(
                     services.as_ref(), &state, &session_id, &turn_id, &graph_id, &goal, &program,
                     AgenticProgramStallTrigger::LoopProgress {
