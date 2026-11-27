@@ -936,7 +936,7 @@ fn render_completion_view(
     let mut blocked = serde_json::Value::Null;
     if assessment.blocked == Some(ClosureBlock::TasksNotAccepted) {
         blocked = serde_json::json!({"reason":"tasks_not_accepted","outstanding":pending,
-            "hint":"Advance the actual Task state; task_review cannot close an unsubmitted Task. Retired Tasks are not accepted results."});
+            "hint":"Advance the actual Task state; task_review cannot close an unsubmitted Task. Retired Tasks are not accepted results. If a published Task was abandoned, withdraw it explicitly: every unclaimed Published delivery Task blocks completion, and run43 ended with four accepted Tasks blocked by three it never concluded."});
     }
     if assessment.has(ClosureStep::RegisterDelivery) {
         remaining.push(serde_json::json!({"step":"register_delivery","closing_tool":"artifact_commit",
