@@ -2504,6 +2504,30 @@ where
             if drive_attempted {
                 goal_projection = self.services.goal_store().projection(&goal_id).ok().flatten();
             }
+            // A review Task that an admitted reviewer currently owns is work in
+            // progress, not an idle wait. The short window must not terminate
+            // the turn under it (run36: the root forced a final answer at 333s
+            // while the reviewer was mid-review). The settle loop's hard ceiling
+            // still bounds the whole wait.
+            let review_in_flight = goal_projection
+                .as_ref()
+                .and_then(|projection| projection.goal.execution_binding.as_ref())
+                .and_then(|binding| {
+                    self.services
+                        .agent_action_service()
+                        .project(&binding.agentic_program_id)
+                        .ok()
+                })
+                .is_some_and(|program| {
+                    program.tasks.values().any(|task| {
+                        matches!(
+                            task.status,
+                            crate::AgenticTaskStatus::Claimed
+                                | crate::AgenticTaskStatus::Submitted
+                                | crate::AgenticTaskStatus::Rework
+                        )
+                    })
+                });
             let durable_review_wait = goal_projection
                 .as_ref()
                 .and_then(|projection| projection.goal.waiting.as_ref())
@@ -2642,7 +2666,7 @@ where
                     "artifact_publish".to_string(),
                     "tool_search".to_string(),
                 ]);
-                if review_window_elapsed {
+                if review_window_elapsed && !review_in_flight {
                     let mut state = self.state.lock().await;
                     if state.terminal_override.is_none() {
                         state.terminal_override = Some((
@@ -5293,8 +5317,13 @@ pub(crate) fn claimed_attempt_overdue(
     claimed_at_ms: Option<u64>,
     now_ms: u64,
 ) -> bool {
+    // A review Task claimed by an admitted reviewer is durable work, and the
+    // reviewer's own provider step can legitimately outlast five minutes under
+    // retry load. run36 settled a mid-review claim at 300s; the review landed
+    // eleven seconds after the root's window had already given up. The bound is
+    // still bounded, only wider than one slow provider step.
     *status == crate::AgenticTaskStatus::Claimed
-        && claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 300_000)
+        && claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 900_000)
 }
 
 pub(super) fn cancellation_waited_ms(

@@ -772,10 +772,13 @@ fn review_wait_transition_bounds_every_read_outcome() {
 fn claimed_attempt_overdue_is_bounded() {
     use super::host_backend::claimed_attempt_overdue;
     use crate::AgenticTaskStatus::{Accepted, Claimed};
-    assert!(!claimed_attempt_overdue(&Claimed, Some(0), 299_999));
-    assert!(claimed_attempt_overdue(&Claimed, Some(0), 300_000));
-    assert!(!claimed_attempt_overdue(&Claimed, None, 300_000));
-    assert!(!claimed_attempt_overdue(&Accepted, Some(0), 300_000));
+    // A review Task claimed by an admitted reviewer can legitimately outlast one
+    // slow provider step (run36: settled at 300s while the review was in flight
+    // and landed eleven seconds later). The bound is wider, not removed.
+    assert!(!claimed_attempt_overdue(&Claimed, Some(0), 899_999));
+    assert!(claimed_attempt_overdue(&Claimed, Some(0), 900_000));
+    assert!(!claimed_attempt_overdue(&Claimed, None, 900_000));
+    assert!(!claimed_attempt_overdue(&Accepted, Some(0), 900_000));
 }
 
 #[test]
