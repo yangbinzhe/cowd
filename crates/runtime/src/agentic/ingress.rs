@@ -1466,6 +1466,23 @@ impl RuntimeServices {
         turn_id: &str,
         root_execution_id: &str,
     ) -> Result<bool, String> {
+        Ok(self
+            .drive_agentic_objective_completion_typed(session_id, turn_id, root_execution_id)
+            .await?
+            .is_none())
+    }
+
+    /// The typed form: `Ok(None)` means a request was submitted (or reconciled);
+    /// `Ok(Some((code, detail)))` names the gate that declined. The per-step
+    /// caller uses the code to hand the model exactly the tool that can clear the
+    /// gap (run47: `goal_gap_non_review` = `issue_requires_classification`, and
+    /// the model was told the only rung left was `objective_complete_request`).
+    pub async fn drive_agentic_objective_completion_typed(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+        root_execution_id: &str,
+    ) -> Result<Option<(&'static str, String)>, String> {
         let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
         let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
         let Some(program) = self
@@ -1473,7 +1490,10 @@ impl RuntimeServices {
             .project_if_exists(&program_id)
             .map_err(|error| error.to_string())?
         else {
-            return Ok(false);
+            return Ok(Some((
+                "program_missing",
+                "no Program is bound to this root terminal".to_string(),
+            )));
         };
         // Only the Program that owns this exact root terminal is eligible.
         if program.objective_id != objective_id
@@ -1486,13 +1506,16 @@ impl RuntimeServices {
                     | crate::AgenticProgramStatus::CompletionRequested
             )
         {
-            return Ok(false);
+            return Ok(Some((
+                "program_ineligible",
+                "the Program does not own this exact root terminal".to_string(),
+            )));
         }
         // A request already exists: drive reconciliation rather than overwriting
         // the single completion-request slot.
         if program.completion_request.is_some() {
             self.reconcile_agentic_completion_request(&program_id)?;
-            return Ok(true);
+            return Ok(None);
         }
         // The Goal's own gate is stricter than the Program's rung gate. A Goal
         // that still requires an Objective review reopens every request the
@@ -1526,7 +1549,7 @@ impl RuntimeServices {
                     "goal_gap_non_review",
                     &gap,
                 );
-                return Ok(false);
+                return Ok(Some(("goal_gap_non_review", gap)));
             }
             tracing::info!(
                 program_id = %program_id,
@@ -1542,7 +1565,10 @@ impl RuntimeServices {
                 "no_objective_input",
                 "no accepted result refs were available to cite",
             );
-            return Ok(false);
+            return Ok(Some((
+                "no_objective_input",
+                "no accepted result refs were available to cite".to_string(),
+            )));
         };
         // The single authoritative gate: never force an incomplete objective.
         if let Some(gap) = crate::agentic::supervision::completion_gap(&program, &input) {
@@ -1563,7 +1589,7 @@ impl RuntimeServices {
                 "supervision_gap",
                 &gap,
             );
-            return Ok(false);
+            return Ok(Some(("supervision_gap", gap)));
         }
         let actor = harness_contract::agent_action::AgentActorBinding {
             original_execution: None,
@@ -1592,13 +1618,16 @@ impl RuntimeServices {
         };
         let observation = self.submit_agent_action_from_owner(&envelope, true, false, None, None, None).await?.into_single()?;
         if observation.status != harness_contract::agent_action::AgentActionStatus::Applied {
-            return Ok(false);
+            return Ok(Some((
+                "request_not_applied",
+                "the governed completion request was not applied".to_string(),
+            )));
         }
         // Reduce the request now so the deterministic Objective verdict is
         // durable before the caller presents; the durable lane would also do
         // this, but doing it here removes an asynchronous window.
         self.reconcile_agentic_completion_request(&program_id)?;
-        Ok(true)
+        Ok(None)
     }
 
     /// Settle the exact reviewed Task as a durable review-attempt failure so the

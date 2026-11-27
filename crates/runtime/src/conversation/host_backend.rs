@@ -2480,39 +2480,40 @@ where
                         if !already_driven {
                             self.state.lock().await.completion_drive_revision = Some(program.revision);
                             drive_attempted = true;
+                            // The typed drive names the gate that declined, so the model
+                            // is handed the exact tool that clears it. run47 declined on
+                            // `issue_requires_classification` while the closure ladder said
+                            // the only remaining rung was `objective_complete_request`.
                             match self
                                 .services
-                                .drive_agentic_objective_completion(&session_id, &turn_id, &ticket.graph_id)
+                                .drive_agentic_objective_completion_typed(&session_id, &turn_id, &ticket.graph_id)
                                 .await
                             {
-                                Ok(true) => {}
-                                Ok(false) => {
-                                    // A decline used to be an info-level log only, so a
-                                    // run that never issued a request could not say
-                                    // why (run38: 4/4 accepted at 06:39, request=0).
-                                    let reason = goal_projection
-                                        .as_ref()
-                                        .and_then(|projection| projection.goal.waiting.as_ref())
-                                        .map(|wait| wait.reason.clone())
-                                        .unwrap_or_else(|| "no durable Goal wait; the closure gap was not review-shaped or no accepted results were cited".to_string());
-                                    super::record_agentic_completion_drive_failure(
-                                        self.services.as_ref(), &ticket.graph_id, "model_step_declined",
-                                        program.revision, &format!("completion drive declined: {reason}"),
-                                    );
-                                    // Every Task is concluded, there is no request,
-                                    // no verdict and no Goal wait: the only action left
-                                    // is the exit decision. A model that answers in prose
-                                    // here ends the turn `unsatisfied` (run44: 3/3 accepted,
-                                    // 16 declined drives, 0 requests, root outcome failed
-                                    // with `partial`). Force the exit tool on the next
-                                    // step so the governed request actually happens.
-                                    let mut state = self.state.lock().await;
-                                    if state.force_tool_allowlist_next_model.is_none() {
-                                        state.force_tool_allowlist_next_model = Some(
-                                            ["objective_complete_request".to_string()]
-                                                .into_iter()
-                                                .collect(),
+                                Ok(None) => {}
+                                Ok(Some((code, detail))) => {
+                                    if code == "goal_gap_non_review"
+                                        && detail.starts_with("issue_requires_classification")
+                                    {
+                                        let mut item = crate::ContextItem::new(
+                                            format!("agentic-completion-issue-gap:{}", ticket.node_id),
+                                            crate::ContextSourceKind::Task,
+                                            crate::ContextRole::Instruction,
+                                            format!(
+                                                "Runtime completion gate: the Objective cannot complete until this issue is classified ({detail}). Call ONE message_publish carrying issue_dispositions: the exact issue ref, a disposition of must_resolve, disclose or resolved, a durable reason_ref, and evidence_refs drawn from artifact://, tool://, task:, issue: or program:. Do not request completion before that call applies."
+                                            ),
                                         );
+                                        item.authority = crate::ContextAuthority::System;
+                                        item.visibility = crate::ContextVisibility::Private;
+                                        item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
+                                        runtime.push_next_model_context_item(item);
+                                        let mut state = self.state.lock().await;
+                                        if state.force_tool_allowlist_next_model.is_none() {
+                                            state.force_tool_allowlist_next_model = Some(
+                                                ["message_publish".to_string()]
+                                                    .into_iter()
+                                                    .collect(),
+                                            );
+                                        }
                                     }
                                 }
                                 Err(error) => {
