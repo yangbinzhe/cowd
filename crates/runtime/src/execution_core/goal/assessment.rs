@@ -873,7 +873,7 @@ pub(crate) fn completion_view(
     completion_gap: Option<&str>,
 ) -> serde_json::Value {
     let assessment = CompletionAssessment::for_program(program, completion_gap);
-    render_completion_view(program, completion_gap, &assessment)
+    render_completion_view(program, completion_gap, &assessment, false)
 }
 
 /// The completion view whose ladder is the objective's participation
@@ -889,13 +889,14 @@ pub(crate) fn completion_view_for_goal(
     goal: &harness_contract::goal::GoalContract,
 ) -> serde_json::Value {
     let assessment = CompletionAssessment::for_bound(program, goal, completion_gap);
-    render_completion_view(program, completion_gap, &assessment)
+    render_completion_view(program, completion_gap, &assessment, true)
 }
 
 fn render_completion_view(
     program: &AgenticProgramProjection,
     completion_gap: Option<&str>,
     assessment: &CompletionAssessment,
+    goal_bound: bool,
 ) -> serde_json::Value {
     let facts = &assessment.facts;
     let teams = facts.teams;
@@ -1015,10 +1016,23 @@ fn render_completion_view(
     }
     let current = assessment.current();
     let satisfied = &assessment.satisfied;
+    // `exit_ready` used to be a hardcoded false while the instruction told the
+    // model to call `objective_complete_request` once it was true: the model was
+    // asked to wait for a field that could never change, and run38/run39 never
+    // issued the request. It is exactly the state the instruction names: nothing
+    // but the governed exit decision remains, no gap and no block is open.
+    // Bound to a Goal, nothing but the governed exit decision remains, no gap
+    // and no block is open. Without a bound Goal the view cannot decide the
+    // original-intent review, so it must not advertise readiness.
+    let exit_ready = goal_bound
+        && completion_gap.is_none()
+        && blocked.is_null()
+        && assessment.remaining.len() == 1
+        && assessment.remaining[0] == ClosureStep::RequestCompletion;
 
     serde_json::json!({
         "current": current,
-        "exit_ready": false,
+        "exit_ready": exit_ready,
         "readiness":"requires_bound_goal_verification",
         "blocked":blocked,
         "suggestions":["Topology is optional unless required by the bound user participation contract. Completion remains a governed request, not a count-derived verdict."],
@@ -1514,7 +1528,8 @@ impl BoundGoalAssessment {
                 CompletionAssessment::for_bound(program, &goal.goal, gap.as_deref())
             }
         };
-        let mut view = render_completion_view(program, self.gap(), &assessment);
+        let goal_bound = matches!(self, Self::Bound { .. });
+        let mut view = render_completion_view(program, self.gap(), &assessment, goal_bound);
         view["goal"] = self.goal_context(program);
         view["completion_assessment"] = self.inspection();
         view

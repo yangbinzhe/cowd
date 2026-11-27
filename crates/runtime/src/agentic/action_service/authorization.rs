@@ -398,6 +398,19 @@ fn validate_task_publish(
     envelope: &AgentActionEnvelope,
     input: &TaskPublishInput,
 ) -> Option<(&'static str, String)> {
+    // A root that publishes another delivery Task after every delivery Task is
+    // accepted re-opens the completion barrier it just satisfied. run38 accepted
+    // 4/4 at 06:39 and published a fifth Task at 06:41; the completion request
+    // never came. Exploration stays allowed: the independent review carrier is
+    // an exploration Task, not delivery work.
+    if input.purpose == harness_contract::agent_action::TaskPurpose::Delivery
+        && delivery_tasks_all_accepted(projection)
+    {
+        return Some((
+            "delivery_work_already_accepted",
+            "Every delivery Task is already accepted. Do not publish more delivery work: call objective_complete_request (Runtime verifies the Objective and rejects it if a condition regressed), or publish purpose=exploration for the independent review.".to_string(),
+        ));
+    }
     if let Some(blocked) = structural_execution_exhausted(projection) {
         return Some(("structural_execution_exhausted", blocked));
     }
@@ -426,6 +439,22 @@ fn validate_task_publish(
         .iter()
         .find(|task| !projection.tasks.contains_key(*task))
         .map(|missing| ("dependency_not_found", missing.clone()))
+}
+
+fn delivery_tasks_all_accepted(projection: &AgenticProgramProjection) -> bool {
+    let mut any = false;
+    for task in projection.tasks.values() {
+        if task.purpose != harness_contract::agent_action::TaskPurpose::Delivery
+            || task.status.is_retired()
+        {
+            continue;
+        }
+        any = true;
+        if task.status != crate::agentic::program::AgenticTaskStatus::Accepted {
+            return false;
+        }
+    }
+    any
 }
 
 fn validate_task_claim(
