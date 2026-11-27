@@ -2573,6 +2573,8 @@ impl RuntimeServices {
             .list_stream_after(root, 0, 1, 1, 4 * 1024 * 1024)?
             .first()
             .map_or(0, |event| event.commit_cursor);
+        self.record_review_stage(&program.program_id, "pre_loop", stage_started);
+        let mut material_events_scanned = 0usize;
         loop {
             let previous_start_cursor = start_cursor;
             for mut material in std::mem::take(&mut dependency_results) {
@@ -3070,6 +3072,7 @@ impl RuntimeServices {
                     break;
                 }
                 consumed += events.len();
+                material_events_scanned += events.len();
                 let before_start = events
                     .iter()
                     .any(|event| event.commit_cursor < start_cursor);
@@ -3587,7 +3590,12 @@ impl RuntimeServices {
             }
 
         }
-        self.record_review_stage(&program.program_id, "materials", stage_started);
+        let materials_stage = format!(
+            "materials:scanned={material_events_scanned}:sources={}:receipts={}",
+            material_revisions.len(),
+            selected_receipts.len(),
+        );
+        self.record_review_stage(&program.program_id, &materials_stage, stage_started);
         verification.producer_execution_ids.sort();
         verification.producer_execution_ids.dedup();
         verification.effect_source_refs.sort();
