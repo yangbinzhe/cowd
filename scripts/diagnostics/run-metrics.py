@@ -99,11 +99,14 @@ for line in psql("""
 print("\n== v59 refs ==")
 for line in psql("""
     SELECT 'tool_batch_ref_events', count(*)::text FROM runtime_events WHERE payload::text LIKE '%cowd_tool_batch_ref_v1%'
-    UNION ALL SELECT 'tools_ref_marker_visible', count(*)::text FROM runtime_events WHERE payload::text LIKE '%__cowd_tools_ref__%'
+    UNION ALL SELECT 'tools_ref_marker_visible_in_events', count(*)::text FROM runtime_events WHERE payload::text LIKE '%__cowd_tools_ref__%'
     UNION ALL SELECT 'tool_batch_manifest', count(*)::text FROM runtime_events WHERE kind='execution_node.agent_batch_manifest'
+    UNION ALL SELECT 'tools_ref_bodies', count(*)::text FROM artifact_objects WHERE compact_body IS NOT NULL AND position('__cowd_tools_ref__' IN encode(compact_body,'escape')) > 0
+    UNION ALL SELECT 'tools_ref_pointers', coalesce(sum(jsonb_array_length(jsonb_path_query_array(convert_from(compact_body,'UTF8')::jsonb, '$.**.__cowd_tools_ref__'))),0)::text FROM artifact_objects WHERE compact_body IS NOT NULL AND position('__cowd_tools_ref__' IN encode(compact_body,'escape')) > 0
+    UNION ALL SELECT 'tools_ref_referenced_bytes', coalesce(sum((jsonb_path_query_first(convert_from(compact_body,'UTF8')::jsonb, '$.**.__cowd_tools_ref__.bytes') #>> '{}')::bigint),0)::text FROM artifact_objects WHERE compact_body IS NOT NULL AND position('__cowd_tools_ref__' IN encode(compact_body,'escape')) > 0
     """):
     print(line)
-print("note: tools catalog pointers live inside batch bodies; marker_visible=0 does not mean the writer was off - scan the run's artifact bodies for __cowd_tools_ref__")
+print("note: readers expand tools-catalog pointers, so a marker is normally invisible in runtime_events.payload; the content plane rows above are the written form. bodies/pointers/referenced_bytes > 0 proves the writer fired.")
 
 print("\n== deviations ==")
 for line in psql("""
