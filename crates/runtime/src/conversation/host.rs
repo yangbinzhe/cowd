@@ -2385,6 +2385,20 @@ where
                     );
                     let item = objective_review_requirement_instruction(goal.stream_revision);
                     state.lock().await.pending_next_model_context.push(item);
+                    // A framework-issued completion can reopen while the root
+                    // turn owns no live model step (run30: 4/4 accepted, request
+                    // 00:38:46, reopen 00:38:46, then 8+ minutes of no events).
+                    // Wake the Program so the queued instruction reaches a real
+                    // step instead of waiting for an owner that will never run.
+                    crate::execution_core::graph::executors::resolve_agentic_program_wait(
+                        &program.program_id,
+                        &services.agent_action_service(),
+                        services.graph_state_store(),
+                        services.execution_supervisor().as_ref(),
+                        true,
+                    )
+                    .await
+                    .map_err(RuntimeError::new)?;
                 }
             } else {
                 review_wait_since = None;
