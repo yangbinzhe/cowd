@@ -421,6 +421,25 @@ impl ToolCatalog {
         Ok(Some(allowed))
     }
 
+    /// Remove a builtin tool from the model-exposed surface when its backend is
+    /// not configured.
+    ///
+    /// `mcp` is a dispatcher: with no configured MCP server every call can only
+    /// fail. run42 spent two turns on it (`scope assessment unresolved network
+    /// effect`) and the root turn ended `failed` with no Task published. A tool
+    /// the deployment cannot serve is not part of the action surface, and it
+    /// also must not sit in the provider cache prefix.
+    pub fn hide_model_exposed(&mut self, name: &str) -> bool {
+        let Some(index) = self.canonical_index.get(name).copied() else {
+            return false;
+        };
+        let Some(entry) = self.entries.get_mut(index) else {
+            return false;
+        };
+        entry.model_exposed = false;
+        true
+    }
+
     #[must_use]
     pub fn definitions(&self, allowed_tools: Option<&BTreeSet<String>>) -> Vec<ToolDefinition> {
         self.entry_order

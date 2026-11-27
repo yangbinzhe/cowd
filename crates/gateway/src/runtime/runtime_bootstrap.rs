@@ -64,9 +64,15 @@ pub(crate) fn assemble_runtime_state_with_loader(
         .feature_config()
         .clone()
         .with_hooks(runtime_config.hooks().merged(&plugin_hook_config));
-    let tool_registry =
+    let mut tool_registry =
         GatewayToolRegistry::with_plugin_tools(plugin_registry.aggregated_tools()?)?
             .with_runtime_tools(runtime_capability_tool_definitions())?;
+    // A dispatcher whose backend is absent is not an action: it is a trap.
+    // run42's root called `mcp` twice, got `scope assessment unresolved network
+    // effect`, and the turn ended failed before publishing a single Task.
+    if runtime_config.mcp().servers().is_empty() {
+        tool_registry.hide_model_exposed("mcp");
+    }
     Ok(RuntimeBootstrapState {
         feature_config,
         tool_registry,
