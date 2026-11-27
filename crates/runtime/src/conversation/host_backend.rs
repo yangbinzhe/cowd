@@ -2633,6 +2633,67 @@ where
                     runtime.require_next_model_final_response();
                 }
             }
+            // A Published Task that no admitted member can start holds the
+            // completion gate closed with no owner. Name it after a bounded
+            // window so the model can withdraw or supersede it with truthful
+            // evidence instead of waiting for a claimant that never comes
+            // (run37: 8 published, 3 accepted, one Published Task stranded).
+            let stalled_published = {
+                let program = goal_projection
+                    .as_ref()
+                    .and_then(|projection| projection.goal.execution_binding.as_ref())
+                    .and_then(|binding| {
+                        self.services
+                            .agent_action_service()
+                            .project(&binding.agentic_program_id)
+                            .ok()
+                    });
+                let mut state = self.state.lock().await;
+                let mut stalled = Vec::new();
+                if let Some(program) = program {
+                    let active: std::collections::BTreeSet<String> = program
+                        .tasks
+                        .values()
+                        .filter(|task| {
+                            task.status == crate::AgenticTaskStatus::Published
+                                && task.claimed_at_ms.is_none()
+                                && task.active_attempts.is_empty()
+                        })
+                        .map(|task| task.task_id.clone())
+                        .collect();
+                    state
+                        .published_first_seen_ms
+                        .retain(|task_ref, _| active.contains(task_ref));
+                    for task_ref in active {
+                        let first = *state
+                            .published_first_seen_ms
+                            .entry(task_ref.clone())
+                            .or_insert(now_ms);
+                        let waited = now_ms.saturating_sub(first);
+                        if waited >= 300_000 {
+                            stalled.push((task_ref, waited));
+                        }
+                    }
+                } else {
+                    state.published_first_seen_ms.clear();
+                }
+                stalled
+            };
+            if let Some((task_id, waited_ms)) = stalled_published.into_iter().next() {
+                let mut item = crate::ContextItem::new(
+                    format!("stalled-published:{task_id}"),
+                    crate::ContextSourceKind::Task,
+                    crate::ContextRole::Instruction,
+                    format!(
+                        "Task {task_id} has been Published for {}s with no claimant and no active attempt, so it holds the completion gate closed. Withdraw it, or supersede it with a real successor, citing truthful evidence; otherwise name it in an honest blocked final answer.",
+                        waited_ms / 1_000
+                    ),
+                );
+                item.authority = crate::ContextAuthority::System;
+                item.visibility = crate::ContextVisibility::Private;
+                runtime.push_next_model_context_item(item);
+                runtime.require_next_model_tool_call();
+            }
             if let Some(since) = first_wait {
                 runtime.push_next_model_context_item(
                     crate::host::objective_review_requirement_instruction(since),
@@ -5338,7 +5399,7 @@ pub(super) fn cancellation_waited_ms(
 }
 
 const CANCELLATION_RETIREMENT_NOTICE_MS: u64 = 120_000;
-const CANCELLATION_RETIREMENT_BOUND_MS: u64 = 300_000;
+pub(super) const CANCELLATION_RETIREMENT_BOUND_MS: u64 = 300_000;
 
 pub(super) fn review_wait_deadline_reached(first_wait_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(first_wait_ms) >= REVIEW_WAIT_BOUND_MS
@@ -13970,6 +14031,7 @@ mod closed_host_continuity_475_tests {
             first_model_step: true,
             pending_next_model_context: Vec::new(),
             review_wait_since_ms: None,
+            published_first_seen_ms: std::collections::BTreeMap::new(),
             terminal_replan_ordinal: 0,
             completion_drive_revision: None,
             persistent_collaboration_context: Vec::new(),

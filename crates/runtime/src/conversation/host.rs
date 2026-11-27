@@ -931,6 +931,7 @@ fn prepare_turn_graph_state(
         clean_terminal_retry_attempted: false,
         terminal_failure_narration: None,
         review_wait_since_ms: None,
+        published_first_seen_ms: std::collections::BTreeMap::new(),
         terminal_replan_ordinal: 0,
         completion_drive_revision: None,
         consecutive_tool_failure_batches: 0,
@@ -2397,6 +2398,13 @@ where
         // ceiling itself may trigger one.
         let mut stall_settle_at: Option<std::time::Instant> = None;
         let mut ceiling_stall_settles: u32 = 0;
+        // One bounded supervisor settlement per (task, attempt, Program
+        // revision) for a CancelRequested Task whose attempt never exited.
+        let mut cancel_settle_key: Option<String> = None;
+        // Consecutive iterations where this turn could not observe its own stable
+        // Program/Goal binding. run37 went silent for 600s here because the
+        // branch cleared the stall counter on every miss and waited forever.
+        let mut source_missing_checks: u32 = 0;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2517,10 +2525,80 @@ where
             let Some((program, goal)) = host_backend::stable_collaboration_sources(
                 services.as_ref(), &session_id, &turn_id,
             ) else {
-                stalled_checks = 0;
+                source_missing_checks = source_missing_checks.saturating_add(1);
+                if source_missing_checks == 6 {
+                    record_agentic_completion_drive_failure(
+                        &services, &graph_id, "turn_settle_sources_missing", 0,
+                        "stable_collaboration_sources returned none while the root graph still had non-terminal work",
+                    );
+                }
+                if source_missing_checks >= 30 {
+                    // The turn cannot observe its own Program/Goal binding. Waiting
+                    // longer only turns this into an evaluator inactivity window
+                    // with no named owner; stop and let the terminal report it.
+                    return Err(RuntimeError::new(format!(
+                        "turn could not observe its Program/Goal binding for {} consecutive checks; graph={graph_id} still had non-terminal work",
+                        source_missing_checks
+                    )));
+                }
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), notify.notified()).await;
                 continue;
             };
+            source_missing_checks = 0;
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            // A CancelRequested Task keeps the completion barrier closed until its
+            // physical attempt exits. The per-step notice can only run inside a
+            // live model step; without one the wait outlived the turn (run23,
+            // run37). The supervisor may fail that registered attempt, and the
+            // reducer maps the `attempt_unconfirmed` prefix to Blocked with a
+            // terminal note, which is a conclusion the completion gate accepts.
+            let overdue_cancel = program.tasks.values().find_map(|task| {
+                let waited = host_backend::cancellation_waited_ms(
+                    &task.status, task.cancel_requested_at_ms, now_ms)?;
+                if waited < host_backend::CANCELLATION_RETIREMENT_BOUND_MS {
+                    return None;
+                }
+                let execution = task
+                    .claim_execution_id
+                    .clone()
+                    .or_else(|| task.active_attempts.keys().next().cloned())?;
+                Some((task.task_id.clone(), execution))
+            });
+            if let Some((task_ref, execution_id)) = overdue_cancel {
+                let key = format!("{task_ref}:{execution_id}:{}", program.revision);
+                if cancel_settle_key.as_deref() != Some(key.as_str()) {
+                    cancel_settle_key = Some(key);
+                    let envelope = harness_contract::agent_action::AgentActionEnvelope {
+                        action_id: format!("runtime-cancel-retirement:{task_ref}:{execution_id}"),
+                        actor: crate::agentic::execution::dispatch::agentic_supervisor_actor(
+                            &program, Some(execution_id.clone()),
+                        ),
+                        expected_revision: Some(program.revision),
+                        action: harness_contract::agent_action::AgentAction::TaskAttemptFail(
+                            harness_contract::agent_action::TaskAttemptFailInput {
+                                task_ref: task_ref.clone(),
+                                execution_id,
+                                mode: harness_contract::agent_action::AgentAttemptMode::Execute,
+                                reason: "attempt_unconfirmed: the CancelRequested attempt did not exit inside the bounded retirement window".to_string(),
+                                retryable: false,
+                            },
+                        ),
+                    };
+                    match services.submit_runtime_supervisor_action(&envelope).await {
+                        Ok(observation)
+                            if observation.status
+                                == harness_contract::agent_action::AgentActionStatus::Applied => {}
+                        Ok(observation) => {
+                            tracing::warn!(error = ?observation.error, task_ref, "cancel retirement settlement was rejected; keeping the durable state");
+                        }
+                        Err(error) => tracing::warn!(%error, task_ref, "cancel retirement settlement failed"),
+                    }
+                }
+            }
             if program.objective_verdict.as_ref().is_some_and(|verdict|
                 verdict.kind == harness_contract::goal::ObjectiveTerminalKind::Satisfied)
             {
@@ -5722,6 +5800,11 @@ pub(crate) struct TurnGraphState {
     /// First model step (epoch ms) that saw a review-required completion gap;
     /// cleared only when the Goal wait itself disappears.
     review_wait_since_ms: Option<u64>,
+    /// First model step (epoch ms) that saw each Published Task with no
+    /// claimant and no active attempt. A Task nobody can start holds the
+    /// completion gate closed (run37: 8 published, only 3 accepted), so the
+    /// step names it once the bounded window elapses.
+    published_first_seen_ms: std::collections::BTreeMap<String, u64>,
     /// Monotonic ordinal for framework replans that return the root to work
     /// from presentation. Two presentations at the same iteration built the
     /// same dynamic node id and the second replan was refused as "must add at
