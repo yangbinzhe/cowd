@@ -5041,15 +5041,13 @@ pub(super) fn actual_input_snapshot_for_phase(
             .push(serde_json::json!({"grade":"bounded_process_history","execution":run}));
     }
     let session = format!("session:{}", program.session_id);
-    let session_events = match session_tail {
-        Some(tail) if tail.source.stream_id == session =>
-            super::results::result_source_events_at_session_cut(store, &session, &mut actual.sources,
-                tail.source.expected_revision, tail.observed_revision)?,
-        Some(_) => return Err("original Session material tail belongs to another source".into()),
-        None => super::results::result_source_events(store, &session, &mut actual.sources)?,
-    };
+    // Load every consumer first, then decide whether the Session stream is
+    // needed at all. Only `tool.invocation.completed` consumers authenticate
+    // against their plan in the Session; the effect-intent and publication
+    // paths never read it. Reading a long Session is the review build's
+    // dominant cost (run54/55: the actual_input stage alone exceeded 240s).
     let mut seen_boundaries = BTreeSet::new();
-    let mut windows = std::collections::BTreeMap::new();
+    let mut consumers = Vec::new();
     for boundary in boundaries {
         if !seen_boundaries.insert((
             boundary.producer.clone(),
@@ -5059,6 +5057,28 @@ pub(super) fn actual_input_snapshot_for_phase(
             continue;
         }
         let consumer = verify_material_event(store, &boundary.source, &mut actual.sources)?;
+        consumers.push((boundary, consumer));
+    }
+    let needs_session = consumers
+        .iter()
+        .any(|(_, consumer)| consumer.kind == "tool.invocation.completed");
+    let session_events = if needs_session {
+        match session_tail {
+            Some(tail) if tail.source.stream_id == session =>
+                super::results::result_source_events_at_session_cut(store, &session, &mut actual.sources,
+                    tail.source.expected_revision, tail.observed_revision)?,
+            Some(_) => return Err("original Session material tail belongs to another source".into()),
+            None => super::results::result_source_events(store, &session, &mut actual.sources)?,
+        }
+    } else {
+        // The Session cut is still observed and recorded even when no consumer
+        // needs the events: the snapshot's source revisions are the review's
+        // discovery evidence (R1-581), and skipping the read must not drop it.
+        super::results::pin_result_source(store, &session, &mut actual.sources)?;
+        Vec::new()
+    };
+    let mut windows = std::collections::BTreeMap::new();
+    for (boundary, consumer) in consumers {
         authenticate_actual_consumer(boundary, &consumer, &session_events)?;
         retain_actual_material(&mut actual.material_events, &consumer);
         if !consumer.payload["root_effect_owner"].is_null() {
