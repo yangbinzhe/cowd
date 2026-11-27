@@ -3019,24 +3019,32 @@ impl RuntimeServices {
             // failures (`cut changed`, then `unverified`, then the hard Satisfied
             // rejection) all came from re-reading a live head: the Session stream
             // moves at ~0.83 events/s and a review takes ~100s.
-            let mut after = 0u64;
+            // Pinned snapshot in the bounded direction. The snapshot head is
+            // `material_revision`; each page skips the events appended after it
+            // and the scan stops at the review's own discovery cut. Reading the
+            // whole stream from sequence 0 made one review build take 240s on a
+            // long Session (run49) and then ride the tool deadline.
+            let mut consumed = 0usize;
             loop {
-                let events = self.event_store().list_stream_after(
-                    &source,
-                    after,
-                    material_revision,
-                    64,
-                    4 * 1024 * 1024,
-                )?;
+                let tail = self
+                    .event_store()
+                    .stream_revision(&source)
+                    .map_err(|error| error.to_string())?;
+                let skip = usize::try_from(tail.saturating_sub(material_revision))
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(consumed);
+                let events = self
+                    .event_store()
+                    .list_stream_page_desc(&source, 64, skip)?;
                 if events.is_empty() {
                     break;
                 }
-                after = events
-                    .last()
-                    .map(|event| event.sequence)
-                    .unwrap_or(after);
+                consumed += events.len();
+                let before_start = events
+                    .iter()
+                    .any(|event| event.commit_cursor < start_cursor);
                 for event in events {
-                    if event.commit_cursor < start_cursor {
+                    if event.commit_cursor < start_cursor || event.sequence > material_revision {
                         continue;
                     }
                     let reference = receipt_alias(source.as_str(), &event);
@@ -3524,6 +3532,9 @@ impl RuntimeServices {
                     }
                 }
 
+                if before_start {
+                    break;
+                }
             }
             #[cfg(test)]
             if let Some((_, entered, release)) = PROOF_MATERIAL_CUT_BARRIER
