@@ -2499,6 +2499,21 @@ where
                                         self.services.as_ref(), &ticket.graph_id, "model_step_declined",
                                         program.revision, &format!("completion drive declined: {reason}"),
                                     );
+                                    // Every Task is concluded, there is no request,
+                                    // no verdict and no Goal wait: the only action left
+                                    // is the exit decision. A model that answers in prose
+                                    // here ends the turn `unsatisfied` (run44: 3/3 accepted,
+                                    // 16 declined drives, 0 requests, root outcome failed
+                                    // with `partial`). Force the exit tool on the next
+                                    // step so the governed request actually happens.
+                                    let mut state = self.state.lock().await;
+                                    if state.force_tool_allowlist_next_model.is_none() {
+                                        state.force_tool_allowlist_next_model = Some(
+                                            ["objective_complete_request".to_string()]
+                                                .into_iter()
+                                                .collect(),
+                                        );
+                                    }
                                 }
                                 Err(error) => {
                                     // The request may already be durably applied even
