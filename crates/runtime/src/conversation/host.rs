@@ -1261,7 +1261,7 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
         ContextSourceKind::Task,
         ContextRole::Instruction,
         format!(
-            "Completion was reopened because criterion user_intent has no semantic review. Runtime does not accept this review from the root or from any Task producer: a distinct admitted Agent must read the current delivered results in its own execution and then call the objective_review tool for criterion user_intent. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs; (3) that Agent claims the Task and reads those refs itself; (4) the Agent calls objective_review with the results it actually read, its durable read receipts and a reason; (5) after the review is recorded, withdraw or release the review Task. The root calling objective_review itself is refused as unverified and does not count. {}",
+            "Completion was reopened because criterion user_intent has no semantic review. Runtime does not accept this review from the root or from any Task producer: a distinct admitted Agent must read the current delivered results in its own execution and then call the objective_review tool for criterion user_intent. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs, and cite delivered `artifact://` refs there (a `task:` reference is work, not a result: read_ref cannot replay one); (3) that Agent claims the Task and reads those artifact refs itself; (4) the Agent calls objective_review with the results it actually read, its durable read receipts and a reason; (5) after the review is recorded, withdraw or release the review Task. The root calling objective_review itself is refused as unverified and does not count. {}",
             crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
         ),
     );
@@ -2389,6 +2389,14 @@ where
         // and a hard ceiling since the reopen (so the wait still terminates).
         let mut review_wait_progress: Option<(u64, u64)> = None;
         let mut review_wait_opened_at: Option<std::time::Instant> = None;
+        // The stall settlement writes one durable Goal observation per attempt.
+        // Retried decisions kept the loop's `continue` immediate, and because
+        // the fingerprint includes the goal stream revision every retry was a
+        // new observation: run35 spun at ~2.5 observations/second once the
+        // review ceiling elapsed. Throttle the attempt and bound how often the
+        // ceiling itself may trigger one.
+        let mut stall_settle_at: Option<std::time::Instant> = None;
+        let mut ceiling_stall_settles: u32 = 0;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -2701,12 +2709,20 @@ where
             // goes stale and no actor retries it. Wait for the head unless it has
             // been parked without movement long enough to be wedged, or the
             // review ceiling has expired.
-            let settle_allowed = !head_owned || head_stalled || review_ceiling_elapsed;
-            if settle_allowed
+            let ceiling_trigger = review_ceiling_elapsed && ceiling_stall_settles < 3;
+            let settle_allowed = !head_owned || head_stalled || ceiling_trigger;
+            let settle_ready = stall_settle_at
+                .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30));
+            if settle_ready
+                && settle_allowed
                 && (review_wait_elapsed
-                    || review_ceiling_elapsed
+                    || ceiling_trigger
                     || (!legitimate_wait && program.completion_request.is_none()
                         && (stalled_checks >= turn_stall_checks_bound || budget_elapsed))) {
+                stall_settle_at = Some(std::time::Instant::now());
+                if ceiling_trigger {
+                    ceiling_stall_settles = ceiling_stall_settles.saturating_add(1);
+                }
                 match settle_agentic_program_stall(
                     services.as_ref(), &state, &session_id, &turn_id, &graph_id, &goal, &program,
                     AgenticProgramStallTrigger::LoopProgress {

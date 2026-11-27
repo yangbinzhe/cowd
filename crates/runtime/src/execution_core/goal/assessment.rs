@@ -978,7 +978,7 @@ fn render_completion_view(
                  completion until this clears."
             )
         } else {
-            "The Goal verifier records a completion gap, so the Objective is not closable yet. Close this gap first; do not re-request completion until it clears. Close it by having an Agent READ the delivered results itself in its own execution and then call objective_review: a read by another Agent, by the root, or by an earlier attempt of the same Agent does not count, and submitting the review before those reads only burns the retry budget.".to_string()
+            "The Goal verifier records a completion gap, so the Objective is not closable yet. Close this gap first; do not re-request completion until it clears. Close it by having an Agent READ the delivered results itself in its own execution and then call objective_review: a read by another Agent, by the root, or by an earlier attempt of the same Agent does not count, and submitting the review before those reads only burns the retry budget. Read the delivered `artifact://` refs: a `task:` reference names work, not a result, and read_ref cannot replay one.".to_string()
         };
         let needs_independent_actor = kind.closing_tool() == "objective_review";
         let optional_route = needs_independent_actor.then(|| serde_json::json!({
