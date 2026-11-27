@@ -12336,6 +12336,20 @@ where
                 item.evidence = protocol.artifact_evidence_refs.clone();
                 state.pending_next_model_context.push(item);
             }
+            if let Some(answer) = orchestration_terminal_summary.as_ref() {
+                state.terminal_override = Some((GoalCompletion::Satisfied, answer.clone()));
+                drop(state);
+                // A provider-authored Synthesize node cannot earn original-call
+                // custody for a result it did not produce. run34's delegated
+                // turn died at
+                // `<graph>:4:orchestration-terminal-synthesize` with "callback
+                // has no canonical original outcome or retirement". The
+                // canonical precommitted synthesize carries the same verified
+                // orchestration terminal (already in `terminal_override`)
+                // without a second provider dependency, exactly as the
+                // provider-block branch does for its cached local answer.
+                return Ok(precommitted_terminal_outcome(ticket));
+            }
             let node = if let Some(answer) = orchestration_terminal_summary.as_ref() {
                 state.terminal_override = Some((GoalCompletion::Satisfied, answer.clone()));
                 let mut node = dynamic_node(
