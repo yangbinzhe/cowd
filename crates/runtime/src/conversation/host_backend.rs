@@ -2456,6 +2456,50 @@ where
                             .ok()
                     });
                 if let Some(program) = program_projection.as_ref() {
+                    // The Goal waits on the original-intent review, and the carrier
+                    // that makes that review possible is an exploration Task. run48
+                    // invited a reviewer but published no carrier (all three
+                    // task_publish were delivery), and the root turn ended
+                    // `failed(partial/unsatisfied)` with 6 uncovered result refs.
+                    // Hand the model exactly `task_publish`; the delivery-already-
+                    // accepted guard refuses a delivery Task in this state, so the
+                    // publish it can make is the exploration carrier.
+                    if let Some(wait) = goal_projection.as_ref().and_then(|projection| {
+                        projection
+                            .goal
+                            .waiting
+                            .as_ref()
+                            .filter(|wait| {
+                                wait.reason.contains("original_intent_review_required")
+                            })
+                    }) {
+                        let carrier_exists = program.tasks.values().any(|task| {
+                            task.purpose
+                                == harness_contract::agent_action::TaskPurpose::Exploration
+                                && !task.status.is_retired()
+                        });
+                        if !carrier_exists {
+                            let mut item = crate::ContextItem::new(
+                                format!("agentic-review-carrier-required:{}", ticket.node_id),
+                                crate::ContextSourceKind::Task,
+                                crate::ContextRole::Instruction,
+                                format!(
+                                    "Runtime review carrier required: the Objective waits on the original-intent review ({}). Publish ONE Task with purpose=exploration on the team, objective/acceptance naming the original criterion, and evidence refs = the current result refs cited in the wait. A delivery Task is refused in this state. Then let the invited distinct Agent claim it, read every cited artifact:// itself and call objective_review.",
+                                    wait.reason
+                                ),
+                            );
+                            item.authority = crate::ContextAuthority::System;
+                            item.visibility = crate::ContextVisibility::Private;
+                            item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
+                            runtime.push_next_model_context_item(item);
+                            let mut state = self.state.lock().await;
+                            if state.force_tool_allowlist_next_model.is_none() {
+                                state.force_tool_allowlist_next_model = Some(
+                                    ["task_publish".to_string()].into_iter().collect(),
+                                );
+                            }
+                        }
+                    }
                     let statuses = program
                         .tasks
                         .values()
