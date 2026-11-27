@@ -726,6 +726,64 @@ impl AgentActionService {
     }
 
 
+
+    /// Durable, typed reason for one completion-drive decline.
+    ///
+    /// The drive used to answer only `Ok(false)`, so a run that never issued a
+    /// request could not say WHICH gate declined: missing objective input, a
+    /// non-review Goal gap, or a supervision gap left by a stale attempt
+    /// (run46: 16 declines, 0 requests, 4/4 accepted). One event per
+    /// (program, revision, code) keeps the record ordered and small.
+    pub(crate) fn record_completion_drive_decline(
+        &self,
+        program_id: &str,
+        revision: u64,
+        code: &'static str,
+        detail: &str,
+    ) {
+        let stream_id = format!("agentic-completion-drive:{program_id}");
+        let key = format!("{revision}:{code}");
+        if self
+            .store
+            .event_by_idempotency_key(&stream_id, &key)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        let expected = self.store.stream_revision(&stream_id).unwrap_or_default();
+        let payload = serde_json::json!({
+            "program_id": program_id,
+            "revision": revision,
+            "code": code,
+            "detail": detail,
+        });
+        let request = crate::AppendTransactionRequest {
+            transaction_id: format!("completion-drive-decline:{program_id}:{revision}:{code}"),
+            expected_streams: vec![crate::ExpectedStreamRevision {
+                stream_id: stream_id.clone(),
+                expected_revision: expected,
+            }],
+            events: vec![crate::RuntimeTransactionEventInput {
+                event: crate::RuntimeEventInput {
+                    stream_id,
+                    scope: crate::RuntimeEventScope::Relation,
+                    kind: "agentic.completion_drive.declined".to_string(),
+                    status: Some(code.to_string()),
+                    actor: Some("runtime.completion_drive".to_string()),
+                    refs: Vec::new(),
+                    payload,
+                },
+                idempotency_key: Some(key),
+                schema_version: 1,
+            }],
+        };
+        if let Err(error) = self.store.append_transaction(request) {
+            tracing::warn!(%error, program_id, code, "completion drive decline not appended");
+        }
+    }
+
     /// Durable phase timing for one review apply.
     ///
     /// The tool deadline aborts the invocation, not the work: run39's five

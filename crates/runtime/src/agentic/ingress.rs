@@ -1520,6 +1520,12 @@ impl RuntimeServices {
                     gap = %gap,
                     "drive_agentic_objective_completion declined: the Goal still records a completion gap"
                 );
+                self.agent_action_service().record_completion_drive_decline(
+                    &program_id,
+                    program.revision,
+                    "goal_gap_non_review",
+                    &gap,
+                );
                 return Ok(false);
             }
             tracing::info!(
@@ -1530,6 +1536,12 @@ impl RuntimeServices {
         }
         // Cite exactly the accepted work; an empty result set is not completable.
         let Some(input) = completion_objective_input(&program) else {
+            self.agent_action_service().record_completion_drive_decline(
+                &program_id,
+                program.revision,
+                "no_objective_input",
+                "no accepted result refs were available to cite",
+            );
             return Ok(false);
         };
         // The single authoritative gate: never force an incomplete objective.
@@ -1544,6 +1556,12 @@ impl RuntimeServices {
                 result_refs = input.result_refs.len(),
                 gap = %gap,
                 "drive_agentic_objective_completion declined: objective not objectively complete"
+            );
+            self.agent_action_service().record_completion_drive_decline(
+                &program_id,
+                program.revision,
+                "supervision_gap",
+                &gap,
             );
             return Ok(false);
         }
