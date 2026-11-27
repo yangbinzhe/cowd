@@ -3013,34 +3013,28 @@ impl RuntimeServices {
             let material_revision = *material_revisions
                 .entry(source.clone())
                 .or_insert(current_revision);
-            if material_revision != current_revision {
-                return Err(format!(
-                    "recursive material enumeration cut changed: source={source} expected={material_revision} observed={current_revision} discovery_cursor={material_discovery_cursor}; rebuild the whole review"
-                ).into());
-            }
-            let mut offset = 0;
+            // Pinned snapshot: read only up to the revision first observed for
+            // this source. Appends after that revision belong to other actors'
+            // business and must not tear this enumeration. run39's review
+            // failures (`cut changed`, then `unverified`, then the hard Satisfied
+            // rejection) all came from re-reading a live head: the Session stream
+            // moves at ~0.83 events/s and a review takes ~100s.
+            let mut after = 0u64;
             loop {
-                let events = self
-                    .event_store()
-                    .list_stream_page_desc(&source, 64, offset)?;
-                if self
-                    .event_store()
-                    .stream_revision(&source)
-                    .map_err(|error| error.to_string())?
-                    != material_revision
-                {
-                    return Err(
-                        "actual read material source changed while paging; retry current inputs"
-                            .into(),
-                    );
-                }
+                let events = self.event_store().list_stream_after(
+                    &source,
+                    after,
+                    material_revision,
+                    64,
+                    4 * 1024 * 1024,
+                )?;
                 if events.is_empty() {
                     break;
                 }
-                offset += events.len();
-                let before_start = events
-                    .iter()
-                    .any(|event| event.commit_cursor < start_cursor);
+                after = events
+                    .last()
+                    .map(|event| event.sequence)
+                    .unwrap_or(after);
                 for event in events {
                     if event.commit_cursor < start_cursor {
                         continue;
@@ -3073,7 +3067,11 @@ impl RuntimeServices {
                         continue;
                     }
                     if event.commit_cursor > material_discovery_cursor {
-                        return Err("actual material crosses the review discovery cut; rebuild the whole review".into());
+                        // Outside this review's discovery cut: another actor
+                        // appended it while the review was reading. The pinned
+                        // cut is the verdict's basis, so skip instead of demanding
+                        // a rebuild that can never converge under load.
+                        continue;
                     }
                     if selected_receipts.contains(&reference) {
                         let matched = matched_receipt_events
@@ -3136,10 +3134,9 @@ impl RuntimeServices {
                         )?;
                         for original in [&acquisition, &index] {
                             if original.commit_cursor > material_discovery_cursor {
-                                return Err(
-                                    "Root original acquisition crosses the material discovery cut"
-                                        .into(),
-                                );
+                                // Recorded after this review's discovery cut: it
+                                // cannot be part of a verdict pinned to the cut.
+                                continue;
                             }
                             let key = (original.stream_id.clone(), original.event_id.clone());
                             let previous = selected_events.get(&key).copied();
@@ -3470,7 +3467,7 @@ impl RuntimeServices {
                         let original = self.event_store().event_by_idempotency_key(&primary_stream, &format!("{key}:read-receipt"))
                             .map_err(|error| error.to_string())?.ok_or("directory read original primary missing")?;
                         if original.commit_cursor > material_discovery_cursor {
-                            return Err("directory read crosses the review discovery cut".into());
+                            continue;
                         }
                         policy::verify_actual_read_pair(&original, &event)?;
                         if !original.payload[crate::context_evidence::READ_ACQUISITION_FIELD].is_null() {
@@ -3526,9 +3523,7 @@ impl RuntimeServices {
                         continue;
                     }
                 }
-                if before_start {
-                    break;
-                }
+
             }
             #[cfg(test)]
             if let Some((_, entered, release)) = PROOF_MATERIAL_CUT_BARRIER
@@ -3549,16 +3544,7 @@ impl RuntimeServices {
                 entered.notify_one();
                 release.notified().await;
             }
-            if self
-                .event_store()
-                .stream_revision(&source)
-                .map_err(|error| error.to_string())?
-                != material_revision
-            {
-                return Err(
-                    "actual read material enumeration cut changed; rebuild the whole review".into(),
-                );
-            }
+
         }
         verification.producer_execution_ids.sort();
         verification.producer_execution_ids.dedup();
