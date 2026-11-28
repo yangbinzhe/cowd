@@ -6829,34 +6829,62 @@ impl ExecutionCommitService {
         } else {
             None
         };
-        if primary.stream_id != format!("execution-effect:{}", request.idempotency_key)
-            || primary.actor.as_deref() != Some("governed_tool")
-            || index.stream_id != source
-            || index.actor.as_deref() != Some("governed_tool")
-            || primary.payload["idempotency_key"] != request.idempotency_key
-            || index.payload["idempotency_key"] != request.idempotency_key
-            || primary.payload["tool_use_id"] != request.tool_use_id
-            || primary.payload["tool_name"] != request.tool_name
-            || observation_sequence != Some(request.observation_wave_sequence)
-            || index.payload["effect_scope"]
-                != serde_json::to_value(
-                    request
-                        .authorization
-                        .as_ref()
-                        .map(|authorization| &authorization.scope),
-                )?
-            || tool_effect_refs(request).iter().any(|expected| {
-                !primary
+        // Name the field that failed: the generic refusal told run75 which gate
+        // fired but not which identity diverged, and the review build is the last
+        // step before goal.completed.
+        let denied_field = |field: &str| {
+            ExecutionCommitError::InvalidCommand(format!(
+                "proof child does not match its original admitted tool request: {field}"
+            ))
+        };
+        if primary.stream_id != format!("execution-effect:{}", request.idempotency_key) {
+            return Err(denied_field("primary_stream"));
+        }
+        if primary.actor.as_deref() != Some("governed_tool") {
+            return Err(denied_field("primary_actor"));
+        }
+        if index.stream_id != source {
+            return Err(denied_field("index_stream"));
+        }
+        if index.actor.as_deref() != Some("governed_tool") {
+            return Err(denied_field("index_actor"));
+        }
+        if primary.payload["idempotency_key"] != request.idempotency_key {
+            return Err(denied_field("primary_idempotency_key"));
+        }
+        if index.payload["idempotency_key"] != request.idempotency_key {
+            return Err(denied_field("index_idempotency_key"));
+        }
+        if primary.payload["tool_use_id"] != request.tool_use_id {
+            return Err(denied_field("primary_tool_use_id"));
+        }
+        if primary.payload["tool_name"] != request.tool_name {
+            return Err(denied_field("primary_tool_name"));
+        }
+        if observation_sequence != Some(request.observation_wave_sequence) {
+            return Err(denied_field("observation_wave_sequence"));
+        }
+        if index.payload["effect_scope"]
+            != serde_json::to_value(
+                request
+                    .authorization
+                    .as_ref()
+                    .map(|authorization| &authorization.scope),
+            )?
+        {
+            return Err(denied_field("index_effect_scope"));
+        }
+        if tool_effect_refs(request).iter().any(|expected| {
+            !primary
+                .refs
+                .iter()
+                .any(|actual| actual.kind == expected.kind && actual.id == expected.id)
+                || !index
                     .refs
                     .iter()
                     .any(|actual| actual.kind == expected.kind && actual.id == expected.id)
-                    || !index
-                        .refs
-                        .iter()
-                        .any(|actual| actual.kind == expected.kind && actual.id == expected.id)
-            })
-        {
-            return Err(denied());
+        }) {
+            return Err(denied_field("effect_refs"));
         }
         if read {
             if index.kind != "execution.agent_tool.receipt"
