@@ -342,6 +342,23 @@ pub(crate) const MAX_TASK_REVIEW_STRUCTURAL_STALLS: u8 = 8;
 /// separate `MAX_TASK_REVIEW_ATTEMPTS` bound.
 pub(crate) const MAX_TASK_REVIEW_ROUNDS: u8 = 3;
 
+/// The review duty must reach the *reviewer's* context, not only the root's.
+///
+/// The reviewer's own instruction channel is its Task packet's acceptance. The
+/// root's runtime instruction (objective_review_requirement_instruction) is
+/// queued to the root's next model step only, which is why run64/run66 recorded
+/// eight accepted Task reviews and zero `objective_review` calls: the reviewer
+/// never saw the duty. Append it to every Exploration carrier at publish time.
+fn task_acceptance_with_review_duty(input: &TaskPublishInput) -> String {
+    let acceptance = input.acceptance.trim().to_string();
+    if input.purpose != harness_contract::agent_action::TaskPurpose::Exploration {
+        return acceptance;
+    }
+    format!(
+        "{acceptance}\n\nRuntime review duty (this Task is the Objective's review carrier): after reading the cited results yourself, call the objective_review tool for criterion user_intent with the decision, the artifact:// results you actually read, your own tool:// read receipts, and a reason. A task_review accept does not satisfy the Objective; objective_review is refused for the result producer and for the root."
+    )
+}
+
 pub(crate) fn apply_task_publish(
     projection: &mut AgenticProgramProjection,
     _envelope: &AgentActionEnvelope,
@@ -361,7 +378,7 @@ pub(crate) fn apply_task_publish(
             team_id: input.team_ref.clone(),
             title: input.title.trim().to_string(),
             objective: input.objective.trim().to_string(),
-            acceptance: input.acceptance.trim().to_string(),
+            acceptance: task_acceptance_with_review_duty(input),
             acceptance_checks: input.acceptance_checks.clone(),
             criterion_source,
             obligations,

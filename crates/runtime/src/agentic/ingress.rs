@@ -413,7 +413,7 @@ impl RuntimeServices {
                 },
             ),
         };
-        let _ = Box::pin(self.submit_agent_action_from_owner(&fail, false, true, None, None, None))
+        let _ = Box::pin(self.submit_agent_action_from_owner(&fail, false, true, None, None, None, None))
             .await?;
         Ok(())
     }
@@ -787,8 +787,109 @@ impl RuntimeServices {
         capability.validate_envelope(envelope, tool, original_input)
             .map_err(|error| crate::AgentActionServiceError::EventStore(error.to_string()))?;
         // Preserve checked-transaction uncertainty across the original caller.
-        self.submit_agent_action_from_owner(envelope, false, false, Some((capability, tool, original_input)), None, None)
-            .await.map_err(crate::AgentActionServiceError::EventStore)?.into_single_typed()
+        let observation = self.submit_agent_action_from_owner(envelope, false, false, Some((capability, tool, original_input)), None, None, None)
+            .await.map_err(crate::AgentActionServiceError::EventStore)?.into_single_typed()?;
+        if observation.status == harness_contract::agent_action::AgentActionStatus::Applied {
+            self.attest_accepted_carrier_review(envelope).await;
+        }
+        Ok(observation)
+    }
+
+    /// Attest the Objective review from the reviewer's accepted carrier.
+    ///
+    /// The reviewer's Task review already proved independence (its own reads,
+    /// digests and producer set). The reviewer's model never chooses the
+    /// objective_review tool (run64/run66: eight accepted Task reviews, zero
+    /// objective_review calls), so the runtime submits the verdict with the
+    /// reviewer's actor and that prebuilt proof - the same evidence, without a
+    /// second model decision. Only the Exploration carrier triggers it, only
+    /// while the Goal waits on this exact review, and never with an unproven
+    /// review.
+    async fn attest_accepted_carrier_review(&self, envelope: &AgentActionEnvelope) {
+        let AgentAction::TaskReview(input) = &envelope.action else {
+            return;
+        };
+        if input.decision != harness_contract::agent_action::TaskReviewDecision::Accept {
+            return;
+        }
+        let Ok(program) = self.agent_action_service().project(&envelope.actor.program_id) else {
+            return;
+        };
+        let Some(task) = program.tasks.get(&input.task_ref) else {
+            return;
+        };
+        if task.purpose != harness_contract::agent_action::TaskPurpose::Exploration {
+            return;
+        }
+        let Some(root) = envelope.actor.root_execution_id.as_deref() else {
+            return;
+        };
+        let Ok(Some(goal)) = self.goal_store().projection(&format!("goal:{root}")) else {
+            return;
+        };
+        let Some(waiting) = goal.goal.waiting.as_ref() else {
+            return;
+        };
+        if !waiting.reason.contains("original_intent_review_required") {
+            return;
+        }
+        let criterion = goal
+            .goal
+            .user_intent_criterion_id
+            .clone()
+            .unwrap_or_else(|| "user_intent".to_string());
+        if goal
+            .goal
+            .reviews
+            .iter()
+            .any(|review| review.criterion_ref == criterion && review.decision == "satisfied")
+        {
+            return;
+        }
+        let results = task.artifact_refs.clone();
+        let Ok(review) = self
+            .independent_result_review(&envelope.actor, &program, &results, None)
+            .await
+        else {
+            tracing::warn!("carrier attestation could not build the review proof");
+            return;
+        };
+        if review.verification.unverified_reason.is_some() {
+            // Never attest a review the runtime could not prove.
+            return;
+        }
+        let attestation = AgentActionEnvelope {
+            action_id: format!(
+                "runtime-carrier-attestation:{}:{}",
+                program.program_id, input.task_ref
+            ),
+            actor: envelope.actor.clone(),
+            expected_revision: Some(program.revision),
+            action: AgentAction::ObjectiveReview(harness_contract::agent_action::ObjectiveReviewInput {
+                criterion_ref: criterion,
+                decision: harness_contract::agent_action::ObjectiveReviewDecision::Satisfied,
+                result_refs: results,
+                evidence_refs: input.evidence_refs.clone(),
+                reason_ref: format!("task-review-accepted:{}", input.task_ref),
+                reason: format!(
+                    "Independent reviewer accepted {} after its own reads; the runtime attests the Objective verdict from that proof.",
+                    input.task_ref
+                ),
+            }),
+        };
+        match self
+            .submit_agent_action_from_owner(&attestation, false, true, None, None, None, Some(&review))
+            .await
+        {
+            Ok(result) => match result.into_single() {
+                Ok(observation) => tracing::info!(
+                    status = ?observation.status,
+                    "carrier objective review attested"
+                ),
+                Err(error) => tracing::warn!(%error, "carrier attestation result unavailable"),
+            },
+            Err(error) => tracing::warn!(%error, "carrier objective review attestation failed"),
+        }
     }
 
     /// Whether the cited id is the legacy call-id form.
@@ -899,7 +1000,7 @@ impl RuntimeServices {
             return Outcome::Stopped(make_stop(coordinate, Stop::BeforeOutcomeUnknown(error.to_string())));
         }
         let result = match self.submit_agent_action_from_owner(envelope, false, false, None,
-            Some(OriginalIngressMember::Prepared(capability)), None).await {
+            Some(OriginalIngressMember::Prepared(capability)), None, None).await {
             Ok(result) => result,
             Err(error) => return Outcome::Stopped(make_stop(coordinate, Stop::BeforeOutcomeUnknown(error))),
         };
@@ -965,7 +1066,7 @@ impl RuntimeServices {
         if envelope.actor.kind != AgentActorKind::Supervisor || envelope.actor.original_execution.is_some() {
             return Err("invalid Runtime supervisor action".into());
         }
-        self.submit_agent_action_from_owner(envelope, false, true, None, None, None).await?.into_single()
+        self.submit_agent_action_from_owner(envelope, false, true, None, None, None, None).await?.into_single()
     }
 
     // Only the Runtime completion owner below can select the internal path;
@@ -978,6 +1079,7 @@ impl RuntimeServices {
         owner_call: Option<(&super::action_invocation::VerifiedActionInvocation, &str, &serde_json::Value)>,
         member_call: Option<OriginalIngressMember>,
         review_cut: Option<&ReviewCutSettlement>,
+        prebuilt_review: Option<&crate::agentic::review_evidence::IndependentReview>,
     ) -> Result<OriginalIngressResult, String> {
         envelope.validate().map_err(|error| error.to_string())?;
         if !internal_completion && !internal_supervisor && member_call.is_none() {
@@ -1021,7 +1123,9 @@ impl RuntimeServices {
         // otherwise a reviewer can return rework from metadata alone, never open
         // the submitted body, and the Task can never be independently accepted.
         let is_review = positive_review || matches!(&envelope.action, AgentAction::TaskReview(_));
-        let review = if is_review {
+        let review = if let Some(prebuilt) = prebuilt_review {
+            Some(prebuilt.clone())
+        } else if is_review {
             let mut program = actions
                 .project(&envelope.actor.program_id)
                 .map_err(|error| error.to_string())?;
@@ -1616,7 +1720,7 @@ impl RuntimeServices {
             expected_revision: None,
             action: AgentAction::ObjectiveCompleteRequest(input),
         };
-        let observation = self.submit_agent_action_from_owner(&envelope, true, false, None, None, None).await?.into_single()?;
+        let observation = self.submit_agent_action_from_owner(&envelope, true, false, None, None, None, None).await?.into_single()?;
         if observation.status != harness_contract::agent_action::AgentActionStatus::Applied {
             return Ok(Some((
                 "request_not_applied",
@@ -1680,7 +1784,7 @@ impl RuntimeServices {
         // Break the static recursion between submit_agent_action -> settle ->
         // submit_agent_action (the TaskAttemptFail action never re-enters the
         // positive-review branch, so this cannot loop at runtime).
-        let observation = Box::pin(self.submit_agent_action_from_owner(&fail, false, true, None, None, Some(&origin)))
+        let observation = Box::pin(self.submit_agent_action_from_owner(&fail, false, true, None, None, Some(&origin), None))
             .await?.into_single()?;
         if observation.status != AgentActionStatus::Applied {
             return Err(observation
@@ -2326,7 +2430,7 @@ mod tests {
                 action,
             };
             let message = match services
-                .submit_agent_action_from_owner(&envelope, false, false, None, None, None)
+                .submit_agent_action_from_owner(&envelope, false, false, None, None, None, None)
                 .await
             {
                 Ok(_) => panic!("{shape}: a Root action without an original physical receipt must be refused at the ingress gate"),

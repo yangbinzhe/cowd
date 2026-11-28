@@ -1063,6 +1063,7 @@ fn resolve_result_refs(program: &AgenticProgramProjection, result_refs: &[String
     resolved
 }
 
+#[derive(Clone)]
 pub(crate) struct IndependentReview {
     pub producers: Vec<String>,
     pub verification: ObjectiveReviewVerification,
