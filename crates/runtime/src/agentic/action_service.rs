@@ -3940,6 +3940,30 @@ impl AgentActionService {
             }
         }
 
+        // Result production is frozen while the Objective waits on the review,
+        // enforced at the lowest apply path: run57's four post-request commits
+        // came from a delegated Agent and bypassed the root-owner check, so the
+        // freeze must not depend on which actor is producing the result.
+        if !internal_supervisor {
+            let freezes = matches!(&envelope.action, AgentAction::ArtifactCommit(_))
+                || matches!(&envelope.action, AgentAction::TaskPublish(input)
+                    if input.purpose == harness_contract::agent_action::TaskPurpose::Delivery);
+            if freezes {
+                let program_asked = self
+                    .project(&envelope.actor.program_id)
+                    .ok()
+                    .is_some_and(|program| program.completion_request.is_some());
+                if program_asked {
+                    let revision = self.project(&envelope.actor.program_id)?.revision;
+                    return Ok(rejected(
+                        envelope,
+                        revision,
+                        "review_pending_results_frozen",
+                        "The Objective asked to close and is waiting on the original-intent review. Every new result moves the coverage target the reviewer must reach; have a distinct admitted Agent read the current result refs (artifact://) and call objective_review instead of committing more.",
+                    ));
+                }
+            }
+        }
         // Replays above remain readable after the producer finishes. The
         // source revision returned here is checked by the action append.
         let physical_source = self.validate_physical_action_owner(
