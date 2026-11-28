@@ -2550,6 +2550,12 @@ async fn forward_provider_attempt(
     );
     prefix_observation.cold_leader = warmup.is_first_request_leader();
     prefix_observation.composition = prompt_composition;
+    prefix_observation.tools_sha256 = wire_request.body.get("tools").map(|tools| {
+        format!(
+            "sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(tools).unwrap_or_default())
+        )
+    });
     prefix_observation.common_prefix_leader = warmup.is_common_prefix_leader();
     prefix_observation.warmup_bypassed_low_reuse = warmup.bypassed_low_reuse;
     prefix_observation.waited_for_warmup = warmup.waited;

@@ -47,6 +47,12 @@ pub struct ProviderWirePrefixObservation {
     // `String` rather than `&'static str` because this struct derives
     // Serialize/Deserialize and is persisted as wire evidence.
     pub divergence_segment: Option<String>,
+    /// PLAN P2: the exact tool table digest this request carried. The cache
+    /// identity deliberately excludes tool exposure (a cohort may share one
+    /// stable prefix across roles), so without this field an operator cannot
+    /// tell whether a request changed its tools between two observations.
+    #[serde(default)]
+    pub tools_sha256: Option<String>,
     /// PLAN A1: the per-segment byte composition of this request's model-visible
     /// prompt. Observability only - it is never sent to the provider and never
     /// feeds a cache key, so a segment breakdown can be exported per turn without
@@ -721,6 +727,7 @@ impl ProviderTransportPool {
             exact_extension,
             invalidation_reason,
             divergence_segment: divergence_segment.map(str::to_owned),
+            tools_sha256: None,
             composition: None,
             cold_leader: false,
             common_prefix_leader: false,

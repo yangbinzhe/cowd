@@ -50,6 +50,19 @@ pub use domain::{
 mod ephemeral;
 pub use ephemeral::EphemeralRuntimeEventStore;
 
+/// A `OnceLock` slot for the per-store hot-state plane. The plane itself is
+/// not `Debug` (it holds live graph caches), so the slot prints as its type.
+#[derive(Default)]
+pub struct HotStatePlaneSlot(
+    OnceLock<Arc<crate::execution_core::hot_state::RuntimeHotStatePlane>>,
+);
+
+impl std::fmt::Debug for HotStatePlaneSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HotStatePlaneSlot")
+    }
+}
+
 /// The sole Runtime-facing durable event-store API. Runtime callers depend on
 /// lifecycle semantics rather than a concrete database, path, pragma, or SQL
 /// schema. Backend adapters are composed explicitly at the trusted host root.
@@ -77,6 +90,8 @@ pub struct RuntimeEventStore {
     /// multi-stream transactions can never deadlock.
     stream_locks: StdMutex<std::collections::HashMap<String, Arc<StdMutex<()>>>>,
     retained_checked_members: StdMutex<std::collections::BTreeMap<String, RetainedMemberEntry>>,
+    /// One hot-state plane per durable store (P1).
+    hot_state_plane: HotStatePlaneSlot,
     #[cfg(any(test, feature = "test-fixtures"))]
     read_fault: StdMutex<Option<TestReadFault>>,
     #[cfg(feature = "test-fixtures")]
@@ -602,6 +617,18 @@ impl RuntimeEventStore {
         PROJECTION_WORK_CLASS.with(Cell::get)
     }
 
+    /// The single hot-state plane for this durable store. `ExecutionGraphStateStore::new`
+    /// used to mint a fresh plane on every call, so each of its ~165 call sites began
+    /// with no hot graph and replayed the durable log (P1c).
+    #[must_use]
+    pub fn hot_state_plane(
+        &self,
+    ) -> Arc<crate::execution_core::hot_state::RuntimeHotStatePlane> {
+        Arc::clone(self.hot_state_plane.0.get_or_init(|| {
+            Arc::new(crate::execution_core::hot_state::RuntimeHotStatePlane::default())
+        }))
+    }
+
     #[must_use]
     pub fn from_backend(backend: Arc<dyn RuntimeEventStoreBackend>) -> Self {
         let latest_cursor = backend
@@ -615,6 +642,7 @@ impl RuntimeEventStore {
             backend,
             session_recovery_exclusions: std::sync::RwLock::new(BTreeSet::new()),
             artifacts: OnceLock::new(),
+            hot_state_plane: HotStatePlaneSlot::default(),
             commit_signal,
             last_foreground_commit_ms: AtomicU64::new(0),
             commit_watermark: AtomicU64::new(latest_cursor),
@@ -893,6 +921,7 @@ impl RuntimeEventStore {
     }
 
     pub fn append(&self, input: RuntimeEventInput) -> Result<DurableRuntimeEvent, String> {
+        let started = std::time::Instant::now();
         let mut validation = AppendTransactionRequest {
             transaction_id: "append-validation".into(),
             expected_streams: Vec::new(),
@@ -910,6 +939,10 @@ impl RuntimeEventStore {
         let stream_id = input.stream_id.clone();
         let event = self.with_stream_lock(&stream_id, || self.backend.append(input))?;
         self.publish_commit(event.commit_cursor);
+        crate::execution_core::performance::observe_duration(
+            "durable_event_append",
+            started.elapsed(),
+        );
         Ok(event)
     }
 
@@ -925,6 +958,7 @@ impl RuntimeEventStore {
             .iter()
             .map(|stream| stream.stream_id.clone())
             .collect::<Vec<_>>();
+        let started = std::time::Instant::now();
         #[cfg(test)]
         let transaction_id = request.transaction_id.clone();
         #[cfg(test)]
@@ -934,6 +968,10 @@ impl RuntimeEventStore {
         #[cfg(test)]
         self.take_append_fault(&transaction_id, true)?;
         self.publish_commit(receipt.commit_cursor);
+        crate::execution_core::performance::observe_duration(
+            "durable_event_transaction_append",
+            started.elapsed(),
+        );
         Ok(receipt)
     }
 

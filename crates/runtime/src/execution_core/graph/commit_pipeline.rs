@@ -71,33 +71,78 @@ pub(super) fn maybe_checkpoint(
     let head = graph.revision.checked_sub(1).ok_or_else(|| {
         ExecutionCommitError::InvalidCommand("invalid graph checkpoint revision".into())
     })?;
-    let recent = store
-        .list_stream_before(&graph.id, head, 100, 1024 * 1024)
-        .map_err(ExecutionCommitError::InvalidCommand)?;
-    let mut tail_bytes = 0u64;
-    let mut tail_count = 0usize;
-    let mut found_checkpoint = false;
-    for record in &recent {
-        if matches!(
-            record.kind.as_str(),
-            "execution_graph.planned" | "execution_graph.checkpoint"
-        ) {
-            found_checkpoint = true;
-            break;
-        }
-        tail_bytes = tail_bytes
-            .checked_add(serde_json::to_vec(record)?.len() as u64)
-            .ok_or_else(|| {
-                ExecutionCommitError::InvalidCommand("graph tail bytes overflow".into())
-            })?;
-        tail_count += 1;
+    // The tail statistics change by one event per commit, so the 100-event
+    // read (and its per-record re-serialization) does not need to run on every
+    // commit: the previous decision's counters are exactly the next decision's
+    // input once one event is appended. P1 cost item, measured on the run30-57
+    // commits (a read per commit, serializing up to 100 records each time).
+    #[derive(Clone)]
+    struct TailStats {
+        revision: u64,
+        tail_bytes: u64,
+        tail_count: usize,
+        found: bool,
     }
-    if delta_bytes.saturating_mul(4) >= snapshot_bytes.saturating_mul(3)
+    static TAIL_STATS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, TailStats>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let cached = TAIL_STATS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&graph.id)
+        .filter(|stats| stats.revision == head)
+        .cloned();
+    let (tail_bytes, tail_count, found_checkpoint) = match cached {
+        Some(stats) => (stats.tail_bytes, stats.tail_count, stats.found),
+        None => {
+            let recent = store
+                .list_stream_before(&graph.id, head, 100, 1024 * 1024)
+                .map_err(ExecutionCommitError::InvalidCommand)?;
+            let mut tail_bytes = 0u64;
+            let mut tail_count = 0usize;
+            let mut found = false;
+            for record in &recent {
+                if matches!(
+                    record.kind.as_str(),
+                    "execution_graph.planned" | "execution_graph.checkpoint"
+                ) {
+                    found = true;
+                    break;
+                }
+                tail_bytes = tail_bytes
+                    .checked_add(serde_json::to_vec(record)?.len() as u64)
+                    .ok_or_else(|| {
+                        ExecutionCommitError::InvalidCommand("graph tail bytes overflow".into())
+                    })?;
+                tail_count += 1;
+            }
+            (tail_bytes, tail_count, found)
+        }
+    };
+    let needs_checkpoint = delta_bytes.saturating_mul(4) >= snapshot_bytes.saturating_mul(3)
         || graph.revision % topology_interval == 0
         || !found_checkpoint
         || tail_count >= 99
-        || tail_bytes.saturating_add(delta_bytes) >= 1024 * 1024
+        || tail_bytes.saturating_add(delta_bytes) >= 1024 * 1024;
     {
+        let mut guard = TAIL_STATS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert(
+            graph.id.clone(),
+            TailStats {
+                revision: graph.revision,
+                tail_bytes: if needs_checkpoint {
+                    0
+                } else {
+                    tail_bytes.saturating_add(delta_bytes)
+                },
+                tail_count: if needs_checkpoint { 0 } else { tail_count + 1 },
+                found: needs_checkpoint || found_checkpoint,
+            },
+        );
+    }
+    if needs_checkpoint {
         let bindings = match &event {
             ExecutionGraphEvent::NodeTransitioned {
                 node_id,

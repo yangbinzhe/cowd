@@ -73,8 +73,8 @@ impl ExecutionGraphStateStore {
 
     #[must_use]
     pub fn new(event_store: Arc<RuntimeEventStore>) -> Self {
-        let mut store =
-            Self::with_hot_state(event_store, Arc::new(RuntimeHotStatePlane::default()));
+        let plane = event_store.hot_state_plane();
+        let mut store = Self::with_hot_state(event_store, plane);
         store.verify_durable_revision = true;
         store
     }

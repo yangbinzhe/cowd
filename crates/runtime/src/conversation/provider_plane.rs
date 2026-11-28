@@ -1061,6 +1061,22 @@ where
                 "production step requires durable request binding before provider dispatch",
             )
         })?;
+        // The step binding is durable audit evidence, but the per-step tool
+        // bindings are the bulk of its payload (P2 measurement: 5.13% of the
+        // authoritative Session bytes, with no production reader). Keep the
+        // identity and the exact digest of the tool table; the table itself is
+        // reproducible from the catalog digest.
+        let snapshot = step.snapshot();
+        let mut payload = serde_json::to_value(snapshot)
+            .map_err(|error| RuntimeError::new(error.to_string()))?;
+        if let Some(tools) = payload.get_mut("tools").map(std::mem::take) {
+            let count = tools.as_array().map_or(0, Vec::len);
+            let digest = harness_contract::step::canonical_digest("step-tools", &tools)
+                .map_err(|error| RuntimeError::new(error.to_string()))?;
+            payload["tools_digest"] = serde_json::Value::String(digest);
+            payload["tools_count"] = serde_json::json!(count);
+            payload["tools"] = serde_json::Value::Array(Vec::new());
+        }
         store
             .append(crate::runtime_event_store::RuntimeEventInput {
                 stream_id: format!("session:{}", self.session_id()),
@@ -1070,10 +1086,9 @@ where
                 actor: Some("conversation_runtime".to_string()),
                 refs: vec![crate::runtime_event_store::RuntimeEventRef {
                     kind: "step".to_string(),
-                    id: step.snapshot().identity.step_id.clone(),
+                    id: snapshot.identity.step_id.clone(),
                 }],
-                payload: serde_json::to_value(step.snapshot())
-                    .map_err(|error| RuntimeError::new(error.to_string()))?,
+                payload,
             })
             .map_err(|error| {
                 RuntimeError::new(format!(
