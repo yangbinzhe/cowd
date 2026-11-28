@@ -3529,6 +3529,55 @@ where
                             &state.session_id,
                             &state.turn_id,
                         );
+                        // The mirror of the review gate: every collaboration Task
+                        // is concluded, the Objective has no completion request, and
+                        // the model answers instead of asking to close. run76 ended
+                        // exactly that way (`remaining =
+                        // [objective_complete_request]` at the terminal). Force the
+                        // exit tool on the next step instead of ending the turn with
+                        // an open Objective.
+                        if let Some(program) = agentic_program.as_ref() {
+                            let statuses = program
+                                .tasks
+                                .values()
+                                .map(|task| (task.terminal_note.is_some(), &task.status))
+                                .collect::<Vec<_>>();
+                            if program.completion_request.is_none()
+                                && program.objective_verdict.is_none()
+                                && !program.tasks.is_empty()
+                                && crate::host::collaboration_tasks_are_concluded(
+                                    statuses.into_iter(),
+                                )
+                            {
+                                state.assistant_messages.pop();
+                                state.pending_transcript.remove(&ticket.node_id);
+                                state.force_text_only_next_model = false;
+                                state.clean_terminal_synthesis_next = false;
+                                state.force_tool_allowlist_next_model = Some(
+                                    ["objective_complete_request".to_string()]
+                                        .into_iter()
+                                        .collect(),
+                                );
+                                let mut item = ContextItem::new(
+                                    format!("agentic-exit-answer-gate:{}", ticket.node_id),
+                                    ContextSourceKind::Task,
+                                    ContextRole::Instruction,
+                                    "Runtime exit gate: every collaboration Task is concluded but the Objective has no completion request, so this answer ends the turn with an open Objective. Call objective_complete_request now with the delivered result refs; it is the only remaining step.".to_string(),
+                                );
+                                item.authority = ContextAuthority::System;
+                                item.visibility = ContextVisibility::Private;
+                                item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
+                                next_model_context = Some(item);
+                                break 'final_answer vec![dynamic_node(
+                                    ticket,
+                                    state.iterations,
+                                    "agentic-exit-answer-gate",
+                                    ExecutionNodeKind::InlineModel,
+                                    "inline_model",
+                                    "inline_model",
+                                )];
+                            }
+                        }
                         // Count Teams that have actually delivered accepted work.
                         // Requiring the whole Program to already be Verified made
                         // this always 0 while the root itself was the one that had
