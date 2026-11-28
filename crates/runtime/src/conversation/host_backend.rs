@@ -3536,6 +3536,43 @@ where
                         // [objective_complete_request]` at the terminal). Force the
                         // exit tool on the next step instead of ending the turn with
                         // an open Objective.
+                        // The most common early exit (run51/51/52/80: a Team was
+                        // created, at most one Agent invited, and then a final answer
+                        // - zero Task writes). A Team with no Tasks never produces
+                        // artifacts or reviews, so this answer ends the scenario's
+                        // core work undone. Force the publish step instead.
+                        if let Some(program) = agentic_program.as_ref() {
+                            if program.tasks.is_empty()
+                                && program.completion_request.is_none()
+                                && program.objective_verdict.is_none()
+                            {
+                                state.assistant_messages.pop();
+                                state.pending_transcript.remove(&ticket.node_id);
+                                state.force_text_only_next_model = false;
+                                state.clean_terminal_synthesis_next = false;
+                                state.force_tool_allowlist_next_model = Some(
+                                    ["task_publish".to_string()].into_iter().collect(),
+                                );
+                                let mut item = ContextItem::new(
+                                    format!("agentic-task-publish-gate:{}", ticket.node_id),
+                                    ContextSourceKind::Task,
+                                    ContextRole::Instruction,
+                                    "Runtime task gate: the Team exists but no Task has been published, so this answer ends the turn with the scenario's core work undone - a Team with zero Tasks never produces artifacts, evidence or independent reviews. Publish the Tasks now with task_publish (one per required read), then let the Agents claim them. Do not answer the user until the Tasks have been published and driven.".to_string(),
+                                );
+                                item.authority = ContextAuthority::System;
+                                item.visibility = ContextVisibility::Private;
+                                item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
+                                next_model_context = Some(item);
+                                break 'final_answer vec![dynamic_node(
+                                    ticket,
+                                    state.iterations,
+                                    "agentic-task-publish-gate",
+                                    ExecutionNodeKind::InlineModel,
+                                    "inline_model",
+                                    "inline_model",
+                                )];
+                            }
+                        }
                         if let Some(program) = agentic_program.as_ref() {
                             let statuses = program
                                 .tasks
