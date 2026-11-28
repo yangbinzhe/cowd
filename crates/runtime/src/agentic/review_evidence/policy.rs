@@ -5059,9 +5059,13 @@ pub(super) fn actual_input_snapshot_for_phase(
         let consumer = verify_material_event(store, &boundary.source, &mut actual.sources)?;
         consumers.push((boundary, consumer));
     }
-    let needs_session = consumers
-        .iter()
-        .any(|(_, consumer)| consumer.kind == "tool.invocation.completed");
+    // Any boundary can authenticate an artifact-chunk read through the original
+    // tool invocation body, which lives in the Session stream; the consumer kind
+    // alone therefore under-approximates the need (run62: reviews refused with
+    // "actual input original body is missing or differs from its acquisition
+    // seal" after the lazy read). Read the Session whenever a boundary exists and
+    // skip it only for boundary-free snapshots.
+    let needs_session = !consumers.is_empty();
     let session_events = if needs_session {
         match session_tail {
             Some(tail) if tail.source.stream_id == session =>
