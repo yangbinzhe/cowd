@@ -3421,6 +3421,55 @@ where
                         // The root has chosen to answer, so the verified-answer
                         // drive must not pre-empt it on a later step.
                         state.final_answer_observed = true;
+                        // A final answer while the Objective waits on the
+                        // original-intent review is not the end of the turn.
+                        // run59 returned its answer 29s after the completion
+                        // request, the turn went terminal, and no reviewer ever
+                        // published the exploration carrier. Keep the turn open,
+                        // hand the model exactly `task_publish`, and let the
+                        // frozen result set stand still for the reviewer.
+                        let review_carrier_wait = self
+                            .services
+                            .goal_store()
+                            .projection(observation.goal_id())
+                            .ok()
+                            .flatten()
+                            .and_then(|goal| {
+                                goal.goal.waiting.as_ref().map(|wait| wait.reason.clone())
+                            })
+                            .filter(|reason| {
+                                reason.contains("original_intent_review_required")
+                            });
+                        if let Some(wait_reason) = review_carrier_wait {
+                            state.assistant_messages.pop();
+                            state.pending_transcript.remove(&ticket.node_id);
+                            state.force_text_only_next_model = false;
+                            state.clean_terminal_synthesis_next = false;
+                            state.force_tool_allowlist_next_model = Some(
+                                ["task_publish".to_string()].into_iter().collect(),
+                            );
+                            let mut item = ContextItem::new(
+                                format!("agentic-review-carrier-answer-gate:{}", ticket.node_id),
+                                ContextSourceKind::Task,
+                                ContextRole::Instruction,
+                                format!(
+                                    "Runtime review gate: your answer ends the turn, but the Objective is still waiting on the original-intent review ({}). Do not finish. Call ONE task_publish with purpose=exploration on this team, objective/acceptance naming the original criterion, and evidence refs = the uncovered result refs in that wait; a delivery Task is frozen. The invited distinct Agent then reads every cited artifact:// and calls objective_review.",
+                                    wait_reason
+                                ),
+                            );
+                            item.authority = ContextAuthority::System;
+                            item.visibility = ContextVisibility::Private;
+                            item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
+                            next_model_context = Some(item);
+                            break 'final_answer vec![dynamic_node(
+                                ticket,
+                                state.iterations,
+                                "agentic-review-carrier-answer-gate",
+                                ExecutionNodeKind::InlineModel,
+                                "inline_model",
+                                "inline_model",
+                            )];
+                        }
                         if let Some(protocol) =
                             delegated_agentic_protocol_state(self.services.as_ref(), ticket)?
                                 .filter(|protocol| !protocol.is_terminal())
