@@ -2473,10 +2473,21 @@ where
                                 wait.reason.contains("original_intent_review_required")
                             })
                     }) {
+                        // A withdrawn/blocked carrier is not a carrier: run72
+                        // published its Exploration carrier, a reviewer claimed
+                        // it, the root then withdrew it, and this check still saw
+                        // "a carrier exists" - so the gate never re-forced one and
+                        // the turn idled with the Goal waiting forever.
                         let carrier_exists = program.tasks.values().any(|task| {
                             task.purpose
                                 == harness_contract::agent_action::TaskPurpose::Exploration
-                                && !task.status.is_retired()
+                                && matches!(
+                                    task.status,
+                                    crate::AgenticTaskStatus::Published
+                                        | crate::AgenticTaskStatus::Claimed
+                                        | crate::AgenticTaskStatus::Submitted
+                                        | crate::AgenticTaskStatus::Rework
+                                )
                         });
                         if !carrier_exists {
                             let mut item = crate::ContextItem::new(
