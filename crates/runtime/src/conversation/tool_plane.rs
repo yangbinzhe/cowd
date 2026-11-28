@@ -29,10 +29,12 @@ pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration =
 /// is real work over a long Session (run49/run50: `evidence_built` at 228-240s;
 /// run73 with deepseek-v4-flash: the reviewer DID call `objective_review`, the
 /// build ran past the generic 300s sheet and the deadline abandoned the call,
-/// leaving custody unknown and the attempt failed). Their sheet is wider while
-/// the generic tools keep the 300s bound.
+/// leaving custody unknown and the attempt failed). run83 measured the real
+/// build: `assembled` at 363953ms and the verdict shadowed at 365s, with the
+/// apply landing right at the 540s abandon boundary - so 540s is still short.
+/// Their sheet is wider while the generic tools keep the 300s bound.
 pub(crate) const REVIEW_TOOL_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(540);
+    std::time::Duration::from_secs(900);
 
 /// Per-tool sheet: review verdicts get `REVIEW_TOOL_DEADLINE`, every other tool
 /// keeps `TOOL_EXECUTION_DEADLINE`.
