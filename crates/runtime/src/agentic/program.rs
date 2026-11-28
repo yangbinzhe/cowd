@@ -222,6 +222,17 @@ impl AgenticProgramProjection {
                 super::work_market::apply_task_supersede(self, envelope, input)
             }
             AgentAction::TaskWithdraw(input) => {
+                // run84: the model withdrew a published Task that still had a live
+                // attempt. The withdrawal marks it CancelRequested, the bounded
+                // retirement then found an attempt that never exits, and the whole
+                // turn terminated at 3/4 accepted - the run could never reach its
+                // completion request. Refuse the withdrawal while an attempt is live
+                // and name the way out instead.
+                if self.tasks.get(&input.task_ref).is_some_and(|task| {
+                    task.status == AgenticTaskStatus::Claimed || !task.active_attempts.is_empty()
+                }) {
+                    return Err("task withdraw refused: the Task still has a live attempt; let it submit or fail first, then withdraw");
+                }
                 super::work_market::apply_task_withdraw(self, envelope, input)
             }
             AgentAction::TaskAttemptDispatch(input) => {
