@@ -3689,7 +3689,10 @@ where
                 self.tool_executor.execute_root_action_with_invocation(request, &capability).await
             }).await { Ok(result) => result, Err(error) => Err(error) }
         } else {
-            execute_with_deadline(execute()).await
+            // The delegated reviewer's verdicts take this branch; run73/run74
+            // recorded `objective_review` abandoned at exactly 300s here while the
+            // build was still running. Give the review tools their own sheet.
+            execute_with_deadline_sheet(tool_deadline_for(&request.tool_name), execute()).await
         };
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_dispatch_done call={} ok={}", request.tool_use_id, execution.is_ok()); }
