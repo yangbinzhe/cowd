@@ -8420,10 +8420,15 @@ pub(super) async fn resolve_explicit_agentic_content_refs(
         let Some((selected_index, text)) = selected else {
             continue;
         };
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || looks_like_progress_note(text) {
             // An empty selection must never become an empty deliverable: leave
             // the reference unresolved so the action is rejected with
             // actionable guidance instead of persisting a bodyless artifact.
+            // A short progress note is the same fault in a different shape:
+            // run85's worker committed 117 bytes of "Task claimed ... Committing
+            // the durable artifact now." and the reviewer rightly sent it back
+            // for rework, nine claims in a row. Rejecting the commit at this
+            // boundary makes the worker write the run85 report body first.
             continue;
         }
         let mut scope = agentic_content_draft_scope(services, ticket);
@@ -8469,6 +8474,32 @@ pub(super) async fn resolve_explicit_agentic_content_refs(
         })?;
     }
     Ok(())
+}
+
+/// Whether a selected deliverable body is a progress note rather than the
+/// deliverable itself.
+///
+/// The commit path resolves whatever Text block the model selected; a weak
+/// model's habit is to select the narration it wrote just before the commit
+/// ("Task claimed and the file read completed ... Committing the durable
+/// artifact now."). Persisting that as the artifact body is what run85's
+/// reviewer rejected, so the commit is refused here instead of becoming a
+/// durable placeholder the reviewer has to send back.
+fn looks_like_progress_note(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.chars().count() >= 200 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "committing the durable artifact",
+        "will write",
+        "placeholder",
+        "committing now",
+        "writing the report",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
 }
 
 /// Prefix a bare evidence reference with its durable scheme. A weak model may
