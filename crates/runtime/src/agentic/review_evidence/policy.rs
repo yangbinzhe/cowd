@@ -3949,6 +3949,17 @@ fn collect_actual_acquisition_candidate(
         retain_actual_material(&mut actual.material_events, event);
     }
     let seal_value = &primary.payload[READ_ACQUISITION_FIELD];
+    // Directory/state snapshots are metadata, not immutable file material. They
+    // can never carry a file extent, so requiring one refused every review of a
+    // producer that also took a `workspace_snapshot` (run63: refused event
+    // runtime-event-b190295a is `workspace_snapshot` with no seal).
+    if primary.payload["tool_name"].as_str().is_some_and(|name| {
+        matches!(name, "workspace_snapshot" | "state_inspect" | "tool_search" | "context_retrieve")
+    }) {
+        return Ok(AcquisitionCandidate::Proven(
+            harness_contract::refusal_codes::FactAdmissionStrategy::Directory,
+        ));
+    }
     if primary.payload["tool_name"].as_str() == Some("read_ref") {
         let input = match (original_input, seal_value.is_null()) {
             (Some(input), _) => Some(input),
