@@ -2021,7 +2021,9 @@ fn merge_actual_input_cuts(
     for (source, revision) in actual {
         if let Some(previous) = cuts.get(source).copied() {
             if !result_cut_remains_consistent(source, previous, *revision) {
-                return Err("actual result input source moved during enumeration".into());
+                return Err(format!(
+                    "actual result input source moved during enumeration: source={source} pinned={previous} actual={revision}"
+                ));
             }
         }
     }
@@ -8149,10 +8151,11 @@ mod tests {
         assert_eq!(cuts[aggregate], 2_482);
         let mut shrunk = std::collections::BTreeMap::new();
         shrunk.insert(aggregate.to_string(), 2_000);
-        assert_eq!(
-            super::merge_actual_input_cuts(&mut cuts, &shrunk)
-                .expect_err("a cut that moved backwards is a replaced stream"),
-            "actual result input source moved during enumeration"
+        let shrunk_error = super::merge_actual_input_cuts(&mut cuts, &shrunk)
+            .expect_err("a cut that moved backwards is a replaced stream");
+        assert!(
+            shrunk_error.starts_with("actual result input source moved during enumeration"),
+            "{shrunk_error}"
         );
         assert_eq!(cuts[aggregate], 2_482, "a refused merge rewrites nothing");
         // Atomicity across entries: the foldable entry sorts first, so a
@@ -8172,10 +8175,11 @@ mod tests {
         judged_cuts.insert(judged.to_string(), 4);
         let mut judged_actual = std::collections::BTreeMap::new();
         judged_actual.insert(judged.to_string(), 5);
-        assert_eq!(
-            super::merge_actual_input_cuts(&mut judged_cuts, &judged_actual)
-                .expect_err("the object under review moving still refuses"),
-            "actual result input source moved during enumeration"
+        let judged_error = super::merge_actual_input_cuts(&mut judged_cuts, &judged_actual)
+            .expect_err("the object under review moving still refuses");
+        assert!(
+            judged_error.starts_with("actual result input source moved during enumeration"),
+            "{judged_error}"
         );
     }
 
