@@ -1984,6 +1984,18 @@ fn verify_result_package_cuts(
         if result_cut_remains_consistent(source, *expected, observed) {
             continue;
         }
+        // The Program stream grows by journal events the projection folds
+        // without an action revision (`program_opened`, `review_body_prefetched`,
+        // lease renewals, wait dispositions). Growth composed only of those is not
+        // the object under review moving; run78's objective_review was refused
+        // here with `source=agentic-program:program:...`.
+        if source.starts_with("agentic-program:") && observed > *expected {
+            let tail = store
+                .list_stream_after(source, *expected, observed, 200, 8 * 1024 * 1024)?;
+            if !tail.is_empty() && tail.iter().all(|event| program_journal_event(&event.kind)) {
+                continue;
+            }
+        }
         return Err(ReviewEvidenceError::program_advanced(format!(
             "result metadata changed after original effect enumeration: result={reference} source={source} expected={expected} observed={observed}; rebuild the review"
         )));
