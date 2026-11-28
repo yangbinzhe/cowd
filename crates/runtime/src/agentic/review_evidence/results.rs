@@ -3599,6 +3599,20 @@ fn publication_output(
     decoder.end().map_err(|error| error.to_string())?;
     Ok(Some((value, body.origin)))
 }
+/// Program journal events that advance the stream without moving the projection.
+///
+/// They are bookkeeping the projector folds without a new action revision, so a
+/// review cut pinned after them must not be refused as "object moved".
+fn program_journal_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "agentic.program_opened"
+            | "agentic.review_body_prefetched"
+            | "agentic.task_lease_renewed"
+            | "agentic.program_wait_disposition"
+    )
+}
+
 fn result_program_at_cut(
     store: &std::sync::Arc<crate::RuntimeEventStore>,
     program_id: &str,
@@ -3653,12 +3667,24 @@ fn publication_sources(
         let source = format!("agentic-program:{}", origin.program_id);
         let events = result_source_events(store, &source, cuts)?;
         if cuts.get(&source) != Some(&origin.revision) {
-            return Err(ReviewEvidenceError::program_advanced(format!(
-                "result Program changed during original producer resolution: source {source} is at \
-                 revision {} but the reviewed Program projection is at {}",
-                cuts.get(&source).copied().unwrap_or_default(),
-                origin.revision
-            )));
+            // The Program stream also carries journal events that are not actions
+            // (`agentic.program_opened`, `agentic.review_body_prefetched`, lease
+            // renewals, wait dispositions), so its length is not the projection
+            // revision. Comparing the two refused every objective review of a
+            // Program that had prefetched a review body (run77). Only that known
+            // journal tail is tolerated; any other event is real drift.
+            let cut = cuts.get(&source).copied().unwrap_or_default();
+            let trailing = store
+                .list_stream_after(&source, origin.revision, cut, 100, 4 * 1024 * 1024)?;
+            let journal_only = !trailing.is_empty()
+                && trailing.iter().all(|event| program_journal_event(&event.kind));
+            if !journal_only {
+                return Err(ReviewEvidenceError::program_advanced(format!(
+                    "result Program changed during original producer resolution: source {source} is at \
+                     revision {cut} but the reviewed Program projection is at {}",
+                    origin.revision
+                )));
+            }
         }
         publications.extend(events);
     }
