@@ -340,6 +340,17 @@ fn runtime_supervisor_actor(
     }
 }
 
+/// What the runtime attests when an accepted Exploration carrier closes the
+/// Objective's original-intent gap: the criterion, the delivered results the
+/// reviewer's proof covers, its own evidence refs and a durable reason ref.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CarrierReviewAttestation {
+    pub criterion_ref: String,
+    pub result_refs: Vec<String>,
+    pub evidence_refs: Vec<String>,
+    pub reason_ref: String,
+}
+
 impl RuntimeServices {
     /// End the Program attempt an Agent owned when that Agent reached a terminal.
     ///
@@ -795,6 +806,42 @@ impl RuntimeServices {
         Ok(observation)
     }
 
+    /// The deterministic trigger of the carrier attestation, split out so the
+    /// decision can be tested without a live provider.
+    ///
+    /// It answers exactly one question: does this accepted Task review close the
+    /// Objective's original-intent gap? An attestation is produced only for an
+    /// Exploration carrier, only while the Goal waits on that exact review, only
+    /// with delivered results, and never when a satisfied review already exists.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn carrier_review_attestation(
+        task_purpose: harness_contract::agent_action::TaskPurpose,
+        task_artifact_refs: &[String],
+        waiting_reason: Option<&str>,
+        user_intent_criterion: Option<&str>,
+        already_satisfied: bool,
+        evidence_refs: &[String],
+        task_ref: &str,
+    ) -> Option<CarrierReviewAttestation> {
+        if task_purpose != harness_contract::agent_action::TaskPurpose::Exploration {
+            return None;
+        }
+        if already_satisfied || task_artifact_refs.is_empty() {
+            return None;
+        }
+        let reason = waiting_reason?;
+        if !reason.contains("original_intent_review_required") {
+            return None;
+        }
+        let criterion_ref = user_intent_criterion.unwrap_or("user_intent").to_string();
+        Some(CarrierReviewAttestation {
+            criterion_ref,
+            result_refs: task_artifact_refs.to_vec(),
+            evidence_refs: evidence_refs.to_vec(),
+            reason_ref: format!("task-review-accepted:{task_ref}"),
+        })
+    }
+
     /// Attest the Objective review from the reviewer's accepted carrier.
     ///
     /// The reviewer's Task review already proved independence (its own reads,
@@ -833,20 +880,31 @@ impl RuntimeServices {
         if !waiting.reason.contains("original_intent_review_required") {
             return;
         }
-        let criterion = goal
+        let already_satisfied = goal.goal.reviews.iter().any(|review| {
+            review.decision == "satisfied"
+                && Some(review.criterion_ref.as_str())
+                    == goal.goal.user_intent_criterion_id.as_deref()
+        }) || goal
             .goal
-            .user_intent_criterion_id
-            .clone()
-            .unwrap_or_else(|| "user_intent".to_string());
-        if goal
-            .goal
-            .reviews
+            .criteria
             .iter()
-            .any(|review| review.criterion_ref == criterion && review.decision == "satisfied")
-        {
+            .any(|criterion| {
+                Some(criterion.id.as_str()) == goal.goal.user_intent_criterion_id.as_deref()
+                    && criterion.status == harness_contract::goal::AcceptanceStatus::Satisfied
+            });
+        let Some(attestation) = Self::carrier_review_attestation(
+            task.purpose,
+            &task.artifact_refs,
+            Some(waiting.reason.as_str()),
+            goal.goal.user_intent_criterion_id.as_deref(),
+            already_satisfied,
+            &input.evidence_refs,
+            &input.task_ref,
+        ) else {
             return;
-        }
-        let results = task.artifact_refs.clone();
+        };
+        let criterion = attestation.criterion_ref;
+        let results = attestation.result_refs;
         let Ok(review) = self
             .independent_result_review(&envelope.actor, &program, &results, None)
             .await
@@ -869,8 +927,8 @@ impl RuntimeServices {
                 criterion_ref: criterion,
                 decision: harness_contract::agent_action::ObjectiveReviewDecision::Satisfied,
                 result_refs: results,
-                evidence_refs: input.evidence_refs.clone(),
-                reason_ref: format!("task-review-accepted:{}", input.task_ref),
+                evidence_refs: attestation.evidence_refs,
+                reason_ref: attestation.reason_ref,
                 reason: format!(
                     "Independent reviewer accepted {} after its own reads; the runtime attests the Objective verdict from that proof.",
                     input.task_ref
@@ -3066,4 +3124,108 @@ async fn action_evidence_validation_still_refuses_an_unmapped_logical_key() {
         error.contains("points to missing durable content"),
         "the store's own reason must survive: {error}"
     );
+}
+
+#[cfg(test)]
+mod carrier_attestation_tests {
+    use super::RuntimeServices;
+    use harness_contract::agent_action::TaskPurpose;
+
+    fn refs(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn exploration_carrier_with_waiting_goal_attests_user_intent() {
+        let attestation = RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Exploration,
+            &refs(&["artifact:a1", "artifact:a2"]),
+            Some("original_intent_review_required:user_intent; criterion_unsatisfied:user_intent"),
+            Some("user_intent"),
+            false,
+            &refs(&["tool://receipt-1"]),
+            "task:review-carrier",
+        )
+        .expect("an accepted exploration carrier closes the waiting gap");
+        assert_eq!(attestation.criterion_ref, "user_intent");
+        assert_eq!(attestation.result_refs, refs(&["artifact:a1", "artifact:a2"]));
+        assert_eq!(attestation.evidence_refs, refs(&["tool://receipt-1"]));
+        assert_eq!(attestation.reason_ref, "task-review-accepted:task:review-carrier");
+    }
+
+    #[test]
+    fn delivery_task_never_attests() {
+        assert!(RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Delivery,
+            &refs(&["artifact:a1"]),
+            Some("original_intent_review_required:user_intent"),
+            Some("user_intent"),
+            false,
+            &[],
+            "task:delivery",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn no_waiting_goal_never_attests() {
+        assert!(RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Exploration,
+            &refs(&["artifact:a1"]),
+            None,
+            Some("user_intent"),
+            false,
+            &[],
+            "task:review-carrier",
+        )
+        .is_none());
+        assert!(RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Exploration,
+            &refs(&["artifact:a1"]),
+            Some("completion_gap: something else"),
+            Some("user_intent"),
+            false,
+            &[],
+            "task:review-carrier",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn a_satisfied_review_or_empty_result_set_never_attests() {
+        assert!(RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Exploration,
+            &refs(&["artifact:a1"]),
+            Some("original_intent_review_required:user_intent"),
+            Some("user_intent"),
+            true,
+            &[],
+            "task:review-carrier",
+        )
+        .is_none());
+        assert!(RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Exploration,
+            &[],
+            Some("original_intent_review_required:user_intent"),
+            Some("user_intent"),
+            false,
+            &[],
+            "task:review-carrier",
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn criterion_defaults_to_user_intent_when_the_goal_has_none() {
+        let attestation = RuntimeServices::carrier_review_attestation(
+            TaskPurpose::Exploration,
+            &refs(&["artifact:a1"]),
+            Some("original_intent_review_required:user_intent"),
+            None,
+            false,
+            &[],
+            "task:review-carrier",
+        );
+        assert_eq!(attestation.map(|value| value.criterion_ref), Some("user_intent".to_string()));
+    }
 }
