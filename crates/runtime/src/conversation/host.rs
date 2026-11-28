@@ -2818,8 +2818,16 @@ where
             let settle_allowed = !head_owned || head_stalled || ceiling_trigger;
             let settle_ready = stall_settle_at
                 .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30));
+            // A Blocked verdict must never pre-empt a review the Objective is
+            // waiting on. run64 accepted 4/4, requested completion, published and
+            // submitted the exploration review - and this settle bound `blocked`
+            // (fence ...:runtime:49) while the Goal still waited on the original-
+            // intent review, ending the turn before the reviewer's verdict could
+            // satisfy it. While the Goal waits on the review the turn stays open;
+            // the evaluator's safety wait is the only bound that may end it.
             if settle_ready
                 && settle_allowed
+                && !review_waiting
                 && (review_wait_elapsed
                     || ceiling_trigger
                     || (!legitimate_wait && program.completion_request.is_none()
