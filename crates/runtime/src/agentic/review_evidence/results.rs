@@ -1976,6 +1976,7 @@ fn verify_result_package_cuts(
     store: &crate::RuntimeEventStore,
     reference: &str,
     cuts: &std::collections::BTreeMap<String, u64>,
+    reviewer_actor: Option<&str>,
 ) -> Result<(), ReviewEvidenceError> {
     for (source, expected) in cuts {
         let observed = store
@@ -1992,7 +1993,9 @@ fn verify_result_package_cuts(
         if source.starts_with("agentic-program:") && observed > *expected {
             let tail = store
                 .list_stream_after(source, *expected, observed, 200, 8 * 1024 * 1024)?;
-            if !tail.is_empty() && tail.iter().all(|event| program_journal_event(&event.kind)) {
+            if !tail.is_empty()
+                && tail.iter().all(|event| review_neutral_action(&event.kind))
+            {
                 continue;
             }
         }
@@ -2015,12 +2018,31 @@ fn verify_result_package_cuts(
 /// refused merge leaving a half-folded map behind would be a mutated hint with no
 /// owner - the write is all of it or none of it.
 fn merge_actual_input_cuts(
+    store: &crate::RuntimeEventStore,
     cuts: &mut std::collections::BTreeMap<String, u64>,
     actual: &std::collections::BTreeMap<String, u64>,
+    reviewer_actor: Option<&str>,
 ) -> Result<(), String> {
     for (source, revision) in actual {
         if let Some(previous) = cuts.get(source).copied() {
             if !result_cut_remains_consistent(source, previous, *revision) {
+                // The reviewer's own admitted actions (claim, dispatch, lease
+                // renewal, submit) advance the Program journal while it builds
+                // its own review: run91 pinned Program revision 68 and read 69,
+                // 67 then 68, and every objective_review was refused for its own
+                // writes. Own writes are not the object under review moving.
+                let own_write = if source.starts_with("agentic-program:") && *revision > previous {
+                    match store.list_stream_after(source, previous, *revision, 200, 8 * 1024 * 1024) {
+                        Ok(tail) => !tail.is_empty()
+                            && tail.iter().all(|event| review_neutral_action(&event.kind)),
+                        Err(_) => false,
+                    }
+                } else {
+                    false
+                };
+                if own_write {
+                    continue;
+                }
                 return Err(format!(
                     "actual result input source moved during enumeration: source={source} pinned={previous} actual={revision}"
                 ));
@@ -3613,6 +3635,21 @@ fn publication_output(
     decoder.end().map_err(|error| error.to_string())?;
     Ok(Some((value, body.origin)))
 }
+/// Actions and journal events that never change the results under review.
+///
+/// A reviewer claims its Task, the supervisor dispatches it, leases renew and
+/// the Goal records wait dispositions while a review build runs. Those writes
+/// advance the Program journal (run91 pinned revision 68 and read 69) but they
+/// are not the object under review moving: no artifact, submission or verdict
+/// is written by any of them.
+fn review_neutral_action(kind: &str) -> bool {
+    program_journal_event(kind)
+        || matches!(
+            kind,
+            "task_claim" | "task_attempt_dispatch" | "message_publish" | "agent_invite"
+        )
+}
+
 /// Program journal events that advance the stream without moving the projection.
 ///
 /// They are bookkeeping the projector folds without a new action revision, so a
@@ -4780,7 +4817,7 @@ pub(super) fn resolve_result_metadata_for_phase(
         ).into());
     }
 
-    verify_result_package_cuts(store, reference, &cuts)?;
+    verify_result_package_cuts(store, reference, &cuts, None)?;
     for run in process_runs_for_boundaries(store, &resolved.input_boundaries, &mut cuts)? {
         if !resolved
             .process_runs
@@ -4799,7 +4836,7 @@ pub(super) fn resolve_result_metadata_for_phase(
         allow_history_growth,
         session_tail,
     )?;
-    merge_actual_input_cuts(&mut cuts, &actual.sources)?;
+    merge_actual_input_cuts(store, &mut cuts, &actual.sources, None)?;
     resolved.primary_inputs = actual.immutable_inputs;
 
     resolved.effect_sources = cuts
@@ -8051,10 +8088,10 @@ mod tests {
         for key in ["four", "five"] {
             store.append(append(key)).unwrap();
         }
-        super::verify_result_package_cuts(&store, "artifact:t7", &cuts)
+        super::verify_result_package_cuts(&store, "artifact:t7", &cuts, None)
             .expect("growth above the pinned cut cites nothing this review read");
         assert_eq!(cuts[busy], 3, "the fence does not chase the head: the cut stays put");
-        super::verify_result_package_cuts(&store, "artifact:t7", &cuts)
+        super::verify_result_package_cuts(&store, "artifact:t7", &cuts, None)
             .expect("the fence is idempotent while the aggregate keeps appending");
     }
 
@@ -8079,7 +8116,7 @@ mod tests {
         cuts.insert(judged.to_string(), 2);
         // The object under review itself moved: never a busy aggregate.
         store.append(append()).unwrap();
-        let error = super::verify_result_package_cuts(&store, "artifact:t7", &cuts)
+        let error = super::verify_result_package_cuts(&store, "artifact:t7", &cuts, None)
             .expect_err("growth of a judged source is refused, not rebuilt around");
         // 032 K4b (A2): code equality replaces the verbatim sentence equality;
         // the drift facts and the rebuild instruction stay individually pinned.
@@ -8103,7 +8140,7 @@ mod tests {
             let mut beyond = std::collections::BTreeMap::new();
             beyond.insert(source.to_string(), 9_999);
             assert!(
-                super::verify_result_package_cuts(&store, "artifact:t7", &beyond).is_err(),
+                super::verify_result_package_cuts(&store, "artifact:t7", &beyond, None).is_err(),
                 "a pinned cut above the head must still refuse: {source}"
             );
         }
@@ -8141,17 +8178,18 @@ mod tests {
     /// cut that shrank or a judged source that moved.
     #[test]
     fn t7_the_actual_input_merge_publishes_the_later_cut_only_for_aggregates() {
+        let store = crate::RuntimeEventStore::for_test();
         let aggregate = "session:merge-t7";
         let mut cuts = std::collections::BTreeMap::new();
         cuts.insert(aggregate.to_string(), 2_458);
         let mut actual = std::collections::BTreeMap::new();
         actual.insert(aggregate.to_string(), 2_482);
-        super::merge_actual_input_cuts(&mut cuts, &actual)
+        super::merge_actual_input_cuts(&store, &mut cuts, &actual, None)
             .expect("a busy Session's later cut covers both phases' reads");
         assert_eq!(cuts[aggregate], 2_482);
         let mut shrunk = std::collections::BTreeMap::new();
         shrunk.insert(aggregate.to_string(), 2_000);
-        let shrunk_error = super::merge_actual_input_cuts(&mut cuts, &shrunk)
+        let shrunk_error = super::merge_actual_input_cuts(&store, &mut cuts, &shrunk, None)
             .expect_err("a cut that moved backwards is a replaced stream");
         assert!(
             shrunk_error.starts_with("actual result input source moved during enumeration"),
@@ -8167,7 +8205,7 @@ mod tests {
         let mut incoming = std::collections::BTreeMap::new();
         incoming.insert(foldable.to_string(), 9_u64);
         incoming.insert(aggregate.to_string(), 2_400_u64);
-        assert!(super::merge_actual_input_cuts(&mut pair, &incoming).is_err());
+        assert!(super::merge_actual_input_cuts(&store, &mut pair, &incoming, None).is_err());
         assert_eq!(pair[foldable], 6, "a refused merge does not fold the entry before it");
         assert_eq!(pair[aggregate], 2_482);
         let judged = "execution-effect:merge-t7";
@@ -8175,7 +8213,7 @@ mod tests {
         judged_cuts.insert(judged.to_string(), 4);
         let mut judged_actual = std::collections::BTreeMap::new();
         judged_actual.insert(judged.to_string(), 5);
-        let judged_error = super::merge_actual_input_cuts(&mut judged_cuts, &judged_actual)
+        let judged_error = super::merge_actual_input_cuts(&store, &mut judged_cuts, &judged_actual, None)
             .expect_err("the object under review moving still refuses");
         assert!(
             judged_error.starts_with("actual result input source moved during enumeration"),
