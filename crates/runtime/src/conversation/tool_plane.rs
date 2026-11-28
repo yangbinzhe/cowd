@@ -25,15 +25,44 @@ use std::sync::Mutex;
 pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration =
     std::time::Duration::from_secs(300);
 
+/// The review tools build the independence proof synchronously, and that build
+/// is real work over a long Session (run49/run50: `evidence_built` at 228-240s;
+/// run73 with deepseek-v4-flash: the reviewer DID call `objective_review`, the
+/// build ran past the generic 300s sheet and the deadline abandoned the call,
+/// leaving custody unknown and the attempt failed). Their sheet is wider while
+/// the generic tools keep the 300s bound.
+pub(crate) const REVIEW_TOOL_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(540);
+
+/// Per-tool sheet: review verdicts get `REVIEW_TOOL_DEADLINE`, every other tool
+/// keeps `TOOL_EXECUTION_DEADLINE`.
+pub(crate) fn tool_deadline_for(tool_name: &str) -> std::time::Duration {
+    if matches!(tool_name, "task_review" | "objective_review") {
+        REVIEW_TOOL_DEADLINE
+    } else {
+        TOOL_EXECUTION_DEADLINE
+    }
+}
+
 pub(crate) async fn execute_with_deadline<F, T>(future: F) -> Result<T, ToolError>
 where
     F: std::future::Future<Output = Result<T, ToolError>>,
 {
-    match tokio::time::timeout(TOOL_EXECUTION_DEADLINE, future).await {
+    execute_with_deadline_sheet(TOOL_EXECUTION_DEADLINE, future).await
+}
+
+pub(crate) async fn execute_with_deadline_sheet<F, T>(
+    sheet: std::time::Duration,
+    future: F,
+) -> Result<T, ToolError>
+where
+    F: std::future::Future<Output = Result<T, ToolError>>,
+{
+    match tokio::time::timeout(sheet, future).await {
         Ok(result) => result,
         Err(_) => Err(ToolError::new(format!(
             "tool_execution_timeout: the tool did not return within {}s; the invocation was abandoned and may be retried",
-            TOOL_EXECUTION_DEADLINE.as_secs(),
+            sheet.as_secs(),
         ))),
     }
 }
@@ -4342,6 +4371,7 @@ where
                         let root = root.as_ref();
                         let root_owner = root_owner.as_ref();
                         let operation = boxed_tool_future(|| async move {
+                            let deadline_sheet = tool_deadline_for(&tname);
                             let execute = || boxed_tool_future(|| async move {
                                 if is_evidence_retrieve {
                                     if let Ok(output) = retrieve_tool_evidence_from_sandbox(
@@ -4385,8 +4415,12 @@ where
                             });
                             if executor_owns_durable_effect {
                                 match &single_capture {
-                                    Some(capture) => TICKET_ORIGINAL_SINGLE_CAPTURE.scope(Arc::clone(capture), execute_with_deadline(execute())).await,
-                                    None => execute_with_deadline(execute()).await,
+                                    Some(capture) => TICKET_ORIGINAL_SINGLE_CAPTURE.scope(
+                                        Arc::clone(capture),
+                                        execute_with_deadline_sheet(deadline_sheet, execute()),
+                                    )
+                                    .await,
+                                    None => execute_with_deadline_sheet(deadline_sheet, execute()).await,
                                 }
                             } else {
                                 let effect_commit = effect_commit.ok_or_else(|| {
