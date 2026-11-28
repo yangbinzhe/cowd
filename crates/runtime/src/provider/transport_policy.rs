@@ -28,13 +28,19 @@ impl ProviderTransportPolicy {
             .saturating_div(u64::from(context_window.max(8_000)))
             .clamp(0, 10_000);
         let pressure_scale = occupancy_basis_points.saturating_div(1_000).min(8);
+        // run82 stalled with the root model step (`…:10:model`) Running and no
+        // graph revision change; the harness's 600s inactivity window ended the
+        // run before this stream's own idle sheet could fail the step (idle up to
+        // 480s + 120s grace = exactly that window). A provider silence must fail
+        // inside the turn, not at the evaluator's deadline, so the cap stays well
+        // below the inactivity window and leaves room for a retry.
         let idle_seconds = 35_u64
             .saturating_add(prompt_scale.saturating_mul(12))
             .saturating_add(pressure_scale.saturating_mul(6))
-            .clamp(45, 480);
+            .clamp(45, 240);
         Self {
             idle_timeout: Duration::from_secs(idle_seconds),
-            heartbeat_grace: Duration::from_secs((idle_seconds / 3).clamp(15, 120)),
+            heartbeat_grace: Duration::from_secs((idle_seconds / 3).clamp(15, 60)),
         }
     }
 }
