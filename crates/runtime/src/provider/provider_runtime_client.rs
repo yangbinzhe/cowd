@@ -906,6 +906,10 @@ pub struct ProviderRuntimeClient {
     /// overlays preserves Provider prefixes; Runtime still owns and validates
     /// the narrower per-request execution lease.
     stable_tool_schema: bool,
+    /// Whether this request belongs to a delegated leaf. A worker never owns
+    /// the Program's closure surface, so the six root-only tools are not shown
+    /// to it (plan P1b: 5.65% of every leaf request).
+    delegated_leaf_schema: bool,
     reasoning_effort: Option<String>,
     emit_output: bool,
     stream_callback: Option<tokio::sync::mpsc::Sender<crate::CowdEvent>>,
@@ -1094,6 +1098,7 @@ impl ProviderRuntimeClient {
             tool_choice_required: false,
             tool_choice_required_tool_name: None,
             stable_tool_schema: false,
+            delegated_leaf_schema: false,
             reasoning_effort: None,
             emit_output: false,
             stream_callback: None,
@@ -1466,11 +1471,36 @@ impl ProviderRuntimeClient {
         self
     }
 
+    /// P1b: a delegated leaf never gets the six root-only collaboration tools.
+    #[must_use]
+    pub(crate) fn with_delegated_leaf(mut self, delegated_leaf: bool) -> Self {
+        self.delegated_leaf_schema = delegated_leaf;
+        self
+    }
+
+    /// Tools only the root of a Program may hold.
+    const ROOT_ONLY_TOOLS: [&str; 6] = [
+        "objective_complete_request",
+        "team_create",
+        "team_update",
+        "membership_update",
+        "agent_invite",
+        "objective_update",
+    ];
+
     fn active_tool_definitions(&self) -> Vec<ToolDefinition> {
-        if self.stable_tool_schema {
+        let definitions = if self.stable_tool_schema {
             self.tool_definitions.clone()
         } else {
             tool_definitions_for_exposure(&self.tool_definitions, self.tool_exposure.as_ref())
+        };
+        if self.delegated_leaf_schema {
+            definitions
+                .into_iter()
+                .filter(|definition| !Self::ROOT_ONLY_TOOLS.contains(&definition.name.as_str()))
+                .collect()
+        } else {
+            definitions
         }
     }
 

@@ -215,6 +215,8 @@ where
             .with_stable_tool_schema(stable_tool_schema(
                 config.execution_role.is_delegated_leaf(),
             ))
+            // P1b: the leaf's schema carries no root-only tools.
+            .with_delegated_leaf(config.execution_role.is_delegated_leaf())
             .with_execution_supervisor(services.execution_supervisor())
             .with_preparation_resources(services.resource_manager().clone())
             .with_emit_output(config.emit_output)
