@@ -1271,6 +1271,26 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
     item
 }
 
+/// Tell the root, in System context, that its Program is fully concluded but it
+/// never asked to close the Objective.
+///
+/// run89 accepted all four Tasks and then settled without ever calling
+/// `objective_complete_request`; the terminal recorded
+/// `remaining = [objective_complete_request]` and the Goal stayed open. The
+/// FinalAnswer gate cannot see that ending, so this instruction is queued from
+/// the settle loop and the Program is woken for a real model step.
+pub(super) fn objective_exit_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
+    let mut item = ContextItem::new(
+        format!("objective-exit-required:{goal_stream_revision}"),
+        ContextSourceKind::Task,
+        ContextRole::Instruction,
+        "Every collaboration Task is concluded but the Objective has no completion request, so this turn would end with the Objective still open. Call objective_complete_request now with the delivered result refs; it is the only remaining step.".to_string(),
+    );
+    item.authority = ContextAuthority::System;
+    item.visibility = ContextVisibility::Private;
+    item
+}
+
 /// A completion drive mutates the Program and Goal streams. A node whose
 /// executor future is in flight has already captured its own Program/Goal cuts
 /// and will commit them when it finishes, so writing under it turns that commit
@@ -2399,6 +2419,11 @@ where
         // and a hard ceiling since the reopen (so the wait still terminates).
         let mut review_wait_progress: Option<(u64, u64)> = None;
         let mut review_wait_opened_at: Option<std::time::Instant> = None;
+        // run89 accepted 4/4 and ended without ever sending the completion
+        // request (`remaining = [objective_complete_request]`). The exit gate
+        // lives in the FinalAnswer branch; a turn that ends through this settle
+        // loop never reaches it, so the request is queued here instead.
+        let mut exit_requirement_queued: Option<(u64, u64)> = None;
         // The stall settlement writes one durable Goal observation per attempt.
         // Retried decisions kept the loop's `continue` immediate, and because
         // the fingerprint includes the goal stream revision every retry was a
@@ -2815,6 +2840,39 @@ where
             // been parked without movement long enough to be wedged, or the
             // review ceiling has expired.
             let ceiling_trigger = review_ceiling_elapsed && ceiling_stall_settles < 3;
+            // The Program owes its own exit: every Task is concluded and no
+            // completion request or verdict exists. Queue the instruction once per
+            // (program, goal) cut and wake a model step; never settle meanwhile.
+            let exit_required = !program.tasks.is_empty()
+                && program.tasks.values().all(|task| {
+                    !matches!(
+                        task.status,
+                        crate::AgenticTaskStatus::Published
+                            | crate::AgenticTaskStatus::Claimed
+                            | crate::AgenticTaskStatus::Submitted
+                            | crate::AgenticTaskStatus::Rework
+                            | crate::AgenticTaskStatus::CancelRequested
+                    )
+                })
+                && program.completion_request.is_none()
+                && program.objective_verdict.is_none();
+            if exit_required {
+                let cut = (program.revision, goal.stream_revision);
+                if exit_requirement_queued != Some(cut) {
+                    exit_requirement_queued = Some(cut);
+                    let item = objective_exit_requirement_instruction(goal.stream_revision);
+                    state.lock().await.pending_next_model_context.push(item);
+                    crate::execution_core::graph::executors::resolve_agentic_program_wait(
+                        &program.program_id,
+                        &services.agent_action_service(),
+                        services.graph_state_store(),
+                        services.execution_supervisor().as_ref(),
+                        true,
+                    )
+                    .await
+                    .map_err(RuntimeError::new)?;
+                }
+            }
             let settle_allowed = !head_owned || head_stalled || ceiling_trigger;
             let settle_ready = stall_settle_at
                 .is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(30));
@@ -2828,6 +2886,7 @@ where
             if settle_ready
                 && settle_allowed
                 && !review_waiting
+                && !exit_required
                 && (review_wait_elapsed
                     || ceiling_trigger
                     || (!legitimate_wait && program.completion_request.is_none()
