@@ -2461,7 +2461,11 @@ where
         // sheet only covers a live stream, not a step that never starts one.
         // The cancel is the governed `ExecutionGraphCommand::Cancel`, so it is
         // durable and replayable like every other graph transition.
-        let model_step_watchdog = {
+        // Root-only: a delegated leaf's long model step is normal work, and
+        // cancelling its graph left the agent with no terminal turn result
+        // (run104: every worker died on `:4:model:inline_model=Cancelled`).
+        // A hung leaf is bounded by its Task lease and attempt retry instead.
+        let model_step_watchdog = if execution_role.owns_root_presentation() {
             let services = Arc::clone(&services);
             let graph = registered.id.clone();
             let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2520,6 +2524,9 @@ where
                 }
             });
             (done, task)
+        } else {
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            (done, tokio::spawn(async {}))
         };
         let run_result = services.execution_supervisor()
             .drive_registered(&registered.id).await.map(|(_, report)| report);
