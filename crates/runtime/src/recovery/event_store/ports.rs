@@ -373,7 +373,15 @@ impl Default for SourceCheckBudget {
             max_bytes: 4 * 1024 * 1024,
             max_pages: 64,
             max_sources: 128,
-            max_lock_millis: 1000,
+            // This is a statement/lock sheet, not a semantic limit: the same
+            // value becomes the PostgreSQL `statement_timeout` of one member
+            // action transaction. 1000ms made a legitimate multi-query member
+            // action abort under load (`canceling statement due to statement
+            // timeout`; run96 and run101 both lost the whole turn to
+            // `member action transaction outcome is unknown: ... db error`).
+            // A transaction that legitimately needs a few seconds keeps its
+            // bounded sheet; a hung one still aborts well inside the turn.
+            max_lock_millis: 30_000,
         }
     }
 }
