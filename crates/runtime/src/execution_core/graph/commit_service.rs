@@ -9793,6 +9793,11 @@ impl ExecutionCommitService {
             else { self.original_batch_child_source(ticket, child)? };
         let mut events = Vec::new();
         let mut outers = Vec::<String>::new();
+        // Chapter 78 step 2: the durable manifest must carry the batch actions,
+        // not only the outer identities. Without them an owner-stop terminal
+        // can never be re-derived: the request body is not durable anywhere
+        // else (tool.invocation keeps only a hash and a truncated preview).
+        let mut manifest_actions = Vec::<serde_json::Value>::new();
         for prefix in prefixes {
             let facts = self.materialize_original_batch_members(ticket, &prefix.0, source.as_ref(), child)?;
             let outer = facts.first().and_then(|event| event.event.payload["outer_key"].as_str())
@@ -9817,6 +9822,9 @@ impl ExecutionCommitService {
                 .map_err(|error| ExecutionCommitError::InvalidCommand(error.to_string()))?;
             let actions = input.get("actions").and_then(serde_json::Value::as_array)
                 .filter(|actions| !actions.is_empty()).ok_or_else(|| ExecutionCommitError::InvalidCommand("original batch actions missing".into()))?;
+            if manifest_actions.is_empty() {
+                manifest_actions = actions.clone();
+            }
             let outer = &original.idempotency_key;
             if outer.is_empty() { return Err(ExecutionCommitError::InvalidCommand("original batch effect identity missing".into())); }
             let mut unresolved = None;
@@ -9993,6 +10001,7 @@ impl ExecutionCommitService {
                     refs: vec![RuntimeEventRef { kind: "execution_graph".into(), id: ticket.graph_id.clone() },
                         RuntimeEventRef { kind: "execution_node".into(), id: ticket.node_id.clone() }],
                     payload: json!({"ticket":ticket, "outer_keys":outers,
+                        "actions":manifest_actions,
                         "original_child_registration":source.as_ref().map(|(_, proof)| proof)}),
                 },
                 idempotency_key: Some(format!("{}:batch-manifest", ticket.idempotency_key)), schema_version: 1,
