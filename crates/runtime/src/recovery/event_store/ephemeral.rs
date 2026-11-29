@@ -42,10 +42,12 @@ fn now_ms() -> u64 {
 
 #[derive(Debug, Default)]
 struct EphemeralState {
+    // P1d: these counters are written by read paths, so they must not need the
+    // state's write lock. Atomics keep `stream_revision`/`list_stream` pure reads.
     #[cfg(test)]
-    sequence_hydrates: usize,
+    sequence_hydrates: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
-    recent_clones: usize,
+    recent_clones: std::sync::atomic::AtomicUsize,
     event_keys: BTreeMap<(String, String), usize>,
     artifact_roots: BTreeSet<String>,
     events: Vec<DurableRuntimeEvent>,
@@ -114,7 +116,7 @@ mod terminal_source_tests {
         expected.execution_id = Some("execution-a".into());
         expected.turn_id = Some("turn-a".into());
         {
-            let mut state = store.state.lock().unwrap();
+            let mut state = store.state.write().unwrap();
             state.insert_terminal(expected.clone());
             for position in 0..2048 {
                 let mut unrelated = expected.clone();
@@ -164,7 +166,7 @@ mod terminal_source_tests {
             Some(updated.clone())
         );
         let store = EphemeralRuntimeEventStore {
-            state: StdMutex::new(std::mem::take(&mut *store.state.lock().unwrap())),
+            state: std::sync::RwLock::new(std::mem::take(&mut *store.state.write().unwrap())),
         };
         assert_eq!(
             store
@@ -174,13 +176,13 @@ mod terminal_source_tests {
         );
         let mut conflicting = updated;
         conflicting.terminal_id = "conflict".into();
-        store.state.lock().unwrap().insert_terminal(conflicting);
+        store.state.write().unwrap().insert_terminal(conflicting);
         assert!(matches!(
             store.session_terminal_for_execution("session-a", "execution-a", "turn-new"),
             Err(RuntimeEventStoreError::Corrupt(_))
         ));
         let owner_restart = EphemeralRuntimeEventStore {
-            state: StdMutex::new(std::mem::take(&mut *store.state.lock().unwrap())),
+            state: std::sync::RwLock::new(std::mem::take(&mut *store.state.write().unwrap())),
         };
         assert!(matches!(
             owner_restart.session_terminal_for_execution("session-a", "execution-a", "turn-new"),
@@ -195,7 +197,7 @@ mod terminal_source_tests {
 
 #[derive(Debug, Default)]
 pub struct EphemeralRuntimeEventStore {
-    state: StdMutex<EphemeralState>,
+    state: std::sync::RwLock<EphemeralState>,
 }
 
 #[cfg(test)]
@@ -251,7 +253,7 @@ mod bounded_read_contract_tests {
             max_events:100, max_bytes:1024 * 1024,
             deadline:Instant::now() + Duration::from_secs(5),
         };
-        let guard = backend.state.lock().unwrap();
+        let guard = backend.state.write().unwrap();
         assert!(matches!(store.fixture_evidence_page(&request), Err("Unavailable: event store lock busy or poisoned")));
         drop(guard);
         let page = store.fixture_evidence_page(&request).unwrap();
@@ -298,7 +300,15 @@ mod bounded_read_contract_tests {
         expected.reverse();
         expected.truncate(50);
         assert_eq!(lines, expected);
-        assert_eq!(backend.state.lock().unwrap().recent_clones, 50);
+        assert_eq!(
+            backend
+                .state
+                .write()
+                .unwrap()
+                .recent_clones
+                .load(std::sync::atomic::Ordering::Relaxed),
+            50
+        );
         for (events, bytes) in [(0, 1024), (50, 0)] {
             assert!(store
                 .list_stream_after("mission:bounded", 0, 120, events, bytes)
@@ -338,8 +348,24 @@ mod bounded_read_contract_tests {
             .recent_event_lines("mission:bounded", &references, through, 50, 1)
             .unwrap_err()
             .starts_with("HistoryBudgetExceeded:"));
-        assert_eq!(backend.state.lock().unwrap().sequence_hydrates, 0);
-        assert_eq!(backend.state.lock().unwrap().recent_clones, 50);
+        assert_eq!(
+            backend
+                .state
+                .write()
+                .unwrap()
+                .sequence_hydrates
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0
+        );
+        assert_eq!(
+            backend
+                .state
+                .write()
+                .unwrap()
+                .recent_clones
+                .load(std::sync::atomic::Ordering::Relaxed),
+            50
+        );
         let next = store
             .append(RuntimeEventInput {
                 stream_id: "mission:bounded".into(),
@@ -357,7 +383,12 @@ mod bounded_read_contract_tests {
                 .unwrap(),
             lines
         );
-        let clones = backend.state.lock().unwrap().recent_clones;
+        let clones = backend
+            .state
+            .write()
+            .unwrap()
+            .recent_clones
+            .load(std::sync::atomic::Ordering::Relaxed);
         assert!(store
             .recent_event_lines(
                 "mission:bounded",
@@ -368,7 +399,15 @@ mod bounded_read_contract_tests {
             )
             .unwrap_err()
             .starts_with("HistoryBudgetExceeded:"));
-        assert_eq!(backend.state.lock().unwrap().recent_clones, clones);
+        assert_eq!(
+            backend
+                .state
+                .write()
+                .unwrap()
+                .recent_clones
+                .load(std::sync::atomic::Ordering::Relaxed),
+            clones
+        );
     }
 }
 
@@ -390,7 +429,7 @@ impl EphemeralRuntimeEventStore {
         #[allow(unused_mut)]
         let mut state = self
             .state
-            .lock()
+            .write()
             .map_err(|_| "event store lock poisoned".to_string())?;
         let Some(positions) = state.stream_positions.get(stream) else {
             return Ok(Vec::new());
@@ -430,7 +469,9 @@ impl EphemeralRuntimeEventStore {
         }
         #[cfg(test)]
         {
-            state.sequence_hydrates += selected.len();
+            state
+                .sequence_hydrates
+                .fetch_add(selected.len(), std::sync::atomic::Ordering::Relaxed);
         }
         Ok(selected
             .into_iter()
@@ -476,7 +517,7 @@ impl EphemeralRuntimeEventStore {
         let held_since = std::time::Instant::now();
         let mut state = self
             .state
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(receipt) = state.transactions.get(&request.transaction_id) {
             if state.transaction_hashes.get(&request.transaction_id) != Some(&hash) {
@@ -758,7 +799,7 @@ impl EphemeralRuntimeEventStore {
     ) -> Vec<DurableRuntimeEvent> {
         let state = self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if descending {
             state
@@ -821,7 +862,10 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         if Instant::now() >= request.deadline {
             return Err("Unavailable: deadline exhausted before lock");
         }
-        let state = self.state.try_lock().map_err(|_| "Unavailable: event store lock busy or poisoned")?;
+        let state = self
+            .state
+            .try_write()
+            .map_err(|_| "Unavailable: event store lock busy or poisoned")?;
         let positions = state.stream_positions.get(request.stream_id);
         let head = positions.and_then(|positions| positions.last_key_value()).map_or(0, |(sequence, _)| *sequence);
         let mut page = FixtureEvidencePage {
@@ -865,7 +909,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         through: u64,
         max_bytes: usize,
     ) -> RuntimeEventStoreResult<RuntimeBoundedEventLookup> {
-        let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(position) = state.event_keys.get(&(stream.into(), key.into())) else {
             return Ok(RuntimeBoundedEventLookup::Absent);
         };
@@ -908,7 +952,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         #[allow(unused_mut)]
         let mut state = self
             .state
-            .lock()
+            .write()
             .map_err(|_| "event lock poisoned".to_string())?;
         let mut selected = Vec::with_capacity(limit);
         let mut seen = BTreeSet::new();
@@ -973,20 +1017,22 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         }
         #[cfg(test)]
         {
-            state.recent_clones += lines.len();
+            state
+                .recent_clones
+                .fetch_add(lines.len(), std::sync::atomic::Ordering::Relaxed);
         }
         Ok(lines)
     }
     fn original_transaction_receipt(&self, transaction_id: &str)
         -> RuntimeEventStoreResult<Option<AppendTransactionReceipt>> {
-        let state = self.state.lock()
+        let state = self.state.read()
             .map_err(|_| RuntimeEventStoreError::Corrupt("event lock poisoned".into()))?;
         Ok(state.transactions.get(transaction_id).cloned())
     }
 
     fn original_checked_transaction_receipt(&self, transaction_id: &str)
         -> RuntimeEventStoreResult<Option<CheckedAppendReceipt>> {
-        let state = self.state.lock().map_err(|_| RuntimeEventStoreError::Corrupt("event lock poisoned".into()))?;
+        let state = self.state.read().map_err(|_| RuntimeEventStoreError::Corrupt("event lock poisoned".into()))?;
         match (state.transactions.get(transaction_id), state.checked_evidence.get(transaction_id)) {
             (None, None) => Ok(None),
             (Some(commit), Some(validation)) => Ok(Some(CheckedAppendReceipt { commit: commit.clone(), validation: validation.clone() })),
@@ -1002,7 +1048,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Option<CommittedStreamRevision>> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| RuntimeEventStoreError::Corrupt("event lock poisoned".into()))?;
         Ok(state
             .transactions
@@ -1026,7 +1072,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
             .map_err(RuntimeEventStoreError::InvalidTransaction)?;
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| RuntimeEventStoreError::Corrupt("event lock poisoned".into()))?;
         let event = |stream: &str, key: &str| {
             state
@@ -1283,7 +1329,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     }
     fn timeline_event_range(&self, request: &TimelineEventRangeRequest<'_>) -> Result<Option<TimelineEventRange>, String> {
         request.validate()?;
-        let state = self.state.lock().map_err(|_| "event store lock poisoned")?;
+        let state = self.state.read().map_err(|_| "event store lock poisoned")?;
         let Some(index) = state.position_indexes.get(&("session".into(), request.session_id.into())) else { return Ok(None) };
         let Some(position) = index.get(&(request.commit_cursor, request.transaction_index)) else { return Ok(None) };
         let event = &state.events[*position];
@@ -1312,7 +1358,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         }))
     }
     fn timeline_oversize_descriptor(&self, session: &str, after: Option<(u64, u32)>, through: u64, event_id: &str) -> Result<Option<TimelineOversizeDescriptor>, String> {
-        let state = self.state.lock().map_err(|_| "event store lock poisoned")?;
+        let state = self.state.read().map_err(|_| "event store lock poisoned")?;
         let Some(index) = state.position_indexes.get(&("session".into(), session.into())) else { return Ok(None) };
         let Some((_, position)) = index.range((std::ops::Bound::Excluded(after.unwrap_or((0, 0))), std::ops::Bound::Included((through, u32::MAX)))).next() else { return Ok(None) };
         let event = &state.events[*position];
@@ -1346,7 +1392,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         };
         let state = self
             .state
-            .lock()
+            .write()
             .map_err(|_| "event store lock poisoned".to_string())?;
         let prefix = kind.map_or_else(|| prefix.to_string(), |kind| format!("{prefix}:{kind}"));
         let Some(index) = state.position_indexes.get(&(prefix, identity.into())) else {
@@ -1382,7 +1428,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     fn durable_commit_cursor(&self) -> RuntimeEventStoreResult<u64> {
         Ok(self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .next_cursor)
     }
@@ -1404,7 +1450,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
             )
             .map_err(|e| e.to_string())?;
         self.state
-            .lock()
+            .write()
             .map_err(|_| "ephemeral event store lock poisoned".to_string())?
             .events
             .iter()
@@ -1485,7 +1531,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         }
         let exists = self
             .state
-            .lock()
+            .write()
             .map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?
             .transactions
             .contains_key(&request.transaction.transaction_id);
@@ -1670,7 +1716,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         )?;
         if !self
             .state
-            .lock()
+            .write()
             .unwrap()
             .consumed_leases
             .insert(lease_id.to_string())
@@ -1687,7 +1733,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         lease: &crate::VerifiedDecisionLease,
     ) -> RuntimeEventStoreResult<AppendTransactionReceipt> {
         let receipt = self.append_inner(request, None)?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.write().unwrap();
         if !state.consumed_leases.insert(lease.lease_id().to_string()) && !receipt.duplicate {
             return Err(RuntimeEventStoreError::DecisionLeaseAlreadyConsumed {
                 lease_id: lease.lease_id().to_string(),
@@ -1724,7 +1770,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         if max_commits == 0 {
             return Ok(Vec::new());
         }
-        let state = self.state.lock().unwrap();
+        let state = self.state.read().unwrap();
         let mut selected = Vec::new();
         let mut total = 0usize;
         for (commit_cursor, positions) in state
@@ -1773,7 +1819,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         &self,
         id: &str,
     ) -> RuntimeEventStoreResult<Option<RuntimeProjectionCheckpoint>> {
-        Ok(self.state.lock().unwrap().checkpoints.get(id).cloned())
+        Ok(self.state.read().unwrap().checkpoints.get(id).cloned())
     }
     fn projection_scan_page(
         &self,
@@ -1785,7 +1831,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<RuntimeProjectionScanPage> {
         i64::try_from(cursor)
             .map_err(|_| RuntimeEventStoreError::InvalidTransaction("cursor overflow".into()))?;
-        let state = self.state.lock().unwrap();
+        let state = self.state.read().unwrap();
         let mut page = RuntimeProjectionScanPage {
             scanned_through_cursor: cursor,
             ..RuntimeProjectionScanPage::default()
@@ -1843,7 +1889,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Vec<RuntimeProjectionCheckpoint>> {
         Ok(self
             .state
-            .lock()
+            .read()
             .unwrap()
             .checkpoints
             .values()
@@ -1862,7 +1908,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         self.compare_and_put_projection_checkpoint(id, cursor, expected, payload, at)
     }
     fn source_mutation_fence(&self) -> RuntimeEventStoreResult<RuntimeSourceMutationFence> {
-        let mut state = self.state.lock().map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?;
+        let mut state = self.state.write().map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?;
         Ok(state.source_mutation_fence())
     }
 
@@ -1875,7 +1921,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         at: u64,
         source_fence: &RuntimeSourceMutationFence,
     ) -> RuntimeEventStoreResult<RuntimeProjectionCheckpoint> {
-        let mut state = self.state.lock().map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?;
+        let mut state = self.state.write().map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?;
         if state.source_mutation_fence() != *source_fence {
             return Err(RuntimeEventStoreError::Corrupt("source mutation fence changed".into()));
         }
@@ -1890,7 +1936,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         payload: &serde_json::Value,
         at: u64,
     ) -> RuntimeEventStoreResult<RuntimeProjectionCheckpoint> {
-        let mut state = self.state.lock().map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?;
+        let mut state = self.state.write().map_err(|_| RuntimeEventStoreError::Corrupt("event store lock poisoned".into()))?;
         put_source_checkpoint(&mut state, id, cursor, expected, payload, at)
     }
     fn compare_and_repair_projection_checkpoint(
@@ -1901,7 +1947,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         payload: &serde_json::Value,
         at: u64,
     ) -> RuntimeEventStoreResult<RuntimeProjectionCheckpoint> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.write().unwrap();
         let actual = s.checkpoints.get(id).map_or(0, |v| v.revision);
         if actual == 0 || actual != expected {
             return Err(RuntimeEventStoreError::StaleRevision {
@@ -1922,7 +1968,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     }
 
     fn delete_projection_checkpoint(&self, id: &str) -> RuntimeEventStoreResult<bool> {
-        Ok(self.state.lock().unwrap().checkpoints.remove(id).is_some())
+        Ok(self.state.write().unwrap().checkpoints.remove(id).is_some())
     }
     fn event_by_idempotency_key(
         &self,
@@ -1941,7 +1987,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     fn stream_revision(&self, stream: &str) -> RuntimeEventStoreResult<u64> {
         let state = self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(state
             .stream_positions
@@ -1987,7 +2033,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         i64::try_from(through_sequence).map_err(|_| "through_sequence overflow".to_string())?;
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| "event store lock poisoned".to_string())?;
         let Some(positions) = state.stream_positions.get(stream) else {
             return Ok(0);
@@ -2015,7 +2061,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     fn stream_event_count(&self, stream: &str) -> Result<usize, String> {
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| "event store lock poisoned".to_string())?;
         Ok(state.stream_positions.get(stream).map_or(0, BTreeMap::len))
     }
@@ -2143,7 +2189,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Vec<String>> {
         let state = self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(state
             .events
@@ -2163,7 +2209,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Vec<String>> {
         let state = self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Ok(state
             .events
@@ -2184,7 +2230,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Vec<(String, u64)>> {
         let mut streams = self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .events
             .iter()
@@ -2215,7 +2261,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         let ids = self.stream_ids_for_scope_kind_at_sequence(scope, kind, sequence)?;
         let state = self
             .state
-            .lock()
+            .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut statuses = ids
             .into_iter()
@@ -2264,7 +2310,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         cursor: u64,
         payload: &str,
     ) -> RuntimeEventStoreResult<RuntimeSessionOutboxRecord> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.write().unwrap();
         if let Some(v) = s.terminals.get(id) {
             return Ok(v.clone());
         }
@@ -2302,7 +2348,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         lease: u64,
         limit: usize,
     ) -> RuntimeEventStoreResult<Vec<RuntimeSessionOutboxRecord>> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.write().unwrap();
         let mut out = Vec::new();
         for v in s
             .terminals
@@ -2323,10 +2369,10 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         &self,
         id: &str,
     ) -> RuntimeEventStoreResult<Option<RuntimeSessionOutboxRecord>> {
-        Ok(self.state.lock().unwrap().terminals.get(id).cloned())
+        Ok(self.state.read().unwrap().terminals.get(id).cloned())
     }
     fn has_unsettled_session_terminals(&self, session: &str) -> RuntimeEventStoreResult<bool> {
-        Ok(self.state.lock().unwrap().terminals.values().any(|v| {
+        Ok(self.state.read().unwrap().terminals.values().any(|v| {
             v.session_id == session && !matches!(v.status.as_str(), "materialized" | "suppressed")
         }))
     }
@@ -2339,7 +2385,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
         RuntimeEventStore::validate_terminal_execution_selector(session_id, execution_id, turn_id)?;
         let state = self
             .state
-            .lock()
+            .read()
             .map_err(|_| RuntimeEventStoreError::Corrupt("terminal store lock poisoned".into()))?;
         let key = (
             session_id.to_string(),
@@ -2376,7 +2422,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Vec<RuntimeSessionOutboxRecord>> {
         Ok(self
             .state
-            .lock()
+            .read()
             .unwrap()
             .terminals
             .values()
@@ -2388,7 +2434,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
             .collect())
     }
     fn session_terminal_health(&self) -> RuntimeEventStoreResult<RuntimeSessionOutboxHealth> {
-        let s = self.state.lock().unwrap();
+        let s = self.state.read().unwrap();
         let mut h = RuntimeSessionOutboxHealth::default();
         for v in s.terminals.values() {
             match v.status.as_str() {
@@ -2408,7 +2454,7 @@ impl RuntimeEventStoreBackend for EphemeralRuntimeEventStore {
     ) -> RuntimeEventStoreResult<Vec<RuntimeSessionOutboxRecord>> {
         Ok(self
             .state
-            .lock()
+            .read()
             .unwrap()
             .terminals
             .values()
@@ -2513,7 +2559,7 @@ impl EphemeralRuntimeEventStore {
         revision: Option<u64>,
         change: impl FnOnce(&mut RuntimeSessionOutboxRecord),
     ) -> RuntimeEventStoreResult<RuntimeSessionOutboxRecord> {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.write().unwrap();
         let v = s
             .terminals
             .get(id)
@@ -2919,7 +2965,7 @@ mod source_fence_tests {
         assert_ne!(source.incarnation, foreign.incarnation);
         assert!(backend.compare_and_put_projection_checkpoint_fenced("858-foreign", 1, 0, &payload, 0, &foreign).is_err());
         {
-            let mut state = backend.state.lock().unwrap();
+            let mut state = backend.state.write().unwrap();
             state.events[0].actor = Some("changed".into());
             state.source_fence.as_mut().unwrap().mutation_epoch += 1;
         }
