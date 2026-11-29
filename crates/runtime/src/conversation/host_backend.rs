@@ -3455,6 +3455,13 @@ where
                         // The root has chosen to answer, so the verified-answer
                         // drive must not pre-empt it on a later step.
                         state.final_answer_observed = true;
+                        // Every gate below decides whether the ROOT may end the
+                        // TURN. A delegated leaf answering is normal: run100's
+                        // workers were each blocked by the live-work gate (their
+                        // Program always has live Tasks) and the agent graphs then
+                        // produced no terminal turn result at all. Only the
+                        // presentation owner may be held open here.
+                        let root_presentation = state.execution_role.owns_root_presentation();
                         // A final answer while the Objective waits on the
                         // original-intent review is not the end of the turn.
                         // run59 returned its answer 29s after the completion
@@ -3474,6 +3481,7 @@ where
                             .filter(|reason| {
                                 reason.contains("original_intent_review_required")
                             });
+                        let review_carrier_wait = if root_presentation { review_carrier_wait } else { None };
                         if let Some(wait_reason) = review_carrier_wait {
                             state.assistant_messages.pop();
                             state.pending_transcript.remove(&ticket.node_id);
@@ -3552,6 +3560,15 @@ where
                             &state.session_id,
                             &state.turn_id,
                         );
+                        // Only the presentation owner may be held open by the
+                        // answer gates below; a delegated leaf's Program always has
+                        // live Tasks, and gating its answer produced agent graphs
+                        // with no terminal result at all (run100).
+                        let root_agentic_program = if root_presentation {
+                            agentic_program.as_ref()
+                        } else {
+                            None
+                        };
                         // The mirror of the review gate: every collaboration Task
                         // is concluded, the Objective has no completion request, and
                         // the model answers instead of asking to close. run76 ended
@@ -3564,7 +3581,7 @@ where
                         // - zero Task writes). A Team with no Tasks never produces
                         // artifacts or reviews, so this answer ends the scenario's
                         // core work undone. Force the publish step instead.
-                        if let Some(program) = agentic_program.as_ref() {
+                        if let Some(program) = root_agentic_program {
                             if program.tasks.is_empty()
                                 && program.completion_request.is_none()
                                 && program.objective_verdict.is_none()
@@ -3596,7 +3613,7 @@ where
                                 )];
                             }
                         }
-                        if let Some(program) = agentic_program.as_ref() {
+                        if let Some(program) = root_agentic_program {
                             let statuses = program
                                 .tasks
                                 .values()
@@ -3642,7 +3659,7 @@ where
                         // the turn with unfinished Tasks. run98 answered "partial"
                         // with one Task in Rework; the budget then closed the turn
                         // and the Objective never got its request.
-                        if let Some(program) = agentic_program.as_ref() {
+                        if let Some(program) = root_agentic_program {
                             let live = live_work_tasks(program);
                             if !live.is_empty() && state.live_work_gates < 3 {
                                 state.live_work_gates = state.live_work_gates.saturating_add(1);
