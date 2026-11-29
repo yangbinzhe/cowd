@@ -192,6 +192,16 @@ impl AgenticProgramProjection {
             .expect("legacy rule does not require a rework count");
     }
 
+    /// Whether a withdraw of `task_ref` must be refused before it is applied.
+    ///
+    /// A Task with a live attempt can only be withdrawn after the attempt submits,
+    /// fails or exits: run84 lost a whole turn to a mid-retirement withdrawal.
+    pub(crate) fn task_withdraw_refused(&self, task_ref: &str) -> bool {
+        self.tasks.get(task_ref).is_some_and(|task| {
+            task.status == AgenticTaskStatus::Claimed || !task.active_attempts.is_empty()
+        })
+    }
+
     pub(crate) fn apply_with_round_rule(
         &mut self,
         envelope: &AgentActionEnvelope,
@@ -228,10 +238,18 @@ impl AgenticProgramProjection {
                 // turn terminated at 3/4 accepted - the run could never reach its
                 // completion request. Refuse the withdrawal while an attempt is live
                 // and name the way out instead.
-                if self.tasks.get(&input.task_ref).is_some_and(|task| {
-                    task.status == AgenticTaskStatus::Claimed || !task.active_attempts.is_empty()
-                }) {
-                    return Err("task withdraw refused: the Task still has a live attempt; let it submit or fail first, then withdraw");
+                if self.task_withdraw_refused(&input.task_ref) {
+                    // A pre-commit refusal inside a member action transaction used
+                    // to surface as `outcome unknown` and kill the whole turn
+                    // (run102: the model withdrew a Task with a live attempt and the
+                    // node failed with `effect_completion_uncertain`). The action is
+                    // not applied, but the refusal is a visible, benign no-op: the
+                    // model sees the warning on its next state_inspect.
+                    self.program_warnings.push(format!(
+                        "task_withdraw_refused:{}: the Task still has a live attempt; let it submit or fail first, then withdraw",
+                        input.task_ref
+                    ));
+                    return Ok(());
                 }
                 super::work_market::apply_task_withdraw(self, envelope, input)
             }

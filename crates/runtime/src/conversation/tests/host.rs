@@ -1226,3 +1226,38 @@ fn the_live_work_gate_names_only_live_tasks() {
     assert!(live.iter().any(|task| task.contains("Published")), "{live:?}");
     assert!(live.iter().any(|task| task.contains("Rework")), "{live:?}");
 }
+
+/// 71.7 follow-up: a withdraw of a Task with a live attempt is refused before
+/// it can become a fatal member-action outcome (run102).
+#[test]
+fn a_withdraw_with_a_live_attempt_is_refused_before_it_is_applied() {
+    let mut program = crate::AgenticProgramProjection::empty("withdraw-program", "withdraw-objective");
+    assert!(!program.task_withdraw_refused("task:missing"));
+    program
+        .tasks
+        .insert("task:open".into(), projection_task(crate::AgenticTaskStatus::Published));
+    assert!(!program.task_withdraw_refused("task:open"));
+    let mut live = projection_task(crate::AgenticTaskStatus::Published);
+    live.active_attempts.insert(
+        "execution-graph:fixture".into(),
+        crate::agentic::AgenticTaskAttemptProjection {
+            execution_id: "execution-graph:fixture".into(),
+            agent_id: "agent:fixture".into(),
+            membership_id: "membership:fixture".into(),
+            mode: harness_contract::agent_action::AgentAttemptMode::Execute,
+            generation: 0,
+        },
+    );
+    program.tasks.insert("task:live".into(), live);
+    assert!(
+        program.task_withdraw_refused("task:live"),
+        "a live attempt must hold the withdraw"
+    );
+    let mut claimed = projection_task(crate::AgenticTaskStatus::Claimed);
+    claimed.active_attempts.clear();
+    program.tasks.insert("task:claimed".into(), claimed);
+    assert!(
+        program.task_withdraw_refused("task:claimed"),
+        "a claimed Task must hold the withdraw even without a recorded attempt"
+    );
+}
