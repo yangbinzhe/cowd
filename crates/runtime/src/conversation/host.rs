@@ -2336,6 +2336,7 @@ where
                         if !crate::host::host_backend::claimed_attempt_overdue(
                             &task.status,
                             task.claimed_at_ms,
+                            task.lease_expires_at_ms,
                             now_ms,
                         ) {
                             return None;

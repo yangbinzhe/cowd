@@ -5675,6 +5675,7 @@ const REVIEW_WAIT_BOUND_MS: u64 = 180_000;
 pub(crate) fn claimed_attempt_overdue(
     status: &crate::AgenticTaskStatus,
     claimed_at_ms: Option<u64>,
+    lease_expires_at_ms: Option<u64>,
     now_ms: u64,
 ) -> bool {
     // A review Task claimed by an admitted reviewer is durable work, and the
@@ -5688,8 +5689,17 @@ pub(crate) fn claimed_attempt_overdue(
     // the root turn ended with `awaiting_review_reconstruction`. The review is
     // the one step that must outlive a long read, so the bound stays bounded but
     // wider than the worst review pass observed so far.
-    *status == crate::AgenticTaskStatus::Claimed
-        && claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 1_500_000)
+    // A worker that keeps renewing its lease is alive: the claim's age alone
+    // must not settle it. run108 settled three attempts that were still
+    // renewing (`agentic.task_lease_renewed`) because the bound only looked at
+    // `claimed_at_ms`.
+    if *status != crate::AgenticTaskStatus::Claimed {
+        return false;
+    }
+    if lease_expires_at_ms.is_some_and(|expires| expires > now_ms) {
+        return false;
+    }
+    claimed_at_ms.is_some_and(|at| now_ms.saturating_sub(at) >= 1_500_000)
 }
 
 pub(super) fn cancellation_waited_ms(

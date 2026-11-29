@@ -776,10 +776,13 @@ fn claimed_attempt_overdue_is_bounded() {
     // slow provider step (run36: settled at 300s while the review was in flight
     // and landed eleven seconds later). run56 read 47 receipts and still missed a
     // 15-minute window, so the bound is 25 minutes: wider, not removed.
-    assert!(!claimed_attempt_overdue(&Claimed, Some(0), 1_499_999));
-    assert!(claimed_attempt_overdue(&Claimed, Some(0), 1_500_000));
-    assert!(!claimed_attempt_overdue(&Claimed, None, 1_500_000));
-    assert!(!claimed_attempt_overdue(&Accepted, Some(0), 1_500_000));
+    assert!(!claimed_attempt_overdue(&Claimed, Some(0), None, 1_499_999));
+    assert!(claimed_attempt_overdue(&Claimed, Some(0), None, 1_500_000));
+    assert!(!claimed_attempt_overdue(&Claimed, None, None, 1_500_000));
+    assert!(!claimed_attempt_overdue(&Accepted, Some(0), None, 1_500_000));
+    // A renewed lease means the worker is alive: run108 settled three.
+    assert!(!claimed_attempt_overdue(&Claimed, Some(0), Some(2_000_000), 1_600_000));
+    assert!(claimed_attempt_overdue(&Claimed, Some(0), Some(1_000_000), 1_600_000));
 }
 
 #[test]
