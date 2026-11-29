@@ -2590,3 +2590,30 @@ async fn a_repeated_read_still_carries_the_persistent_envelope() {
     assert_eq!(second["bytes"], first["bytes"], "second answer: {second}");
     assert_eq!(second["chunk_bytes"], first["chunk_bytes"], "second answer: {second}");
 }
+
+/// run99: an embedded batch call passed `"1"` where `workspace_snapshot` wants
+/// `usize`; the orchestrator refused the whole step. The repair must reach one
+/// level down, using each call's own tool schema.
+#[test]
+fn orchestrate_batch_call_inputs_are_coerced_with_their_tool_schema() {
+    let registry = GatewayToolRegistry::builtin()
+        .with_runtime_tools(crate::runtime_bootstrap::runtime_capability_tool_definitions())
+        .expect("runtime tools");
+    let executor = GatewayToolExecutor::new(None, false, registry);
+    let mut value = serde_json::json!({
+        "steps": [{
+            "id": "scan",
+            "op": "batch",
+            "calls": [{
+                "tool": "workspace_snapshot",
+                "input": {"max_files": "1", "include_git": false}
+            }]
+        }]
+    });
+    let repaired = executor.coerce_string_typed_structured_fields("tool_orchestrate", &mut value);
+    assert_eq!(
+        value["steps"][0]["calls"][0]["input"]["max_files"],
+        serde_json::json!(1),
+        "a quoted integer in an embedded call must be coerced: {repaired:?}"
+    );
+}

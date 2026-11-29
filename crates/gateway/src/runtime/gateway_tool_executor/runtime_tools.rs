@@ -224,6 +224,56 @@ impl GatewayToolExecutor {
             }
         }
         let mut repaired = Vec::new();
+        // `tool_orchestrate` embeds each call's own input one level down. The
+        // string-typed repair above only sees top-level fields, so a step whose
+        // call passed `"1"` where the tool schema wants `usize` failed inside
+        // the orchestrator (run99: `tool_orchestrate step \`sizes\` (batch) failed:
+        // invalid type: string "1", expected usize`). Repair every embedded call
+        // input with its own tool's schema, recursively.
+        if tool_name == "tool_orchestrate" {
+            if let Some(steps) = object.get_mut("steps").and_then(|steps| steps.as_array_mut()) {
+                for step in steps.iter_mut() {
+                    let Some(step) = step.as_object_mut() else { continue };
+                    let op = step
+                        .get("op")
+                        .and_then(|op| op.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    match op.as_str() {
+                        "batch" => {
+                            if let Some(calls) = step.get_mut("calls").and_then(|calls| calls.as_array_mut()) {
+                                for call in calls.iter_mut() {
+                                    let Some(call) = call.as_object_mut() else { continue };
+                                    let Some(tool) = call
+                                        .get("tool")
+                                        .and_then(|tool| tool.as_str())
+                                        .map(str::to_string)
+                                    else { continue };
+                                    if let Some(input) = call.get_mut("input") {
+                                        repaired.extend(
+                                            self.coerce_string_typed_structured_fields_with_lease(&tool, input, lease),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        "call" | "map" | "when" => {
+                            let Some(tool) = step
+                                .get("tool")
+                                .and_then(|tool| tool.as_str())
+                                .map(str::to_string)
+                            else { continue };
+                            if let Some(input) = step.get_mut("input") {
+                                repaired.extend(
+                                    self.coerce_string_typed_structured_fields_with_lease(&tool, input, lease),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         for (field, schema) in &properties {
             // The derived schema answers with a `$ref` into the definitions, so
             // the node as written carries no type and no members. A repair that
