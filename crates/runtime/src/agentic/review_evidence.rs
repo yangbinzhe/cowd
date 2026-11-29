@@ -2667,10 +2667,28 @@ impl RuntimeServices {
                         )?;
                         input.validate_dependency(program, &identity, &metadata)?;
                         for source in metadata.effect_sources.iter().chain(&metadata.result_sources) {
-                            if material_revisions
-                                .insert(source.stream_id.clone(), source.expected_revision)
-                                .is_some_and(|previous| previous != source.expected_revision)
-                            {
+                            let previous_cut = material_revisions
+                                .insert(source.stream_id.clone(), source.expected_revision);
+                            if previous_cut.is_some_and(|previous| previous != source.expected_revision) {
+                                let previous = previous_cut.expect("mismatch implies a previous cut");
+                                // The reviewer's own claim and the supervisor's
+                                // dispatch advance the Program journal while this
+                                // build resolves one source twice (run97 rejected
+                                // every objective_review here). Review-neutral
+                                // growth is not the input changing.
+                                let (low, high) = if previous < source.expected_revision {
+                                    (previous, source.expected_revision)
+                                } else {
+                                    (source.expected_revision, previous)
+                                };
+                                if results::neutral_program_tail(
+                                    self.event_store(),
+                                    &source.stream_id,
+                                    low,
+                                    high,
+                                ) {
+                                    continue;
+                                }
                                 return Err("primary immutable input source changed during provenance discovery".into());
                             }
                         }
