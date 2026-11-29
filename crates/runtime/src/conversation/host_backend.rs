@@ -10320,6 +10320,17 @@ fn partial_member_messages(
     Ok(())
 }
 
+/// Chapter 78.3: whether an unknown batch effect is a recorded owner-stop that
+/// committed nothing. Only that shape may be retried; any other unknown effect
+/// (a store error, an unbound prefix) must stay blocked so a real ambiguity is
+/// never executed twice.
+pub(super) fn owner_stop_committed_nothing(unknown: &str) -> bool {
+    // The boundary index in the message is what proves nothing was committed:
+    // "member 0: confirmed noncommit" means the first member never committed, so
+    // there is no prefix to replay.
+    unknown.contains("member 0: confirmed noncommit") && unknown.contains("were not executed")
+}
+
 /// Commit the already-consumed siblings with the original node transition.
 /// An unresolved effect remains Blocked; the transcript reference is evidence
 /// of message publication only, never evidence that the effect settled.
@@ -11207,6 +11218,21 @@ where
                 };
                 let prefixes = original_member_prefixes(&calls, &member_batches)
                     .map_err(|reason| NodeExecutorError::Uncertain { node_id: ticket.node_id.clone(), reason })?;
+                // Chapter 78.3: an owner-stop that committed no member at all is
+                // retryable, not terminal. A node retry runs a fresh attempt, and
+                // the attempt is part of every member identity, so the same
+                // actions execute for real instead of blocking the turn forever
+                // (run99/run105: the batch never ran and the model answered partial).
+                // A partially committed batch keeps the blocked path below: its
+                // committed prefix must be replayed, never executed twice.
+                if prefixes.is_empty() && owner_stop_committed_nothing(&unknown.to_string()) {
+                    return Err(NodeExecutorError::Poll {
+                        node_id: ticket.node_id.clone(),
+                        reason: format!(
+                            "batch owner stopped before any member committed; retrying with a fresh attempt: {unknown}"
+                        ),
+                    });
+                }
                 let mut messages = messages;
                 partial_member_messages(&calls, &mut messages, &member_batches, &prefixes)
                     .map_err(|reason| NodeExecutorError::Uncertain { node_id: ticket.node_id.clone(), reason })?;

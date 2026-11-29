@@ -1261,3 +1261,23 @@ fn a_withdraw_with_a_live_attempt_is_refused_before_it_is_applied() {
         "a claimed Task must hold the withdraw even without a recorded attempt"
     );
 }
+
+/// Chapter 78.3: only a batch whose FIRST member never committed may be
+/// retried; a later boundary means an earlier member committed and the batch
+/// must be replayed, never executed twice.
+#[test]
+fn only_an_uncommitted_owner_stop_is_retryable() {
+    use super::host_backend::owner_stop_committed_nothing;
+    assert!(owner_stop_committed_nothing(
+        "member 0: confirmed noncommit (original_owner_stopped); members 1..8 were not executed"
+    ));
+    assert!(
+        !owner_stop_committed_nothing(
+            "member 2: committed; member 3: confirmed noncommit (cancelled); members 4..5 were not executed"
+        ),
+        "a committed prefix must replay, not retry"
+    );
+    assert!(!owner_stop_committed_nothing(
+        "member action transaction outcome is unknown: runtime event store storage failure: db error"
+    ));
+}
