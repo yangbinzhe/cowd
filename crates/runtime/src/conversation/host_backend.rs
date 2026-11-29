@@ -11148,7 +11148,27 @@ where
                 Some(&prepared_effects),
                 Some(&prepared_requests),
                 Some(&strategy_gate),
-            ))))).await;
+            )))));
+            // Chapter 82 (run112): the per-call sheet above is 300s, but a batch
+            // runs several calls and hung for 662s with `grep_search` + 4 reads,
+            // so the harness' 600s inactivity window killed the whole run. A
+            // batch-level bound turns that into one retryable tool error and the
+            // turn continues.
+            let governed = match tokio::time::timeout(
+                std::time::Duration::from_secs(240),
+                governed,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    return Err(NodeExecutorError::Poll {
+                        node_id: ticket.node_id.clone(),
+                        reason: "tool batch exceeded its 240s sheet; retry with fewer or narrower calls"
+                            .into(),
+                    });
+                }
+            };
             if policy_owner.take_control_requested() {
                 self.runtime.lock().await.consume_active_runtime_inputs_for_next_step(TurnInputCheckpoint::AfterToolResult);
             }
