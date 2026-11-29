@@ -1215,7 +1215,19 @@ impl RuntimeServices {
                 // with 0 provider tokens). Fail at 240s with a typed, retryable
                 // reason instead: the reviewer can shrink its evidence set, and
                 // the dispatch sees a named refusal rather than an abandoned call.
-                let build_deadline = std::time::Duration::from_secs(240);
+                // The build bound must fit inside the review tool's own deadline
+                // (REVIEW_TOOL_DEADLINE = 900s). 240s was exceeded on the
+                // ObjectiveReview of a four-Task Program (run106): the whole
+                // carried evidence has to be re-derived, and the current file
+                // already documents the actual-input stage as the dominant cost.
+                // Keep it bounded, but let a legitimate review finish.
+                let build_deadline = std::time::Duration::from_secs(
+                    std::env::var("COWD_REVIEW_BUILD_DEADLINE_SECS")
+                        .ok()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .unwrap_or(600)
+                        .clamp(60, 800),
+                );
                 let built = tokio::time::timeout(build_deadline, self
                     .independent_result_review_with_evidence(
                         &envelope.actor,
