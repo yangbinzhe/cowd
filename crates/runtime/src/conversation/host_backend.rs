@@ -12941,6 +12941,33 @@ where
                             .as_ref()
                             .map(|value| value.reason.as_str())
                             .unwrap_or("goal intervention blocked execution");
+                        // Chapter 79 (run107): a block that arrives when every
+                        // collaboration Task is concluded owes only the exit
+                        // request. Sealing Partial here ended the turn with
+                        // `remaining=[objective_complete_request]` and no request.
+                        let exit_owed = root_agentic_program_projection(
+                            &services,
+                            &state.session_id,
+                            &state.turn_id,
+                        )
+                        .is_some_and(|program| program_owes_only_exit(&program));
+                        if exit_owed && state.exit_budget_grants < 3 {
+                            state.exit_budget_grants = state.exit_budget_grants.saturating_add(1);
+                            state.force_tool_allowlist_next_model = Some(
+                                ["objective_complete_request".to_string()].into_iter().collect(),
+                            );
+                            state.content.push_str(
+                                "\n\nRuntime exit gate: every collaboration Task is concluded but the Objective has no completion request, so this intervention does not end the turn. Call objective_complete_request now with the delivered result refs; it is the only remaining step.\n",
+                            );
+                            dynamic_node(
+                                ticket,
+                                state.iterations,
+                                "policy-block-exit-gate",
+                                ExecutionNodeKind::InlineModel,
+                                "inline_model",
+                                "inline_model",
+                            )
+                        } else {
                         state.terminal_override = Some((
                             GoalCompletion::Partial,
                             format!(
@@ -12960,6 +12987,7 @@ where
                                 .to_string();
                         seal_override_node_terminal_at(services.as_ref(), &state.session_id, &state.turn_id, &ticket.graph_id, &node, GoalCompletion::Partial, "policy-block-synthesize");
                         node
+                        }
                     }
                     _ => automatic_focus_verification_node.take().unwrap_or_else(|| {
                         dynamic_node(
