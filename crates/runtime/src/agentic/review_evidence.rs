@@ -1125,6 +1125,20 @@ fn retain_producer_material_cuts(
     material: &BTreeMap<String, u64>,
     snapshot: &[crate::ExpectedStreamRevision],
 ) -> Result<BTreeMap<String, u64>, String> {
+    retain_producer_material_cuts_with(material, snapshot, |_, _, _| false)
+}
+
+/// The same fence with a caller-supplied tolerance for review-neutral growth.
+///
+/// The reviewer's own claim and the supervisor's dispatch advance the Program
+/// journal while a review assembles (run103: revision 43 -> 44 rejected every
+/// objective_review). Growth that only carries review-neutral actions is not the
+/// producer moving; anything else still refuses.
+fn retain_producer_material_cuts_with(
+    material: &BTreeMap<String, u64>,
+    snapshot: &[crate::ExpectedStreamRevision],
+    tolerate: impl Fn(&str, u64, u64) -> bool,
+) -> Result<BTreeMap<String, u64>, String> {
     let mut sources = BTreeMap::new();
     for source in snapshot {
         if sources.insert(source.stream_id.clone(), source.expected_revision)
@@ -1134,7 +1148,13 @@ fn retain_producer_material_cuts(
         }
     }
     for (source, revision) in material {
-        if sources.get(source) != Some(revision) {
+        if let Some(snapshot_revision) = sources.get(source) {
+            if snapshot_revision != revision
+                && !tolerate(source, *revision.min(snapshot_revision), *revision.max(snapshot_revision))
+            {
+                return Err("producer material source cut changed during closure".into());
+            }
+        } else {
             return Err("producer material source cut changed during closure".into());
         }
     }
@@ -3671,7 +3691,14 @@ impl RuntimeServices {
         }
         for (source, revision) in actual.sources {
             if let Some(previous) = material_revisions.insert(source.clone(), revision) {
-                if previous != revision {
+                if previous != revision
+                    && !results::neutral_program_tail(
+                        self.event_store(),
+                        &source,
+                        previous.min(revision),
+                        previous.max(revision),
+                    )
+                {
                     return Err(format!(
                         "actual input source moved after material discovery: source {source} \
                          moved from revision {previous} to {revision}"
@@ -3813,8 +3840,12 @@ impl RuntimeServices {
         inputs.acceptance_policy_digest = snapshot.policy_digest;
         inputs.task_refs = snapshot.task_refs;
         inputs.artifact_refs = snapshot.artifact_refs;
-        inputs.source_revisions = retain_producer_material_cuts(
-            &inputs.source_revisions, &snapshot.sources,
+        inputs.source_revisions = retain_producer_material_cuts_with(
+            &inputs.source_revisions,
+            &snapshot.sources,
+            |source, low, high| {
+                results::neutral_program_tail(self.event_store(), source, low, high)
+            },
         )?;
         self.record_review_stage(&program.program_id, "assembled", stage_started);
         Ok(IndependentReview {
