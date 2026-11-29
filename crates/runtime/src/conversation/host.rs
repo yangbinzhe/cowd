@@ -1322,6 +1322,38 @@ fn graph_head_is_owned(mut statuses: impl Iterator<Item = ExecutionNodeStatus>) 
     statuses.any(|status| status == ExecutionNodeStatus::Running)
 }
 
+/// How long a root model step may hold the graph head without durable progress
+/// before the watchdog cancels it. Env-tunable so deterministic tests can use
+/// one second without waiting eight minutes.
+pub(super) fn model_step_watchdog_sheet() -> std::time::Duration {
+    std::env::var("COWD_MODEL_STEP_WATCHDOG_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map_or(std::time::Duration::from_secs(480), std::time::Duration::from_secs)
+}
+
+pub(super) fn model_step_watchdog_tick() -> std::time::Duration {
+    std::env::var("COWD_MODEL_STEP_WATCHDOG_TICK_SECS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map_or(std::time::Duration::from_secs(30), std::time::Duration::from_secs)
+}
+
+/// Whether the watchdog may cancel the step now.
+///
+/// Three conditions, one sentence: the head is a model step, it has held the
+/// head past the sheet, and fewer than three cancels have been spent this turn.
+pub(super) fn model_step_watchdog_should_cancel(
+    model_head: bool,
+    stalled_for: std::time::Duration,
+    sheet: std::time::Duration,
+    fired: u8,
+) -> bool {
+    model_head && stalled_for >= sheet && fired < 3
+}
+
 /// Name a node that has owned the graph head without movement for a notice window.
 ///
 /// Both paid freezes so far (run30, run31) ended the same way: a tool batch
@@ -2407,8 +2439,76 @@ where
                 }
             });
         }
+        // 71.1: a root model step that makes no durable progress must fail inside
+        // the turn. run82/run95 sat 25+ minutes on `model.step_bound` until the
+        // evaluator's inactivity window cancelled the run; the transport idle
+        // sheet only covers a live stream, not a step that never starts one.
+        // The cancel is the governed `ExecutionGraphCommand::Cancel`, so it is
+        // durable and replayable like every other graph transition.
+        let model_step_watchdog = {
+            let services = Arc::clone(&services);
+            let graph = registered.id.clone();
+            let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&done);
+            let task = tokio::spawn(async move {
+                let mut stalled: Option<std::time::Instant> = None;
+                let mut fired: u8 = 0;
+                let tick = model_step_watchdog_tick();
+                let sheet = model_step_watchdog_sheet();
+                loop {
+                    tokio::time::sleep(tick).await;
+                    if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(current) = services.graph_state_store().load_async(graph.clone()).await
+                    else { break; };
+                    let model_head = current.nodes.iter().any(|node| {
+                        node.id.ends_with(":model")
+                            && current.node_statuses.get(&node.id)
+                                == Some(&harness_contract::execution_graph::ExecutionNodeStatus::Running)
+                    });
+                    if !model_head {
+                        stalled = None;
+                        continue;
+                    }
+                    let since = *stalled.get_or_insert_with(std::time::Instant::now);
+                    if !model_step_watchdog_should_cancel(model_head, since.elapsed(), sheet, fired) {
+                        continue;
+                    }
+                    stalled = None;
+                    fired = fired.saturating_add(1);
+                    let reason = format!(
+                        "root model step made no durable progress for 480s; cancelled so the turn can retry (watchdog {fired}/3)"
+                    );
+                    if let Err(error) = services
+                        .commit_service()
+                        .apply_command_async(
+                            current.clone(),
+                            harness_contract::execution_graph::ExecutionGraphCommand::Cancel {
+                                expected_revision: current.revision,
+                                reason: reason.clone(),
+                            },
+                        )
+                        .await
+                    {
+                        tracing::warn!(%error, %reason, "model step watchdog cancel failed");
+                        break;
+                    }
+                    record_agentic_completion_drive_failure(
+                        &services,
+                        &graph,
+                        "model_step_watchdog",
+                        current.revision,
+                        &reason,
+                    );
+                }
+            });
+            (done, task)
+        };
         let run_result = services.execution_supervisor()
             .drive_registered(&registered.id).await.map(|(_, report)| report);
+        model_step_watchdog.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        model_step_watchdog.1.abort();
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=drive_returned ok={}", run_result.is_ok());

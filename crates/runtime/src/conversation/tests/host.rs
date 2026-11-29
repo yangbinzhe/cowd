@@ -1104,3 +1104,29 @@ fn a_concluded_program_owes_only_its_completion_request() {
     assert!(budget_closure_allowed(false, 0));
 }
 
+
+/// 71.1: the watchdog cancels only a stalled model head, and only three times.
+#[test]
+fn the_model_step_watchdog_only_cancels_a_stalled_model_head() {
+    use super::{
+        model_step_watchdog_should_cancel, model_step_watchdog_sheet, model_step_watchdog_tick,
+    };
+    let sheet = std::time::Duration::from_secs(480);
+    assert!(
+        !model_step_watchdog_should_cancel(false, sheet, sheet, 0),
+        "a tool head is not the watchdog's case"
+    );
+    assert!(
+        !model_step_watchdog_should_cancel(true, sheet / 2, sheet, 0),
+        "a live model step keeps its sheet"
+    );
+    assert!(model_step_watchdog_should_cancel(true, sheet, sheet, 0));
+    assert!(model_step_watchdog_should_cancel(true, sheet, sheet, 2));
+    assert!(
+        !model_step_watchdog_should_cancel(true, sheet, sheet, 3),
+        "the third cancel is the last"
+    );
+    assert_eq!(model_step_watchdog_tick(), std::time::Duration::from_secs(30));
+    assert_eq!(model_step_watchdog_sheet(), std::time::Duration::from_secs(480));
+}
+
