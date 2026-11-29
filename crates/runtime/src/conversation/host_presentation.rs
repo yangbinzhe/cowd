@@ -2463,49 +2463,6 @@ where
             };
         }
         observe_stage!("inputs");
-        // Chapter 80.1 (run109): a synthesize that would publish a terminal
-        // while the Program has published no Task is the same early exit the
-        // FinalAnswer gates already refuse. Withhold, arm the publish step and
-        // let the node retry - the synthesize executor maps Err to a retryable
-        // Poll, so the next attempt runs the armed `task_publish` step.
-        {
-            let (session_id, turn_id) = {
-                let state = self.state.lock().await;
-                (state.session_id.clone(), state.turn_id.clone())
-            };
-            let publish_required =
-                crate::host::root_agentic_program_projection(
-                    self.services.as_ref(),
-                    &session_id,
-                    &turn_id,
-                )
-                .filter(|program| {
-                    program.tasks.is_empty()
-                        && program.completion_request.is_none()
-                        && program.objective_verdict.is_none()
-                })
-                .map(|program| program.revision);
-            // Bounded: after three attempts the turn must be allowed to end
-            // partial rather than retrying a model that will not publish.
-            if let Some(goal_revision) = publish_required.filter(|_| ticket.attempt <= 3) {
-                let mut state = self.state.lock().await;
-                state.force_tool_allowlist_next_model = Some(
-                    ["task_publish".to_string()].into_iter().collect(),
-                );
-                state.pending_next_model_context.push(
-                    crate::host::objective_publish_requirement_instruction(goal_revision),
-                );
-                drop(state);
-                tracing::warn!(
-                    target: "cowd::presentation",
-                    session = %session_id,
-                    "cowd::presentation::withheld=zero_tasks"
-                );
-                return Err(
-                    "presentation withheld: the Program has no published Task; the publish step is armed and this node retries".into(),
-                );
-            }
-        }
         let pending_inputs = self
             .runtime
             .lock()
