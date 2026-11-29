@@ -1352,10 +1352,20 @@ fn record_graph_head_stall(
         return;
     }
     let expected = store.stream_revision(&stream_id).unwrap_or_default();
+    // Name what kind of node owns the head: a stalled `:model` node is a hung
+    // provider or model step (run82/run95 waited 25+ minutes), while a stalled
+    // `:tools-*` node is a tool effect custody case. The two need different
+    // responses, and the notice used to leave the reader to guess.
+    let head_kind = if running_nodes.iter().all(|node| node.ends_with(":model")) {
+        "model"
+    } else {
+        "tool"
+    };
     let payload = serde_json::json!({
         "graph_id": graph_id,
         "graph_revision": graph_revision,
         "running_nodes": running_nodes,
+        "head_kind": head_kind,
         "waited_ms": waited_ms,
         "note": "a node has owned the graph head without a graph revision change for the notice window; no model step can run and no terminal transition has been committed",
     });
