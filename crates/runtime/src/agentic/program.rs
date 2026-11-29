@@ -192,6 +192,17 @@ impl AgenticProgramProjection {
             .expect("legacy rule does not require a rework count");
     }
 
+    /// Chapter 81: an exploration Task is the independent review carrier; the
+    /// root claiming it would make the review its own work, which the runtime
+    /// refuses.
+    pub(crate) fn root_claim_of_exploration_is_refused(
+        purpose: harness_contract::agent_action::TaskPurpose,
+        kind: harness_contract::agent_action::AgentActorKind,
+    ) -> bool {
+        purpose == harness_contract::agent_action::TaskPurpose::Exploration
+            && kind == harness_contract::agent_action::AgentActorKind::Root
+    }
+
     /// Whether a withdraw of `task_ref` must be refused before it is applied.
     ///
     /// A Task with a live attempt can only be withdrawn after the attempt submits,
@@ -223,6 +234,21 @@ impl AgenticProgramProjection {
                 super::work_market::apply_task_publish(self, envelope, input, entity_ref)
             }
             AgentAction::TaskClaim(input) => {
+                // Chapter 81 (run110): an exploration Task is the independent
+                // review carrier. The root claiming it makes the review its own
+                // work, which the runtime refuses as unverified - so the root
+                // must hand the carrier to a distinct admitted Agent. Refuse
+                // benignly instead of letting the claim succeed and the review
+                // fail later.
+                if self.tasks.get(&input.task_ref).is_some_and(|task| {
+                    Self::root_claim_of_exploration_is_refused(task.purpose, envelope.actor.kind)
+                }) {
+                    self.program_warnings.push(format!(
+                        "task_claim_refused:{}: an exploration carrier must be claimed by a distinct admitted Agent; the root's own review is refused as unverified",
+                        input.task_ref
+                    ));
+                    return Ok(());
+                }
                 super::work_market::apply_task_claim(self, envelope, input, applied_at_ms)
             }
             AgentAction::TaskRelease(input) => {

@@ -1284,3 +1284,14 @@ fn only_an_uncommitted_owner_stop_is_retryable() {
         "member action transaction outcome is unknown: runtime event store storage failure: db error"
     ));
 }
+
+/// Chapter 81: only the root is refused; a delegated agent must be able to
+/// claim the exploration carrier.
+#[test]
+fn only_the_root_is_refused_the_exploration_carrier() {
+    use crate::AgenticProgramProjection as Program;
+    use harness_contract::agent_action::{AgentActorKind, TaskPurpose};
+    assert!(Program::root_claim_of_exploration_is_refused(TaskPurpose::Exploration, AgentActorKind::Root));
+    assert!(!Program::root_claim_of_exploration_is_refused(TaskPurpose::Exploration, AgentActorKind::Agent));
+    assert!(!Program::root_claim_of_exploration_is_refused(TaskPurpose::Delivery, AgentActorKind::Root));
+}
