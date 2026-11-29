@@ -143,7 +143,6 @@ pub(crate) struct OriginalCommittedSingle {
     request: Arc<crate::CheckedAppendRequest>,
     receipt: OriginalMemberCommitReceipt,
     observation: Option<Arc<AgentActionObservation>>,
-    observation_error: Option<String>,
 }
 pub(crate) struct OriginalSingleSubmission {
     pub(crate) observation: Result<AgentActionObservation, AgentActionServiceError>,
@@ -156,7 +155,6 @@ impl OriginalCommittedSingle {
     pub(crate) fn request(&self) -> &crate::CheckedAppendRequest { &self.request }
     pub(crate) fn receipt(&self) -> &OriginalMemberCommitReceipt { &self.receipt }
     pub(crate) fn observation(&self) -> Option<&Arc<AgentActionObservation>> { self.observation.as_ref() }
-    pub(crate) fn observation_error(&self) -> Option<&str> { self.observation_error.as_deref() }
 }
 
 /// Facts read once by the original replay owner; never a reconstructed
@@ -2923,7 +2921,6 @@ impl AgentActionService {
         let committed = captured.into_inner().map(|append| Arc::new(OriginalCommittedSingle {
             store: append.store, request: append.request, receipt: append.receipt,
             observation: observation.as_ref().ok().map(|value| Arc::new(value.clone())),
-            observation_error: observation.as_ref().err().map(ToString::to_string),
         }));
         Ok(OriginalSingleSubmission { observation, committed })
     }
