@@ -1258,6 +1258,33 @@ pub(super) fn ensure_objective_review_rung(
     }));
 }
 
+/// Chapter 81: whether the runtime owes the carrier dispatch itself.
+///
+/// Every condition is required: the Goal must be waiting on the original-intent
+/// review, no review may be recorded yet, the exploration carrier must be
+/// published and unclaimed, and a distinct admitted membership must exist in
+/// the carrier's Team (the root's own review is refused as unverified).
+pub(super) fn review_dispatch_is_due(
+    waiting_reason: Option<&str>,
+    has_review: bool,
+    carrier_published_unclaimed: bool,
+    distinct_membership_available: bool,
+) -> bool {
+    waiting_reason.is_some_and(|reason| reason.contains("original_intent_review_required"))
+        && !has_review
+        && carrier_published_unclaimed
+        && distinct_membership_available
+}
+
+/// Idempotency key for one runtime-authored review dispatch.
+pub(super) fn review_dispatch_key(
+    task_ref: &str,
+    membership_id: &str,
+    generation: u64,
+) -> String {
+    format!("runtime-review-dispatch:{task_ref}:{membership_id}:{generation}")
+}
+
 pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
     let mut item = ContextItem::new(
         format!("objective-review-required:{goal_stream_revision}"),

@@ -1295,3 +1295,22 @@ fn only_the_root_is_refused_the_exploration_carrier() {
     assert!(!Program::root_claim_of_exploration_is_refused(TaskPurpose::Exploration, AgentActorKind::Agent));
     assert!(!Program::root_claim_of_exploration_is_refused(TaskPurpose::Delivery, AgentActorKind::Root));
 }
+
+/// Chapter 81: the runtime owes the carrier dispatch only when the Goal waits on
+/// the original-intent review, nothing is reviewed yet, the carrier is free and a
+/// distinct membership exists.
+#[test]
+fn review_dispatch_is_due_only_for_the_open_carrier() {
+    use crate::host::{review_dispatch_is_due, review_dispatch_key};
+    let reason = Some("review_validation_failed:user_intent:latest review missing; original_intent_review_required:user_intent");
+    assert!(review_dispatch_is_due(reason, false, true, true));
+    assert!(!review_dispatch_is_due(None, false, true, true), "no review wait");
+    assert!(!review_dispatch_is_due(Some("other"), false, true, true), "not a review wait");
+    assert!(!review_dispatch_is_due(reason, true, true, true), "already reviewed");
+    assert!(!review_dispatch_is_due(reason, false, false, true), "no carrier");
+    assert!(!review_dispatch_is_due(reason, false, true, false), "no distinct reviewer");
+    assert_eq!(
+        review_dispatch_key("task:a", "membership:b", 2),
+        "runtime-review-dispatch:task:a:membership:b:2"
+    );
+}
