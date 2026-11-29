@@ -1130,3 +1130,21 @@ fn the_model_step_watchdog_only_cancels_a_stalled_model_head() {
     assert_eq!(model_step_watchdog_sheet(), std::time::Duration::from_secs(480));
 }
 
+
+/// 71.6: a blocked Program must name its durable reason in the projection.
+#[test]
+fn a_blocked_program_names_its_durable_reason() {
+    use super::blocked_reason_projection;
+    let mut program =
+        crate::AgenticProgramProjection::empty("blocked-program", "blocked-objective");
+    program.status = crate::AgenticProgramStatus::Blocked;
+    program.unresolved = vec!["task:t1: attempt_unconfirmed".to_string()];
+    program.final_artifact_ref = Some("artifact://final".to_string());
+    let view = blocked_reason_projection(&program);
+    assert_eq!(view["status"], serde_json::json!("blocked"));
+    assert_eq!(
+        view["unresolved"][0],
+        serde_json::json!("task:t1: attempt_unconfirmed")
+    );
+    assert_eq!(view["final_artifact_ref"], serde_json::json!("artifact://final"));
+}

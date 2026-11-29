@@ -1354,6 +1354,21 @@ pub(super) fn model_step_watchdog_should_cancel(
     model_head && stalled_for >= sheet && fired < 3
 }
 
+/// The model-visible shape of a blocked Program: B1's naming requirement.
+///
+/// `state_inspect` used to say only `blocked` and left the model to guess why.
+/// The durable reason (the Program's unresolved gaps) is exactly what the model
+/// has to act on, so it is part of the projection.
+pub(super) fn blocked_reason_projection(
+    program: &crate::AgenticProgramProjection,
+) -> serde_json::Value {
+    serde_json::json!({
+        "status": "blocked",
+        "unresolved": program.unresolved,
+        "final_artifact_ref": program.final_artifact_ref,
+    })
+}
+
 /// Name a node that has owned the graph head without movement for a notice window.
 ///
 /// Both paid freezes so far (run30, run31) ended the same way: a tool batch
@@ -4240,6 +4255,12 @@ pub(super) fn agentic_turn_framing(
                         "note": "Root may perform independent work outside delegated scopes. Do not duplicate in-flight delegated work. Occupancy is observation, not a mandatory collaboration plan.",
                     }),
                 );
+                if program.status == crate::AgenticProgramStatus::Blocked {
+                    object.insert(
+                        "blocked_reason".to_string(),
+                        blocked_reason_projection(&program),
+                    );
+                }
             }
             // The completion ladder can render no remaining rungs when the
             // assessment read fails or the Goal wait is not part of its view
