@@ -2617,3 +2617,27 @@ fn orchestrate_batch_call_inputs_are_coerced_with_their_tool_schema() {
         "a quoted integer in an embedded call must be coerced: {repaired:?}"
     );
 }
+
+/// Chapter 78: a recorded owner-stop may be re-derived only when nothing was
+/// committed; a partial batch must replay, never re-derive.
+#[test]
+fn a_derived_batch_is_admissible_only_after_an_uncommitted_owner_stop() {
+    assert!(GatewayToolExecutor::derived_batch_is_admissible("original_owner_stopped", 0, 0, true));
+    assert!(GatewayToolExecutor::derived_batch_is_admissible("cancelled", 0, 0, true));
+    assert!(
+        !GatewayToolExecutor::derived_batch_is_admissible("original_owner_stopped", 1, 1, true),
+        "a committed prefix must replay, not re-derive"
+    );
+    assert!(
+        !GatewayToolExecutor::derived_batch_is_admissible("original_owner_stopped", 0, 0, false),
+        "different actions are a different batch"
+    );
+    assert!(
+        !GatewayToolExecutor::derived_batch_is_admissible("policy_refused", 0, 0, true),
+        "only owner stops are re-derivable"
+    );
+    assert!(
+        !GatewayToolExecutor::derived_batch_is_admissible("original_owner_stopped", 0, 1, true),
+        "a committed member blocks re-derivation"
+    );
+}

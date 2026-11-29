@@ -779,6 +779,26 @@ impl GatewayToolExecutor {
     /// so validation, authorization, the durable commit and the physical
     /// follow-up dispatch are exactly the path a direct call takes: the batch
     /// can never grant a permission a direct call would be denied.
+    /// Chapter 78: whether a recorded owner-stop terminal may be re-derived as
+    /// a fresh batch instead of refusing every member.
+    ///
+    /// Only admissible when nothing was committed, the stop is an owner-stop
+    /// (not a policy or validation refusal), the boundary is the first member
+    /// and the caller proved the actions are byte-identical to the manifest.
+    /// The runtime still refuses in every other case: a partially committed
+    /// batch must replay, never re-derive.
+    pub(super) fn derived_batch_is_admissible(
+        reason_kind: &str,
+        boundary_index: usize,
+        committed_members: usize,
+        actions_unchanged: bool,
+    ) -> bool {
+        matches!(reason_kind, "original_owner_stopped" | "cancelled")
+            && boundary_index == 0
+            && committed_members == 0
+            && actions_unchanged
+    }
+
     pub(super) async fn execute_agent_action_batch(
         &self,
         mut value: serde_json::Value,
@@ -814,6 +834,16 @@ impl GatewayToolExecutor {
         if let [publication] = publications.as_slice() {
             if let runtime::tool_host::OriginalStopPublication::Recorded(stop) = publication.as_ref() {
                 if matches!(stop.reason(), runtime::tool_host::OriginalBatchMemberStopReason::ConfirmedNoncommit(_)) {
+                    // chapter 78 step 1: record the exact owner-stop trigger
+                    // before any refusal decision, so the derived-batch
+                    // condition is verified against real evidence.
+                    tracing::warn!(
+                        target: "cowd::batch",
+                        boundary = stop.coordinate().index(),
+                        actions = actions.len(),
+                        committed = 0_usize,
+                        "cowd::batch::owner_stop=confirmed_noncommit"
+                    );
                     let boundary = runtime::PendingAgentBatch::original_terminal_boundary(
                         original.tool_progress.clone(), std::sync::Arc::clone(publication), stop.coordinate().index(), actions.len(),
                     );
