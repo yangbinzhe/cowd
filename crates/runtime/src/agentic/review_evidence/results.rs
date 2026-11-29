@@ -3635,6 +3635,27 @@ fn publication_output(
     decoder.end().map_err(|error| error.to_string())?;
     Ok(Some((value, body.origin)))
 }
+/// Whether a Program stream's growth is only review-neutral bookkeeping.
+///
+/// Shared by both closing fences (the result package's cuts and the producer
+/// metadata cuts): a reviewer's own claim and the supervisor's dispatch advance
+/// the Program journal while a review runs, and neither changes the results
+/// under review.
+pub(super) fn neutral_program_tail(
+    store: &crate::RuntimeEventStore,
+    source: &str,
+    from: u64,
+    to: u64,
+) -> bool {
+    if !source.starts_with("agentic-program:") || to <= from {
+        return false;
+    }
+    match store.list_stream_after(source, from, to, 200, 8 * 1024 * 1024) {
+        Ok(tail) => !tail.is_empty() && tail.iter().all(|event| review_neutral_action(&event.kind)),
+        Err(_) => false,
+    }
+}
+
 /// Actions and journal events that never change the results under review.
 ///
 /// A reviewer claims its Task, the supervisor dispatches it, leases renew and

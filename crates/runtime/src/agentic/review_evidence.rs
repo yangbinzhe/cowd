@@ -77,6 +77,18 @@ fn verify_producer_metadata_cuts<'sources>(
             source.expected_revision,
             observed,
         ) {
+            // run94: the reviewer's own claim (and the supervisor's dispatch)
+            // advanced the Program journal after the cut was pinned, and this
+            // fence refused every objective_review. Review-neutral bookkeeping is
+            // not the producer moving; an artifact, submit or verdict still is.
+            if results::neutral_program_tail(
+                store,
+                &source.stream_id,
+                source.expected_revision,
+                observed,
+            ) {
+                continue;
+            }
             return Err(
                 "producer metadata changed during result resolution; retry current results".into(),
             );
