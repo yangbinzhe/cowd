@@ -894,6 +894,7 @@ fn prepare_turn_graph_state(
         previous_objective_milestones: Default::default(),
         verified_collaboration_progress: Default::default(),
         verified_answer_ready_steps: 0,
+        live_work_gates: 0,
         exit_budget_grants: 0,
         final_answer_observed: false,
         collaboration_convergence_replans: 0,
@@ -5992,6 +5993,10 @@ pub(crate) struct TurnGraphState {
     /// minimum is unmet it advances; past the policy bound the turn terminates
     /// as an honest partial instead of replanning without end.
     collaboration_convergence_replans: usize,
+    /// Bounded count of times a final answer was refused because the Program
+    /// still had live Tasks (run98: the model answered "partial" with one Task
+    /// in Rework and the budget then closed the turn).
+    live_work_gates: usize,
     /// Bounded count of times the collaboration wall budget was allowed to
     /// *not* close a concluded Program partial, so the root could still send
     /// the completion request (run90 closed at 16.9 minutes with

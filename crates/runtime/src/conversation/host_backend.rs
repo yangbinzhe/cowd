@@ -3638,6 +3638,42 @@ where
                                 )];
                             }
                         }
+                        // A final answer while delegated work is still live ends
+                        // the turn with unfinished Tasks. run98 answered "partial"
+                        // with one Task in Rework; the budget then closed the turn
+                        // and the Objective never got its request.
+                        if let Some(program) = agentic_program.as_ref() {
+                            let live = live_work_tasks(program);
+                            if !live.is_empty() && state.live_work_gates < 3 {
+                                state.live_work_gates = state.live_work_gates.saturating_add(1);
+                                state.assistant_messages.pop();
+                                state.pending_transcript.remove(&ticket.node_id);
+                                state.force_text_only_next_model = false;
+                                state.clean_terminal_synthesis_next = false;
+                                state.force_tool_allowlist_next_model = None;
+                                let mut item = ContextItem::new(
+                                    format!("agentic-live-work-gate:{}", ticket.node_id),
+                                    ContextSourceKind::Task,
+                                    ContextRole::Instruction,
+                                    format!(
+                                        "Runtime live-work gate: these Tasks are still live: {}. This answer would end the turn with unfinished delegated work. Drive each to a terminal state (submit it, review it, fail it or withdraw it explicitly), then answer.",
+                                        live.join(", ")
+                                    ),
+                                );
+                                item.authority = ContextAuthority::System;
+                                item.visibility = ContextVisibility::Private;
+                                item.evidence = vec![format!("execution_node:{}", ticket.node_id)];
+                                next_model_context = Some(item);
+                                break 'final_answer vec![dynamic_node(
+                                    ticket,
+                                    state.iterations,
+                                    "agentic-live-work-gate",
+                                    ExecutionNodeKind::InlineModel,
+                                    "inline_model",
+                                    "inline_model",
+                                )];
+                            }
+                        }
                         // Count Teams that have actually delivered accepted work.
                         // Requiring the whole Program to already be Verified made
                         // this always 0 while the root itself was the one that had
@@ -6134,6 +6170,29 @@ const IDENTICAL_RESULT_STUB_MIN_CHARS: usize = 512;
 /// fuse, the loop-breaker and the tool caps bound turns by *progress/side
 /// effects*, while this only bounds raw spend. A turn that keeps making real
 /// progress must never be fused by elapsed time alone.
+/// Tasks that are still live, formatted for the live-work gate.
+///
+/// run98 answered "partial" while one Task sat in Rework, so the turn ended with
+/// unfinished delegated work and the Objective never got its request.
+pub(super) fn live_work_tasks(
+    program: &crate::AgenticProgramProjection,
+) -> Vec<String> {
+    program
+        .tasks
+        .values()
+        .filter(|task| {
+            matches!(
+                task.status,
+                crate::AgenticTaskStatus::Published
+                    | crate::AgenticTaskStatus::Claimed
+                    | crate::AgenticTaskStatus::Submitted
+                    | crate::AgenticTaskStatus::Rework
+            )
+        })
+        .map(|task| format!("{} ({:?})", task.task_id, task.status))
+        .collect()
+}
+
 /// Whether the Program is concluded and owes only its completion request.
 ///
 /// run89/run92 ended through the settle loop with every Task concluded and no
@@ -14395,6 +14454,7 @@ mod closed_host_continuity_475_tests {
             previous_objective_milestones: Default::default(),
             verified_collaboration_progress: Default::default(),
             verified_answer_ready_steps: 0,
+            live_work_gates: 0,
             exit_budget_grants: 0,
             final_answer_observed: false,
             collaboration_convergence_replans: 0,

@@ -1148,3 +1148,81 @@ fn a_blocked_program_names_its_durable_reason() {
     );
     assert_eq!(view["final_artifact_ref"], serde_json::json!("artifact://final"));
 }
+
+/// A Task projection in the requested status, for gate predicates.
+fn projection_task(status: crate::AgenticTaskStatus) -> crate::AgenticTaskProjection {
+    crate::AgenticTaskProjection {
+        obligations: Vec::new(),
+        rework_directives: Vec::new(),
+        unsettled_released_attempts: Vec::new(),
+        terminal_note: None,
+        task_id: "task".to_string(),
+        team_id: "team".to_string(),
+        title: "title".to_string(),
+        objective: "objective".to_string(),
+        acceptance: "acceptance".to_string(),
+        acceptance_checks: Vec::new(),
+        criterion_source: Default::default(),
+        required_capabilities: Vec::new(),
+        depends_on: Vec::new(),
+        status,
+        claimant: None,
+        claim_generation: 0,
+        claim_execution_id: None,
+        claimed_at_ms: None,
+        lease_expires_at_ms: None,
+        claim_renewal_streak: 0,
+        active_attempts: Default::default(),
+        artifact_refs: Vec::new(),
+        evidence_refs: Vec::new(),
+        unresolved: Vec::new(),
+        review_reason: None,
+        reviewed_by: None,
+        failed_attempts: 0,
+        review_generation: 0,
+        failed_review_attempts: 0,
+        structural_execution_stalls: 0,
+        structural_review_stalls: 0,
+        reviews_applied: 0,
+        review_obligation: None,
+        reviews_accepted: 0,
+        last_failure: None,
+        replacement_task_refs: Vec::new(),
+        supersede_evidence_refs: Vec::new(),
+        superseded_reason: None,
+        superseded_by: None,
+        obligation_refs: Vec::new(),
+        purpose: Default::default(),
+        execution_requirements: Vec::new(),
+        expertise_hints: Vec::new(),
+        cancel_requested_by: None,
+        cancel_requested_at_ms: None,
+        cancel_reason_ref: None,
+        cancel_evidence_refs: Vec::new(),
+        pending_retirement: None,
+    }
+}
+
+/// 71.2b: a live Task must hold the answer; terminal Tasks must not.
+#[test]
+fn the_live_work_gate_names_only_live_tasks() {
+    use super::host_backend::live_work_tasks;
+    let mut program = crate::AgenticProgramProjection::empty("live-program", "live-objective");
+    assert!(live_work_tasks(&program).is_empty(), "no Tasks means the publish gate owns it");
+    program
+        .tasks
+        .insert("t-published".into(), projection_task(crate::AgenticTaskStatus::Published));
+    program
+        .tasks
+        .insert("t-accepted".into(), projection_task(crate::AgenticTaskStatus::Accepted));
+    program
+        .tasks
+        .insert("t-rework".into(), projection_task(crate::AgenticTaskStatus::Rework));
+    program
+        .tasks
+        .insert("t-withdrawn".into(), projection_task(crate::AgenticTaskStatus::Withdrawn));
+    let live = live_work_tasks(&program);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(live.iter().any(|task| task.contains("Published")), "{live:?}");
+    assert!(live.iter().any(|task| task.contains("Rework")), "{live:?}");
+}

@@ -71,6 +71,7 @@ pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState
         previous_objective_milestones: Default::default(),
         verified_collaboration_progress: Default::default(),
         verified_answer_ready_steps: 0,
+        live_work_gates: 0,
         exit_budget_grants: 0,
         final_answer_observed: false,
         collaboration_convergence_replans: 0,
