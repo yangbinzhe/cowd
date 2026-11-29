@@ -3005,40 +3005,7 @@ where
                     );
                     let item = objective_review_requirement_instruction(goal.stream_revision);
                     state.lock().await.pending_next_model_context.push(item);
-                    // Chapter 81: the instruction alone is not enough - run110
-                    // showed the root publishes the exploration carrier and then
-                    // claims it itself (its own review is refused). When a carrier
-                    // is published, free and a distinct member exists, dispatch it
-                    // so a real worker owns the review instead of waiting on the
-                    // model's cooperation.
-                    if let Some(carrier) = review_dispatch_carrier(
-                        &program,
-                        goal.goal.waiting.as_ref().map(|wait| wait.reason.as_str()),
-                    ) {
-                        let cut = (generation.unwrap_or(0), carrier.clone());
-                        if review_dispatch_sent.as_ref() != Some(&cut) {
-                            review_dispatch_sent = Some(cut);
-                            tracing::info!(
-                                target: "cowd::review::dispatch",
-                                program = %program.program_id,
-                                task = %carrier,
-                                generation = ?generation,
-                                "dispatching the review carrier to a distinct member"
-                            );
-                            match services.dispatch_ready_agentic_work(&program.program_id).await {
-                                Ok(receipts) => tracing::info!(
-                                    target: "cowd::review::dispatch",
-                                    dispatched = receipts.len(),
-                                    "review carrier dispatch returned"
-                                ),
-                                Err(error) => tracing::warn!(
-                                    target: "cowd::review::dispatch_failed",
-                                    %error,
-                                    "review carrier dispatch failed"
-                                ),
-                            }
-                        }
-                    }
+
                     // A framework-issued completion can reopen while the root
                     // turn owns no live model step (run30: 4/4 accepted, request
                     // 00:38:46, reopen 00:38:46, then 8+ minutes of no events).
@@ -3053,6 +3020,37 @@ where
                     )
                     .await
                     .map_err(RuntimeError::new)?;
+                }
+                // Chapter 81 (run113): the carrier usually appears AFTER the
+                // reopen generation changed, so this check must not live inside
+                // the generation guard - it fires on its own seen-cut.
+                if let Some(carrier) = review_dispatch_carrier(
+                    &program,
+                    goal.goal.waiting.as_ref().map(|wait| wait.reason.as_str()),
+                ) {
+                    let cut = (generation.unwrap_or(0), carrier.clone());
+                    if review_dispatch_sent.as_ref() != Some(&cut) {
+                        review_dispatch_sent = Some(cut);
+                        tracing::info!(
+                            target: "cowd::review::dispatch",
+                            program = %program.program_id,
+                            task = %carrier,
+                            generation = ?generation,
+                            "dispatching the review carrier to a distinct member"
+                        );
+                        match services.dispatch_ready_agentic_work(&program.program_id).await {
+                            Ok(receipts) => tracing::info!(
+                                target: "cowd::review::dispatch",
+                                dispatched = receipts.len(),
+                                "review carrier dispatch returned"
+                            ),
+                            Err(error) => tracing::warn!(
+                                target: "cowd::review::dispatch_failed",
+                                %error,
+                                "review carrier dispatch failed"
+                            ),
+                        }
+                    }
                 }
             } else {
                 review_wait_since = None;
