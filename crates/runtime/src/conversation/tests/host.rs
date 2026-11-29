@@ -1026,3 +1026,81 @@ async fn n1_host_attachment_rejects_foreign_root_before_recovery_mutation() {
     assert_eq!(retained.lineage, registered.lineage);
     services.shutdown_execution().await;
 }
+
+/// 71.2: a concluded Program that only owes its completion request must not be
+/// closed partial by the collaboration budget (run90).
+#[test]
+fn a_concluded_program_owes_only_its_completion_request() {
+    use super::host_backend::{budget_closure_allowed, program_owes_only_exit};
+    let task = |status: crate::AgenticTaskStatus| crate::AgenticTaskProjection {
+        obligations: Vec::new(),
+        rework_directives: Vec::new(),
+        unsettled_released_attempts: Vec::new(),
+        terminal_note: None,
+        task_id: "task".to_string(),
+        team_id: "team".to_string(),
+        title: "title".to_string(),
+        objective: "objective".to_string(),
+        acceptance: "acceptance".to_string(),
+        acceptance_checks: Vec::new(),
+        criterion_source: Default::default(),
+        required_capabilities: Vec::new(),
+        depends_on: Vec::new(),
+        status,
+        claimant: None,
+        claim_generation: 0,
+        claim_execution_id: None,
+        claimed_at_ms: None,
+        lease_expires_at_ms: None,
+        claim_renewal_streak: 0,
+        active_attempts: Default::default(),
+        artifact_refs: Vec::new(),
+        evidence_refs: Vec::new(),
+        unresolved: Vec::new(),
+        review_reason: None,
+        reviewed_by: None,
+        failed_attempts: 0,
+        review_generation: 0,
+        failed_review_attempts: 0,
+        structural_execution_stalls: 0,
+        structural_review_stalls: 0,
+        reviews_applied: 0,
+        review_obligation: None,
+        reviews_accepted: 0,
+        last_failure: None,
+        replacement_task_refs: Vec::new(),
+        supersede_evidence_refs: Vec::new(),
+        superseded_reason: None,
+        superseded_by: None,
+        obligation_refs: Vec::new(),
+        purpose: Default::default(),
+        execution_requirements: Vec::new(),
+        expertise_hints: Vec::new(),
+        cancel_requested_by: None,
+        cancel_requested_at_ms: None,
+        cancel_reason_ref: None,
+        cancel_evidence_refs: Vec::new(),
+        pending_retirement: None,
+    };
+    let mut program = crate::AgenticProgramProjection::empty("exit-program", "exit-objective");
+    assert!(
+        !program_owes_only_exit(&program),
+        "a Program with no Task owes the publish step, not an exit"
+    );
+    program
+        .tasks
+        .insert("task".into(), task(crate::AgenticTaskStatus::Published));
+    assert!(
+        !program_owes_only_exit(&program),
+        "published work is still live"
+    );
+    program
+        .tasks
+        .insert("task".into(), task(crate::AgenticTaskStatus::Accepted));
+    assert!(program_owes_only_exit(&program));
+    assert!(!budget_closure_allowed(true, 0));
+    assert!(!budget_closure_allowed(true, 2));
+    assert!(budget_closure_allowed(true, 3));
+    assert!(budget_closure_allowed(false, 0));
+}
+

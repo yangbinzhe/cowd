@@ -1604,6 +1604,18 @@ where
             // clean-terminal-synthesis short circuit below. The no-progress fuse
             // cannot bound a turn that keeps making nominal progress.
             let mut state = self.state.lock().await;
+            // 71.2: the budget must not close a Program that is only owed its
+            // completion request. run90 reached 3/4-accepted-plus-request state
+            // and then this block wrote a partial terminal at 16.9 minutes with
+            // `remaining = [objective_complete_request]`. Grant at most three
+            // steps to send the request; the settle loop's exit gate supplies the
+            // instruction, and past three grants the budget closes as before.
+            let exit_owed = root_agentic_program_projection(
+                self.services.as_ref(),
+                &state.session_id,
+                &state.turn_id,
+            )
+            .is_some_and(|program| program_owes_only_exit(&program));
             if collaboration_budget_elapsed(
                 state.collaboration_obligation.as_ref(),
                 state.execution_role.is_delegated_leaf(),
@@ -1611,9 +1623,20 @@ where
                 collaboration_wall_budget(),
                 state.last_verified_progress,
             ) {
-                let disclosure = "Execution blocked safely: bounded convergence reached the Agent-first collaboration budget with the required verified-Team minimum still unmet. The objective is only partially satisfied and unresolved work stays in the Program projection; Runtime stopped the turn instead of running unbounded.".to_string();
-                state.terminal_override = Some((GoalCompletion::Partial, disclosure));
-                return Ok(precommitted_terminal_outcome(ticket));
+                if !budget_closure_allowed(exit_owed, state.exit_budget_grants) {
+                    state.exit_budget_grants = state.exit_budget_grants.saturating_add(1);
+                    drop(state);
+                    // Fall through: the normal model step runs and the settle
+                    // loop's exit gate has already queued the request instruction.
+                    eprintln!(
+                        "cowd::completion::budget_exit_grant={} the Program owes its completion request; budget closure deferred",
+                        self.state.lock().await.exit_budget_grants
+                    );
+                } else {
+                    let disclosure = "Execution blocked safely: bounded convergence reached the Agent-first collaboration budget with the required verified-Team minimum still unmet. The objective is only partially satisfied and unresolved work stays in the Program projection; Runtime stopped the turn instead of running unbounded.".to_string();
+                    state.terminal_override = Some((GoalCompletion::Partial, disclosure));
+                    return Ok(precommitted_terminal_outcome(ticket));
+                }
             }
         }
         let delegated_protocol_at_step =
@@ -6111,6 +6134,37 @@ const IDENTICAL_RESULT_STUB_MIN_CHARS: usize = 512;
 /// fuse, the loop-breaker and the tool caps bound turns by *progress/side
 /// effects*, while this only bounds raw spend. A turn that keeps making real
 /// progress must never be fused by elapsed time alone.
+/// Whether the Program is concluded and owes only its completion request.
+///
+/// run89/run92 ended through the settle loop with every Task concluded and no
+/// request; run90 was closed partial by the budget on the same shape. This is
+/// the single predicate both gates read.
+pub(super) fn program_owes_only_exit(
+    program: &crate::AgenticProgramProjection,
+) -> bool {
+    program.completion_request.is_none()
+        && program.objective_verdict.is_none()
+        && !program.tasks.is_empty()
+        && program.tasks.values().all(|task| {
+            !matches!(
+                task.status,
+                crate::AgenticTaskStatus::Published
+                    | crate::AgenticTaskStatus::Claimed
+                    | crate::AgenticTaskStatus::Submitted
+                    | crate::AgenticTaskStatus::Rework
+                    | crate::AgenticTaskStatus::CancelRequested
+            )
+        })
+}
+
+/// Whether the collaboration budget may close the turn as a partial terminal.
+///
+/// A concluded Program that only owes its completion request gets at most
+/// three deferrals; the fourth budget tick closes exactly as before.
+pub(super) fn budget_closure_allowed(exit_owed: bool, grants: usize) -> bool {
+    !exit_owed || grants >= 3
+}
+
 pub(super) fn collaboration_wall_budget() -> Option<std::time::Duration> {
     std::env::var("COWD_COLLABORATION_BUDGET_SECS")
         .ok()
@@ -14341,6 +14395,7 @@ mod closed_host_continuity_475_tests {
             previous_objective_milestones: Default::default(),
             verified_collaboration_progress: Default::default(),
             verified_answer_ready_steps: 0,
+            exit_budget_grants: 0,
             final_answer_observed: false,
             collaboration_convergence_replans: 0,
             delegated_redrives: 0,
