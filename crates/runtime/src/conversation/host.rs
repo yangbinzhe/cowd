@@ -1276,6 +1276,32 @@ pub(super) fn review_dispatch_is_due(
         && distinct_membership_available
 }
 
+/// The carrier Task the runtime owes a dispatch for, when every condition holds.
+///
+/// `None` is the common case: no review wait, a recorded verdict, no free
+/// exploration carrier, or no distinct admitted member to do the review.
+pub(super) fn review_dispatch_carrier(
+    program: &crate::AgenticProgramProjection,
+    waiting_reason: Option<&str>,
+) -> Option<String> {
+    let carrier = program.tasks.values().find(|task| {
+        task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+            && task.status == crate::AgenticTaskStatus::Published
+            && task.active_attempts.is_empty()
+    })?;
+    let distinct_membership = program.memberships.values().any(|membership| {
+        membership.lifecycle == crate::AgenticMembershipLifecycle::Active
+            && !membership.agent_id.is_empty()
+    });
+    review_dispatch_is_due(
+        waiting_reason,
+        program.objective_verdict.is_some(),
+        true,
+        distinct_membership,
+    )
+    .then(|| carrier.task_id.clone())
+}
+
 /// Idempotency key for one runtime-authored review dispatch.
 pub(super) fn review_dispatch_key(
     task_ref: &str,
@@ -2603,6 +2629,9 @@ where
         // loop never reaches it, so the request is queued here instead.
         let mut exit_requirement_queued: Option<(u64, u64)> = None;
         let mut publish_requirement_queued: Option<(u64, u64)> = None;
+        // Chapter 81: one runtime-authored review dispatch per (generation,
+        // carrier); the settle loop ticks every second and must not spam.
+        let mut review_dispatch_sent: Option<(u64, String)> = None;
         // The stall settlement writes one durable Goal observation per attempt.
         // Retried decisions kept the loop's `continue` immediate, and because
         // the fingerprint includes the goal stream revision every retry was a
@@ -2976,6 +3005,40 @@ where
                     );
                     let item = objective_review_requirement_instruction(goal.stream_revision);
                     state.lock().await.pending_next_model_context.push(item);
+                    // Chapter 81: the instruction alone is not enough - run110
+                    // showed the root publishes the exploration carrier and then
+                    // claims it itself (its own review is refused). When a carrier
+                    // is published, free and a distinct member exists, dispatch it
+                    // so a real worker owns the review instead of waiting on the
+                    // model's cooperation.
+                    if let Some(carrier) = review_dispatch_carrier(
+                        &program,
+                        goal.goal.waiting.as_ref().map(|wait| wait.reason.as_str()),
+                    ) {
+                        let cut = (generation.unwrap_or(0), carrier.clone());
+                        if review_dispatch_sent.as_ref() != Some(&cut) {
+                            review_dispatch_sent = Some(cut);
+                            tracing::info!(
+                                target: "cowd::review::dispatch",
+                                program = %program.program_id,
+                                task = %carrier,
+                                generation = ?generation,
+                                "dispatching the review carrier to a distinct member"
+                            );
+                            match services.dispatch_ready_agentic_work(&program.program_id).await {
+                                Ok(receipts) => tracing::info!(
+                                    target: "cowd::review::dispatch",
+                                    dispatched = receipts.len(),
+                                    "review carrier dispatch returned"
+                                ),
+                                Err(error) => tracing::warn!(
+                                    target: "cowd::review::dispatch_failed",
+                                    %error,
+                                    "review carrier dispatch failed"
+                                ),
+                            }
+                        }
+                    }
                     // A framework-issued completion can reopen while the root
                     // turn owns no live model step (run30: 4/4 accepted, request
                     // 00:38:46, reopen 00:38:46, then 8+ minutes of no events).

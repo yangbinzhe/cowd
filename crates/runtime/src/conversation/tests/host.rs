@@ -1314,3 +1314,41 @@ fn review_dispatch_is_due_only_for_the_open_carrier() {
         "runtime-review-dispatch:task:a:membership:b:2"
     );
 }
+
+/// Chapter 81: the runtime dispatches exactly one free exploration carrier, and
+/// only while a distinct admitted member exists to review it.
+#[test]
+fn the_review_carrier_is_dispatched_only_to_a_distinct_member() {
+    use crate::host::review_dispatch_carrier;
+    use harness_contract::agent_action::TaskPurpose;
+    let reason = Some("original_intent_review_required:user_intent");
+    let mut program = crate::AgenticProgramProjection::empty("review-program", "review-objective");
+    assert!(review_dispatch_carrier(&program, reason).is_none(), "no carrier yet");
+    let mut carrier = projection_task(crate::AgenticTaskStatus::Published);
+    carrier.purpose = TaskPurpose::Exploration;
+    carrier.task_id = "task:carrier".into();
+    program.tasks.insert("task:carrier".into(), carrier);
+    assert!(
+        review_dispatch_carrier(&program, reason).is_none(),
+        "no admitted member to do the review"
+    );
+    program.memberships.insert(
+        "membership:agent:team".into(),
+        crate::AgenticMembershipProjection {
+            membership_id: "membership:agent:team".into(),
+            agent_id: "agent:reviewer".into(),
+            team_id: "team".into(),
+            lifecycle: crate::AgenticMembershipLifecycle::Active,
+            delegation_ref: None,
+            reason_ref: None,
+            created_by: "root".into(),
+        },
+    );
+    assert_eq!(
+        review_dispatch_carrier(&program, reason).as_deref(),
+        Some("task:carrier")
+    );
+    assert!(review_dispatch_carrier(&program, None).is_none(), "no review wait");
+    program.tasks.get_mut("task:carrier").unwrap().status = crate::AgenticTaskStatus::Claimed;
+    assert!(review_dispatch_carrier(&program, reason).is_none(), "a claimed carrier is in flight");
+}
