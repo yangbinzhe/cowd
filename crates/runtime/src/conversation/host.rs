@@ -1279,6 +1279,22 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
 /// `remaining = [objective_complete_request]` and the Goal stayed open. The
 /// FinalAnswer gate cannot see that ending, so this instruction is queued from
 /// the settle loop and the Program is woken for a real model step.
+/// Tell the root that its Team has no published Task yet.
+///
+/// run92 settled with a Team, one invited Agent and zero Tasks: no result, no
+/// review and no completion request can come from that shape.
+pub(super) fn objective_publish_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
+    let mut item = ContextItem::new(
+        format!("objective-publish-required:{goal_stream_revision}"),
+        ContextSourceKind::Task,
+        ContextRole::Instruction,
+        "The Team exists but no Task has been published, so this turn would end with the scenario's core work undone. Publish the Tasks now with task_publish (one per required read), then let the Agents claim them.".to_string(),
+    );
+    item.authority = ContextAuthority::System;
+    item.visibility = ContextVisibility::Private;
+    item
+}
+
 pub(super) fn objective_exit_requirement_instruction(goal_stream_revision: u64) -> ContextItem {
     let mut item = ContextItem::new(
         format!("objective-exit-required:{goal_stream_revision}"),
@@ -2424,6 +2440,7 @@ where
         // lives in the FinalAnswer branch; a turn that ends through this settle
         // loop never reaches it, so the request is queued here instead.
         let mut exit_requirement_queued: Option<(u64, u64)> = None;
+        let mut publish_requirement_queued: Option<(u64, u64)> = None;
         // The stall settlement writes one durable Goal observation per attempt.
         // Retried decisions kept the loop's `continue` immediate, and because
         // the fingerprint includes the goal stream revision every retry was a
@@ -2843,6 +2860,31 @@ where
             // The Program owes its own exit: every Task is concluded and no
             // completion request or verdict exists. Queue the instruction once per
             // (program, goal) cut and wake a model step; never settle meanwhile.
+            // The publish side of the same gap: run92 created a Team, invited one
+            // Agent and ended through this settle loop with zero published Tasks,
+            // so the FinalAnswer publish gate never saw the ending. Require the
+            // first Task here as well; a Team with zero Tasks never produces a
+            // result, a review or a completion request.
+            let publish_required = program.tasks.is_empty()
+                && program.completion_request.is_none()
+                && program.objective_verdict.is_none();
+            if publish_required {
+                let cut = (program.revision, goal.stream_revision);
+                if publish_requirement_queued != Some(cut) {
+                    publish_requirement_queued = Some(cut);
+                    let item = objective_publish_requirement_instruction(goal.stream_revision);
+                    state.lock().await.pending_next_model_context.push(item);
+                    crate::execution_core::graph::executors::resolve_agentic_program_wait(
+                        &program.program_id,
+                        &services.agent_action_service(),
+                        services.graph_state_store(),
+                        services.execution_supervisor().as_ref(),
+                        true,
+                    )
+                    .await
+                    .map_err(RuntimeError::new)?;
+                }
+            }
             let exit_required = !program.tasks.is_empty()
                 && program.tasks.values().all(|task| {
                     !matches!(
@@ -2887,6 +2929,7 @@ where
                 && settle_allowed
                 && !review_waiting
                 && !exit_required
+                && !publish_required
                 && (review_wait_elapsed
                     || ceiling_trigger
                     || (!legitimate_wait && program.completion_request.is_none()
