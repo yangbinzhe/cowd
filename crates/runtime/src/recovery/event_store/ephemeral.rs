@@ -3059,3 +3059,64 @@ mod checked_source_tests {
         assert_eq!(store.stream_revision("source").unwrap(), 2);
     }
 }
+
+    /// The concurrency contract P1d will rely on: concurrent readers never lose
+    /// an append and the stream revision is exactly the number of durable events.
+    #[test]
+    fn concurrent_readers_and_writers_keep_every_append() {
+        use std::sync::Arc;
+        let store = Arc::new(crate::RuntimeEventStore::for_test());
+        let stream = "session:p1d-stress".to_string();
+        let seed = |store: &crate::RuntimeEventStore, kind: &str| {
+            store
+                .append(crate::RuntimeEventInput {
+                    stream_id: stream.clone(),
+                    scope: crate::RuntimeEventScope::Session,
+                    kind: kind.to_string(),
+                    status: None,
+                    actor: None,
+                    refs: Vec::new(),
+                    payload: serde_json::json!({}),
+                })
+                .expect("append");
+        };
+        seed(&store, "stress.seed");
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let store = Arc::clone(&store);
+            let stream = stream.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..2_000 {
+                    let revision = store.stream_revision(&stream).expect("read revision");
+                    assert!(revision >= 1);
+                }
+            }));
+        }
+        for writer in 0..2 {
+            let store = Arc::clone(&store);
+            let stream = stream.clone();
+            handles.push(std::thread::spawn(move || {
+                for index in 0..1_000 {
+                    store
+                        .append(crate::RuntimeEventInput {
+                            stream_id: stream.clone(),
+                            scope: crate::RuntimeEventScope::Session,
+                            kind: format!("stress.{writer}.{index}"),
+                            status: None,
+                            actor: None,
+                            refs: Vec::new(),
+                            payload: serde_json::json!({}),
+                        })
+                        .expect("concurrent append");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker");
+        }
+        assert_eq!(
+            store.stream_revision(&stream).expect("final revision"),
+            2_001,
+            "every concurrent append is durable exactly once"
+        );
+    }
