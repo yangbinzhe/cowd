@@ -1664,11 +1664,6 @@ mod bounded {
         reaped: bool,
     }
     impl RunningTree {
-        fn request_stop(&self) {
-            if let Some(init) = &self.init {
-                let _ = rustix::process::pidfd_send_signal(init, rustix::process::Signal::TERM);
-            }
-        }
         fn force_stop(&mut self) {
             if let Some(init) = &self.init {
                 let _ = rustix::process::pidfd_send_signal(init, rustix::process::Signal::KILL);

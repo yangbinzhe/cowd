@@ -120,6 +120,7 @@ pub(crate) enum MemberCommitState { Ready, Running, CancelRequested, Committing,
 #[derive(Debug)]
 pub(crate) struct MemberCommitControl(std::sync::Mutex<MemberCommitState>);
 impl MemberCommitControl {
+    #[cfg(test)]
     pub(crate) fn state(&self) -> MemberCommitState {
         *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
