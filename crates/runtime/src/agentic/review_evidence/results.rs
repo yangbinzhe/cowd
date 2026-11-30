@@ -1585,10 +1585,18 @@ pub(super) fn unresolvable_receipt_error(
 
 /// The refusal the model sees when a Session receipt for a cited `tool://`/// The refusal the model sees when a Session receipt for a cited `tool://`
 /// reference cannot be authenticated.
+/// One stable shape for every citation refusal, so a reviewer can act on it:
+/// `review citation refused: kind=<kind> ref=<reference> detail=<detail>`.
+///
+/// Chapter 83: the evidence chain had 522 distinct refusals, most of them
+/// describing the same few conditions in different words. New refusals should
+/// use this shape; `kind` names the condition and `ref` names what to fix.
+pub(super) fn review_citation_refusal(kind: &str, reference: &str, detail: &str) -> String {
+    format!("review citation refused: kind={kind} ref={reference} detail={detail}")
+}
+
 pub(super) fn unauthenticated_receipt_error(reference: &str, error: &str) -> String {
-    format!(
-        "result Tool evidence {reference} has no readable authenticated Session receipt: {error}"
-    )
+    review_citation_refusal("unowned", reference, error)
 }
 
 async fn tool_content(
@@ -1633,9 +1641,10 @@ async fn tool_content(
         .ok_or_else(|| {
             // Name the reference here too: the model cited `tool://X` and was
             // told its receipt did not exist, with no X to act on.
-            format!(
-                "result Tool evidence {reference} has no authenticated Session receipt; cite a \
-                 reference a tool call in this Session actually returned"
+            review_citation_refusal(
+                "missing",
+                reference,
+                "no authenticated Session receipt; cite a reference a tool call in this Session actually returned",
             )
         })?;
     let content = services
@@ -7021,6 +7030,10 @@ mod tests {
         let unauthenticated = unauthenticated_receipt_error("tool://42", "no session");
         assert!(unauthenticated.contains("tool://42"), "{unauthenticated}");
         assert!(unauthenticated.contains("no session"), "{unauthenticated}");
+        assert_eq!(
+            review_citation_refusal("missing", "tool://7", "no receipt"),
+            "review citation refused: kind=missing ref=tool://7 detail=no receipt"
+        );
     }
 
     #[test]
