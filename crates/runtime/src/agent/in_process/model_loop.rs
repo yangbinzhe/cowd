@@ -1178,6 +1178,10 @@ async fn prefetch_review_bodies(
     }
     const MAX_BODY_BYTES: usize = 16 * 1024;
     let mut sections = Vec::new();
+    // Chapter 84 (L1-1′): the attestation must name the exact bytes the runtime
+    // delivered, not only the artifact ids: the review verdict binds to this
+    // digest set, which is what makes the whole citation chain unnecessary.
+    let mut bodies = Vec::new();
     for artifact_ref in &task.artifact_refs {
         let Some(artifact) = projection.artifacts.get(artifact_ref) else {
             continue;
@@ -1198,6 +1202,12 @@ async fn prefetch_review_bodies(
         if truncated {
             body.push_str("\n… [truncated; read the artifact reference for the remainder]");
         }
+        bodies.push(serde_json::json!({
+            "artifact_ref": artifact_ref,
+            "content_ref": artifact.content_ref,
+            "sha256": record.sha256,
+            "bytes": record.bytes,
+        }));
         sections.push(format!(
             "### {artifact_ref} (content_ref: {})\n{body}",
             artifact.content_ref
@@ -1225,6 +1235,7 @@ async fn prefetch_review_bodies(
                     "agent_id": agentic.agent_id,
                     "execution_id": packet.graph_id(),
                     "artifact_refs": task.artifact_refs,
+                    "bodies": bodies,
                 }),
             },
             idempotency_key: Some(format!(
