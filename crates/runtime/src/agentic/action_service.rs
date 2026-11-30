@@ -4118,6 +4118,41 @@ impl AgentActionService {
             }
         }
 
+        // A review carrier published while the Goal waits on the original-intent
+        // review is REVIEW-ONLY. Submitting it as work let the claiming agent
+        // burn the wait by "delivering" instead of reviewing (run124: the
+        // carrier was committed four times and then submitted, and the Objective
+        // never received its review).
+        if let AgentAction::TaskSubmit(input) = &envelope.action {
+            if projection
+                .tasks
+                .get(&input.task_ref)
+                .is_some_and(|task| task.purpose == harness_contract::agent_action::TaskPurpose::Exploration)
+            {
+                let waiting = projection
+                    .root_execution_id
+                    .as_ref()
+                    .map(|root| {
+                        crate::execution_core::goal::GoalStore::new(Arc::clone(&self.store))
+                            .projection(&format!("goal:{root}"))
+                    })
+                    .transpose()
+                    .map_err(AgentActionServiceError::Corrupt)?
+                    .flatten()
+                    .and_then(|goal| goal.goal.waiting.map(|wait| wait.reason));
+                if waiting.as_deref().is_some_and(|reason| {
+                    reason.contains("original_intent_review_required")
+                }) {
+                    return Ok(rejected(
+                        envelope,
+                        projection.revision,
+                        "review_carrier_is_review_only",
+                        "this exploration Task is the Objective's review carrier: do not submit it as work. Read the cited results yourself and call task_review with decision=accept on this Task; the runtime converts that accepted carrier review into the Objective's user_intent review",
+                    ));
+                }
+            }
+        }
+
         // ── Idempotency gate ────────────────────────────────────────────────
         // An already-Accepted Task is closed. Re-reviewing or re-submitting it
         // burns a provider round and an event without changing any fact. A live
