@@ -4966,13 +4966,19 @@ fn authenticate_effect_receipt(
         None
     };
     if let Some(clause) = clause_failure {
+        // The diagnostic sink records only the message, so the values must be
+        // part of it (run117 logged the event with empty fields).
         tracing::warn!(
             target: "cowd::review::producer_check",
+            "producer_check clause={} packet_graph={} packet_attempt={} parent_node={} event_kind={} primary_kind={} event_txn={} primary_txn={}",
             clause,
-            packet_graph = packet.graph_id(),
-            packet_attempt = packet.attempt,
-            parent_node = primary.payload["replay"]["parent_execution"]["node_id"].as_str().unwrap_or("-"),
-            "result effect receipt does not belong to its original physical producer"
+            packet.graph_id(),
+            packet.attempt,
+            primary.payload["replay"]["parent_execution"]["node_id"].as_str().unwrap_or("-"),
+            event.kind,
+            primary.kind,
+            event.transaction_id,
+            primary.transaction_id,
         );
         return Err(
             "result effect receipt does not belong to its original physical producer".into(),
