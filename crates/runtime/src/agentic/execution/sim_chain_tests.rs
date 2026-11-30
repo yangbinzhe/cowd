@@ -220,9 +220,6 @@ struct SimArtifact {
 struct ChainFixture {
     services: Arc<RuntimeServices>,
     program_id: String,
-    objective_id: String,
-    session_id: String,
-    turn_id: String,
     root_execution_id: String,
     goal_id: String,
     team_id: String,
@@ -492,9 +489,6 @@ async fn build_chain_fixture() -> ChainFixture {
     ChainFixture {
         services,
         program_id,
-        objective_id,
-        session_id,
-        turn_id,
         root_execution_id,
         goal_id,
         team_id,

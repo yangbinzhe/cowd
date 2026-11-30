@@ -1436,6 +1436,15 @@ where
             let state = self.state.lock().await;
             (state.session_id.clone(), state.turn_id.clone(), state.goal_id.clone(), state.execution_role.owns_root_presentation())
         };
+        // A resumed Turn adopts a durable Objective: its user text is the resume
+        // instruction, not a new business proposal, and the inherited wait names
+        // the one action that must run. Both facts are durable, not inferred from
+        // the prompt.
+        let is_resumed_turn = self
+            .services
+            .resume_binding_for_turn(&session, &turn)
+            .map(|binding| binding.is_some())
+            .unwrap_or(false);
         // A previous attempt of this execution may have planned an override
         // terminal node that the override short-circuited before it could
         // publish anything. That node still owes one canonical retirement, so
@@ -1734,20 +1743,15 @@ where
         let (root_requires_action_channel, required_effects_pending, operator_forbids_tool_use) = {
             let state = self.state.lock().await;
             let program_status = if state.execution_role.owns_root_presentation() {
-                let objective_id = harness_contract::agent_action::root_objective_id(
+                // Resume-aware: a resumed Turn belongs to the Program its durable
+                // binding names, not to sha256(session|turn). The derived identity
+                // returned None here and silently disabled the action channel.
+                super::root_agentic_program_projection(
+                    self.services.as_ref(),
                     &state.session_id,
                     &state.turn_id,
-                );
-                let program_id =
-                    harness_contract::agent_action::program_id_for_objective(&objective_id);
-                self.services
-                    .agent_action_service()
-                    .project_if_exists(&program_id)
-                    .map_err(|error| NodeExecutorError::Poll {
-                        node_id: ticket.node_id.clone(),
-                        reason: format!("load root request boundary: {error}"),
-                    })?
-                    .map(|program| program.status)
+                )
+                .map(|program| program.status)
             } else {
                 None
             };
@@ -1767,7 +1771,11 @@ where
                     state.task_understanding.as_ref().is_some_and(|understanding|understanding.forbids_tool_use)),
             )
         };
-        let action_channel_required = root_requires_action_channel || required_effects_pending;
+        // A resumed Turn whose inherited wait names a forced action keeps the
+        // action channel even when the ordinary framing would allow text-only.
+        let resume_action_enforced = self.state.lock().await.resume_action_enforced;
+        let action_channel_required =
+            root_requires_action_channel || required_effects_pending || resume_action_enforced;
         let (
             content,
             first_step,
@@ -2213,7 +2221,11 @@ where
         let user_goal_source=self.services.goal_store().projection(&user_goal_id)
             .map_err(|reason|NodeExecutorError::Poll{node_id:ticket.node_id.clone(),reason})?
             .ok_or_else(||NodeExecutorError::Poll{node_id:ticket.node_id.clone(),reason:"user Goal source missing".into()})?;
-        let user_frame = if owns_user_goal {
+        // A resume message is the Turn instruction the durable binding already
+        // authorized, not a new business proposal. Sending it through the
+        // zero-tool input-disposition purpose both hides the forced action from
+        // the first model step and lets a malformed proposal JSON kill the turn.
+        let user_frame = if owns_user_goal && !is_resumed_turn {
             crate::turn_inbox::authenticated_goal_inputs(
                 self.services.as_ref(), &user_goal_source, user_ingress.as_ref(), &user_ids,
             ).await.map_err(|reason| NodeExecutorError::Poll { node_id: ticket.node_id.clone(), reason })?
@@ -2826,6 +2838,7 @@ where
                 runtime.push_next_model_context_item(item);
                 runtime.require_next_model_tool_call();
             }
+            let resume_forced_action = self.state.lock().await.resume_action_enforced;
             if let Some(since) = first_wait {
                 runtime.push_next_model_context_item(
                     crate::host::objective_review_requirement_instruction(since),
@@ -2845,20 +2858,25 @@ where
                 // Runtime refuses as unverified. Task publishing here is the
                 // review Task (purpose=exploration), not new objective work;
                 // the bounded window and the Goal wait stay the authority.
-                runtime.require_next_model_tool_action(vec![
-                    harness_contract::agent_action::OBJECTIVE_REVIEW_TOOL_ID.to_string(),
-                    harness_contract::agent_action::STATE_INSPECT_TOOL_ID.to_string(),
-                    harness_contract::agent_action::ARTIFACT_COMMIT_TOOL_ID.to_string(),
-                    "agent_action_batch".to_string(),
-                    harness_contract::agent_action::AGENT_INVITE_TOOL_ID.to_string(),
-                    harness_contract::agent_action::TASK_PUBLISH_TOOL_ID.to_string(),
-                    harness_contract::agent_action::MESSAGE_PUBLISH_TOOL_ID.to_string(),
-                    harness_contract::agent_action::TASK_WITHDRAW_TOOL_ID.to_string(),
-                    harness_contract::agent_action::TASK_RELEASE_TOOL_ID.to_string(),
-                    "read_file".to_string(),
-                    "artifact_publish".to_string(),
-                    "tool_search".to_string(),
-                ]);
+                // A resume Turn already carries the narrow allowlist for the
+                // one action its inherited wait names; the generic review list
+                // would widen it back into a free-form step.
+                if !resume_forced_action {
+                    runtime.require_next_model_tool_action(vec![
+                        harness_contract::agent_action::OBJECTIVE_REVIEW_TOOL_ID.to_string(),
+                        harness_contract::agent_action::STATE_INSPECT_TOOL_ID.to_string(),
+                        harness_contract::agent_action::ARTIFACT_COMMIT_TOOL_ID.to_string(),
+                        "agent_action_batch".to_string(),
+                        harness_contract::agent_action::AGENT_INVITE_TOOL_ID.to_string(),
+                        harness_contract::agent_action::TASK_PUBLISH_TOOL_ID.to_string(),
+                        harness_contract::agent_action::MESSAGE_PUBLISH_TOOL_ID.to_string(),
+                        harness_contract::agent_action::TASK_WITHDRAW_TOOL_ID.to_string(),
+                        harness_contract::agent_action::TASK_RELEASE_TOOL_ID.to_string(),
+                        "read_file".to_string(),
+                        "artifact_publish".to_string(),
+                        "tool_search".to_string(),
+                    ]);
+                }
                 if review_window_elapsed && !review_in_flight {
                     let mut state = self.state.lock().await;
                     if state.terminal_override.is_none() {
@@ -3121,6 +3139,12 @@ where
                     {
                         let mut state = self.state.lock().await;
                         for record in seen_disposition_inputs {
+                            if is_resumed_turn {
+                                // The resumed turn already carries the resume
+                                // instruction as its content; re-queuing it would
+                                // open a business interpretation on the next step.
+                                continue;
+                            }
                             if !state.pending_disposition_inputs.iter().any(|existing| {
                                 existing.envelope.input_id == record.envelope.input_id
                             }) {
@@ -3504,6 +3528,43 @@ where
                             });
                         let review_carrier_wait = if root_presentation { review_carrier_wait } else { None };
                         if let Some(wait_reason) = review_carrier_wait {
+                            // A resumed Turn may re-issue the forced action, but only
+                            // a bounded number of times. Afterwards the turn must close
+                            // with an explicit partial terminal instead of asking again.
+                            if is_resumed_turn {
+                                let attempts = state.resume_action_resends;
+                                state.resume_action_resends = attempts.saturating_add(1);
+                                if let super::ResumeActionReissue::Terminal { reason } =
+                                    super::resume_action_reissue(
+                                        attempts,
+                                        harness_contract::agent_action::TASK_PUBLISH_TOOL_ID,
+                                    )
+                                {
+                                    state.assistant_messages.pop();
+                                    state.pending_transcript.remove(&ticket.node_id);
+                                    state.terminal_override =
+                                        Some((GoalCompletion::Partial, reason.clone()));
+                                    let mut node = dynamic_node(
+                                        ticket,
+                                        state.iterations,
+                                        "resume-review-reissue-exhausted-synthesize",
+                                        ExecutionNodeKind::Synthesize,
+                                        crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND,
+                                        "inline_model",
+                                    );
+                                    node.executor_kind = crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND.to_string();
+                                    seal_override_node_terminal_at(
+                                        self.services.as_ref(),
+                                        &state.session_id,
+                                        &state.turn_id,
+                                        &ticket.graph_id,
+                                        &node,
+                                        GoalCompletion::Partial,
+                                        "resume-review-reissue-exhausted-synthesize",
+                                    );
+                                    break 'final_answer vec![node];
+                                }
+                            }
                             state.assistant_messages.pop();
                             state.pending_transcript.remove(&ticket.node_id);
                             state.force_text_only_next_model = false;
@@ -3666,6 +3727,38 @@ where
                                 )
                                 .filter(|gap| gap.starts_with("issue_requires_classification"));
                                 let (gate, allow) = exit_gate_choice(issue_gap.is_some());
+                                // A resumed Turn may re-issue its owed exit action
+                                // only a bounded number of times; afterwards it closes
+                                // with an explicit partial terminal that names it.
+                                if is_resumed_turn {
+                                    let attempts = state.resume_action_resends;
+                                    state.resume_action_resends = attempts.saturating_add(1);
+                                    if let super::ResumeActionReissue::Terminal { reason } =
+                                        super::resume_action_reissue(attempts, allow)
+                                    {
+                                        state.terminal_override =
+                                            Some((GoalCompletion::Partial, reason.clone()));
+                                        let mut node = dynamic_node(
+                                            ticket,
+                                            state.iterations,
+                                            "resume-exit-reissue-exhausted-synthesize",
+                                            ExecutionNodeKind::Synthesize,
+                                            crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND,
+                                            "inline_model",
+                                        );
+                                        node.executor_kind = crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND.to_string();
+                                        seal_override_node_terminal_at(
+                                            self.services.as_ref(),
+                                            &state.session_id,
+                                            &state.turn_id,
+                                            &ticket.graph_id,
+                                            &node,
+                                            GoalCompletion::Partial,
+                                            "resume-exit-reissue-exhausted-synthesize",
+                                        );
+                                        break 'final_answer vec![node];
+                                    }
+                                }
                                 let instruction = match issue_gap {
                                     Some(detail) => format!(
                                         "Runtime exit gate: the Objective cannot request completion until this issue is classified ({detail}). Call ONE message_publish carrying issue_dispositions: the exact issue ref, a disposition of must_resolve, disclose or resolved, a durable reason_ref, and evidence_refs drawn from artifact://, tool://, task:, issue: or program:. The completion request comes after that call applies."
@@ -14556,6 +14649,8 @@ mod closed_host_continuity_475_tests {
             collaboration_obligation: None,
             prompter: SharedPrompter::none(),
             first_model_step: true,
+            resume_action_enforced: false,
+            resume_action_resends: 0,
             pending_next_model_context: Vec::new(),
             review_wait_since_ms: None,
             published_first_seen_ms: std::collections::BTreeMap::new(),

@@ -540,6 +540,99 @@ fn resolve_turn_continuation_binding(
 
 /// Keep the approved semantic contract and its provenance across a new
 /// authorization. Old terminal state cannot certify the new root.
+/// The forced action a resumed Turn must take on its first governed model step.
+///
+/// A resume is not a new user request: the Objective, Program and waiting Goal
+/// are already durable, so the model must be handed exactly the one action that
+/// can clear the wait instead of a free-form step (run123: the resumed turn made
+/// zero tool calls and ended with no terminal). `None` means the Goal is not
+/// waiting and the Program does not owe only its exit, so the ordinary turn
+/// policy applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResumeActionEnforcement {
+    pub(crate) code: &'static str,
+    pub(crate) allowlist: Vec<&'static str>,
+    pub(crate) instruction: String,
+}
+
+/// Decide the forced action for a resumed Turn from the durable wait.
+///
+/// `carrier_exists` is an exploration Task in a live status; `actor_is_reviewer`
+/// is true only when this execution is the admitted reviewer of that carrier.
+/// A root resume therefore publishes/extends the carrier; a reviewer resume
+/// reads the cited results and accepts it.
+pub(crate) fn resume_action_enforcement(
+    waiting: Option<&harness_contract::goal::WaitDescriptor>,
+    carrier_exists: bool,
+    actor_is_reviewer: bool,
+    program_owes_only_exit: bool,
+) -> Option<ResumeActionEnforcement> {
+    use harness_contract::agent_action::{
+        OBJECTIVE_COMPLETE_REQUEST_TOOL_ID, TASK_PUBLISH_TOOL_ID, TASK_REVIEW_TOOL_ID,
+    };
+    let review_wait = waiting.filter(|wait| {
+        wait.reason.contains("original_intent_review_required")
+            || wait.reason.contains("criterion_review_required")
+    });
+    if let Some(wait) = review_wait {
+        if carrier_exists && actor_is_reviewer {
+            return Some(ResumeActionEnforcement {
+                code: "resume-action-review-verdict",
+                allowlist: vec![TASK_REVIEW_TOOL_ID],
+                instruction: format!(
+                    "Runtime resume review gate: the Objective still waits on its independent review ({}). You are the admitted reviewer of the review carrier. Read the cited results yourself, then call ONE task_review with decision=accept on the carrier, citing your own read receipts as evidence. Do not publish new work or new results.",
+                    wait.reason
+                ),
+            });
+        }
+        return Some(ResumeActionEnforcement {
+            code: "resume-action-review-carrier",
+            allowlist: vec![TASK_PUBLISH_TOOL_ID],
+            instruction: format!(
+                "Runtime resume gate: the Objective still waits on the independent review ({}). {} Call ONE task_publish with purpose=exploration whose acceptance tells a distinct reviewer to read every cited artifact itself and then accept the carrier with task_review (its own read receipts as evidence). The runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task is frozen and a new delivery report does not satisfy the Objective.",
+                wait.reason,
+                if carrier_exists {
+                    "A review carrier already exists; extend it only if it cannot be dispatched to a distinct reviewer."
+                } else {
+                    "No review carrier exists yet."
+                }
+            ),
+        });
+    }
+    if program_owes_only_exit {
+        return Some(ResumeActionEnforcement {
+            code: "resume-action-objective-exit",
+            allowlist: vec![OBJECTIVE_COMPLETE_REQUEST_TOOL_ID],
+            instruction: "Runtime resume gate: every collaboration Task is concluded and the Objective only owes its completion request. Call ONE objective_complete_request now with the delivered result refs; do not answer the user and do not publish new work.".to_string(),
+        });
+    }
+    None
+}
+
+/// How many forced-action instructions a resumed Turn may spend before it must
+/// close honestly instead of asking again.
+pub(crate) const RESUME_ACTION_REISSUE_LIMIT: u8 = 3;
+
+/// What a resumed Turn does after a model step that took no forced action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResumeActionReissue {
+    /// Send the forced action instruction again.
+    Reissue,
+    /// Record an explicit partial terminal naming the owed action.
+    Terminal { reason: String },
+}
+
+pub(crate) fn resume_action_reissue(attempts: u8, owed_action: &str) -> ResumeActionReissue {
+    if attempts < RESUME_ACTION_REISSUE_LIMIT {
+        ResumeActionReissue::Reissue
+    } else {
+        ResumeActionReissue::Terminal {
+            reason: format!(
+                "Execution ended as a partial terminal: the resumed Objective still owed `{owed_action}` after {RESUME_ACTION_REISSUE_LIMIT} forced-action instructions and the model answered without taking it. The inherited Program, accepted work and waiting Goal were preserved; resume again or replan with new constraints to continue."
+            ),
+        }
+    }
+}
 /// Inherit the waiting Goal of a resumed Objective verbatim.
 ///
 /// A resume does not re-authorize the Objective: every criterion status,
@@ -565,7 +658,7 @@ fn resolve_resume_goal(
     binding: &crate::ProgramResumeBinding,
     session_id: &str,
     turn_id: &str,
-) -> Result<(String, crate::execution_core::goal::GoalProjection), RuntimeError> {
+) -> Result<(crate::AgenticProgramProjection, String, crate::execution_core::goal::GoalProjection), RuntimeError> {
     let program = services
         .agent_action_service()
         .project_if_exists(&binding.program_id)
@@ -586,11 +679,11 @@ fn resolve_resume_goal(
         .map_err(RuntimeError::new)?
         .ok_or_else(|| RuntimeError::new("Resume Objective Goal is missing"))?;
     let objective = if goal.goal.objective.trim().is_empty() {
-        program.objective_summary
+        program.objective_summary.clone()
     } else {
         goal.goal.objective.clone()
     };
-    Ok((objective, goal))
+    Ok((program, objective, goal))
 }
 fn inherit_continuation_goal(goal: &mut GoalContract, original: &GoalContract, root_id: &str) {
     goal.objective = original.objective.clone();
@@ -1028,6 +1121,8 @@ fn prepare_turn_graph_state(
         pending_terminal_artifact: None,
         pending_controlled_recovery_claim_fingerprints: Vec::new(),
         pending_disposition_inputs: Vec::new(),
+        resume_action_enforced: false,
+        resume_action_resends: 0,
         terminal_tracker: crate::liveness::TerminalTracker::new(
             crate::liveness::TerminalObligation::default(),
         ),
@@ -2090,10 +2185,29 @@ where
         // this Turn's input was admitted, so it is the authority here.
         let resume_goal_source = match resume_binding.as_ref() {
             Some(binding) => {
-                let (objective, goal) =
+                let (program, objective, goal) =
                     resolve_resume_goal(services.as_ref(), binding, &session_id, &turn_ref)?;
                 resolved_objective = objective;
                 graph.objective = resolved_objective.clone();
+                // The resuming actor is the root of this Turn (the route always
+                // opens a root Turn), so it publishes/extends the review carrier;
+                // a reviewer execution would take the task_review branch instead.
+                let carrier_exists = program.tasks.values().any(|task| {
+                    task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+                        && matches!(
+                            task.status,
+                            crate::AgenticTaskStatus::Published
+                                | crate::AgenticTaskStatus::Claimed
+                                | crate::AgenticTaskStatus::Submitted
+                                | crate::AgenticTaskStatus::Rework
+                        )
+                });
+                let enforcement = resume_action_enforcement(
+                    goal.goal.waiting.as_ref(),
+                    carrier_exists,
+                    false,
+                    host_backend::program_owes_only_exit(&program),
+                );
                 // The resumed Goal keeps its frozen collaboration contract; the
                 // resume input never re-authors how many Teams the Objective needs.
                 let current_bounds =
@@ -2123,6 +2237,30 @@ where
                     item.visibility = ContextVisibility::Private;
                     turn_state.pending_next_model_context.push(item.clone());
                     turn_state.persistent_collaboration_context.push(item);
+                    if let Some(enforcement) = enforcement.as_ref() {
+                        // The first governed model step is handed exactly the action
+                        // that clears the inherited wait, with the instruction that
+                        // says how to take it. The model-step boundary keeps this
+                        // allowlist when ordinary text-only heuristics disagree.
+                        turn_state.force_tool_allowlist_next_model = Some(
+                            enforcement
+                                .allowlist
+                                .iter()
+                                .map(|tool| (*tool).to_string())
+                                .collect(),
+                        );
+                        turn_state.resume_action_enforced = true;
+                        let mut instruction = ContextItem::new(
+                            format!("{}:{}", enforcement.code, graph.id),
+                            ContextSourceKind::Task,
+                            ContextRole::Instruction,
+                            enforcement.instruction.clone(),
+                        );
+                        instruction.authority = ContextAuthority::System;
+                        instruction.visibility = ContextVisibility::Private;
+                        turn_state.pending_next_model_context.push(instruction.clone());
+                        turn_state.persistent_collaboration_context.push(instruction);
+                    }
                 }
                 Some(goal)
             }
@@ -3315,6 +3453,7 @@ where
             return Err(RuntimeError::new(error));
         }
         let turn_id_for_terminal_record = state.turn_id.clone();
+        let session_id_for_terminal_record = state.session_id.clone();
         let summary = if let Some(summary) = state.summary.take() {
             *summary
         } else {
@@ -3374,6 +3513,39 @@ where
                 )
             })
             .unwrap_or_else(|error| format!("unreadable:{error}"));
+            // A resumed Turn adopted a durable Objective and inherited a live
+            // wait; its missing terminal is an explicit partial outcome with a
+            // cause, never an unrecorded failure. Record it once so the durable
+            // reader can never report `terminal_record=absent` for this turn.
+            let mut terminal_record = terminal_record;
+            if terminal_record == "absent" {
+                if let Ok(Some(binding)) = services.resume_binding_for_turn(
+                    &session_id_for_terminal_record,
+                    &turn_id_for_terminal_record,
+                ) {
+                    let reason = format!(
+                        "Resumed Objective ended without a terminal: the inherited wait was not cleared on the resumed Turn. Preserved binding: program={} objective={} turn={} (from turn {}).",
+                        binding.program_id,
+                        binding.objective_id,
+                        binding.turn_id,
+                        binding.from_turn_id,
+                    );
+                    if let Err(error) = crate::conversation::turn_terminal_record::publish(
+                        services.event_store(),
+                        &crate::conversation::turn_terminal_record::TurnTerminalRecord {
+                            graph_id: graph_id.clone(),
+                            turn_id: turn_id_for_terminal_record.clone(),
+                            answer: reason,
+                            completion: harness_contract::goal::GoalCompletion::Partial,
+                            evidence_refs: Vec::new(),
+                            commit_cursor: 0,
+                        },
+                    ) {
+                        tracing::warn!(%error, "failed to record the resumed turn partial terminal");
+                    }
+                    terminal_record = "recorded:Partial".to_string();
+                }
+            }
             return Err(RuntimeError::new(format!(
                 "execution graph produced no terminal turn result; graph={graph_id}; terminal_record={terminal_record}; nodes=[{statuses}]"
             )));
@@ -6300,6 +6472,12 @@ pub(crate) struct TurnGraphState {
     /// Agent-first artifact/submit/review transaction after generic safety
     /// heuristics would otherwise withdraw its required action tool.
     agentic_protocol_recovery_attempts: u8,
+    /// A resumed Turn must take the forced action its inherited wait names; this
+    /// keeps ordinary text-only/closure heuristics from disarming that step.
+    resume_action_enforced: bool,
+    /// Forced-action instructions already spent by a resumed Turn. Past
+    /// `RESUME_ACTION_REISSUE_LIMIT` the turn closes as an explicit partial.
+    resume_action_resends: u8,
     /// Last Agent-first Program revision injected into this root model loop.
     /// The Program journal remains truth; this cursor prevents redundant
     /// prompt growth while allowing every real state change to wake the model
@@ -11297,12 +11475,13 @@ mod resume_objective_adoption_tests {
         assert_eq!(binding.from_root_execution_id, "graph-old");
         assert_eq!(binding.from_goal_id, "goal:graph-old");
 
-        let (objective, source) =
+        let (adopted_program, objective, source) =
             resolve_resume_goal(&services, &binding, "session-resume", "turn-new")
                 .expect("the Host adopts the resumed Program and Goal");
         assert_eq!(objective, original.objective);
         assert_eq!(source.goal.waiting, original.waiting);
         assert_eq!(source.goal.completion, original.completion);
+        assert_eq!(adopted_program.turn_id, "turn-new");
 
         let inherited = inherit_resume_goal(&source.goal, "graph-new");
         assert_eq!(inherited.id, "goal:graph-new");
@@ -11320,5 +11499,56 @@ mod resume_objective_adoption_tests {
         assert_eq!(program.turn_id, "turn-new");
         assert_eq!(program.root_execution_id.as_deref(), Some("graph-new"));
         assert_eq!(program.resumed_from_turns, vec!["turn-old".to_string()]);
+    }
+
+    #[test]
+    fn resume_action_enforcement_matches_the_inherited_wait() {
+        use harness_contract::agent_action::{
+            OBJECTIVE_COMPLETE_REQUEST_TOOL_ID, TASK_PUBLISH_TOOL_ID, TASK_REVIEW_TOOL_ID,
+        };
+        let goal = waiting_goal("objective:resume-host", "program:resume-host");
+        let wait = goal.waiting.as_ref().expect("completion_gap wait");
+        // A root resume publishes/extends the review carrier.
+        let carrier = resume_action_enforcement(Some(wait), true, false, false)
+            .expect("review wait forces the carrier route");
+        assert_eq!(carrier.allowlist, vec![TASK_PUBLISH_TOOL_ID]);
+        assert!(carrier.instruction.contains("task_publish"));
+        assert!(carrier.instruction.contains("review carrier"));
+        // The admitted reviewer of that carrier instead accepts it.
+        let review = resume_action_enforcement(Some(wait), true, true, false)
+            .expect("reviewer resume forces the verdict route");
+        assert_eq!(review.allowlist, vec![TASK_REVIEW_TOOL_ID]);
+        assert!(review.instruction.contains("task_review"));
+        // No carrier yet: the same route publishes the first one.
+        let publish = resume_action_enforcement(Some(wait), false, false, false)
+            .expect("missing carrier is publishable");
+        assert_eq!(publish.allowlist, vec![TASK_PUBLISH_TOOL_ID]);
+        assert!(publish.instruction.contains("No review carrier exists yet"));
+        // A concluded Program that only owes its completion request.
+        let exit = resume_action_enforcement(None, false, false, true)
+            .expect("exit-owed Program forces the request");
+        assert_eq!(exit.allowlist, vec![OBJECTIVE_COMPLETE_REQUEST_TOOL_ID]);
+        assert!(exit.instruction.contains("objective_complete_request"));
+        // Nothing waiting and nothing owed: ordinary turn policy applies.
+        assert!(resume_action_enforcement(None, false, false, false).is_none());
+    }
+
+    #[test]
+    fn resume_actions_are_reissued_at_most_three_times_before_a_partial_terminal() {
+        use harness_contract::agent_action::TASK_PUBLISH_TOOL_ID;
+        for attempts in 0..RESUME_ACTION_REISSUE_LIMIT {
+            assert_eq!(
+                resume_action_reissue(attempts, TASK_PUBLISH_TOOL_ID),
+                ResumeActionReissue::Reissue,
+                "attempt {attempts} still has a resend budget"
+            );
+        }
+        match resume_action_reissue(RESUME_ACTION_REISSUE_LIMIT, TASK_PUBLISH_TOOL_ID) {
+            ResumeActionReissue::Terminal { reason } => {
+                assert!(reason.contains("partial terminal"));
+                assert!(reason.contains(TASK_PUBLISH_TOOL_ID));
+            }
+            other => panic!("an exhausted resumed turn must close, got {other:?}"),
+        }
     }
 }

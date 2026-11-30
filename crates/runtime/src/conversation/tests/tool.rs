@@ -19,6 +19,8 @@ pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState
         collaboration_obligation: None,
         prompter: SharedPrompter::none(),
         first_model_step: true,
+        resume_action_enforced: false,
+        resume_action_resends: 0,
         pending_next_model_context: Vec::new(),
         review_wait_since_ms: None,
         published_first_seen_ms: std::collections::BTreeMap::new(),
