@@ -3630,16 +3630,41 @@ where
                                 state.pending_transcript.remove(&ticket.node_id);
                                 state.force_text_only_next_model = false;
                                 state.clean_terminal_synthesis_next = false;
-                                state.force_tool_allowlist_next_model = Some(
-                                    ["objective_complete_request".to_string()]
-                                        .into_iter()
-                                        .collect(),
-                                );
+                                // An unclassified issue BLOCKS the completion request
+                                // itself: narrowing this step to
+                                // `objective_complete_request` handed the model a tool the
+                                // drive then declined (run120: 22 failed drives and 7
+                                // declines, with the model reasoning "message_publish is
+                                // unavailable this request" while the rung demanded it).
+                                // Surface the rung that can clear the gap, and let the
+                                // request come on the step after it applies.
+                                let issue_gap = crate::agentic::agentic_program_completion_gap(
+                                    self.services.as_ref(),
+                                    &state.session_id,
+                                    &state.turn_id,
+                                )
+                                .filter(|gap| gap.starts_with("issue_requires_classification"));
+                                let (gate, allow, instruction) = match issue_gap {
+                                    Some(detail) => (
+                                        "agentic-exit-issue-gap",
+                                        "message_publish",
+                                        format!(
+                                            "Runtime exit gate: the Objective cannot request completion until this issue is classified ({detail}). Call ONE message_publish carrying issue_dispositions: the exact issue ref, a disposition of must_resolve, disclose or resolved, a durable reason_ref, and evidence_refs drawn from artifact://, tool://, task:, issue: or program:. The completion request comes after that call applies."
+                                        ),
+                                    ),
+                                    None => (
+                                        "agentic-exit-answer-gate",
+                                        "objective_complete_request",
+                                        "Runtime exit gate: every collaboration Task is concluded but the Objective has no completion request, so this answer ends the turn with an open Objective. Call objective_complete_request now with the delivered result refs; it is the only remaining step.".to_string(),
+                                    ),
+                                };
+                                state.force_tool_allowlist_next_model =
+                                    Some([allow.to_string()].into_iter().collect());
                                 let mut item = ContextItem::new(
-                                    format!("agentic-exit-answer-gate:{}", ticket.node_id),
+                                    format!("{gate}:{}", ticket.node_id),
                                     ContextSourceKind::Task,
                                     ContextRole::Instruction,
-                                    "Runtime exit gate: every collaboration Task is concluded but the Objective has no completion request, so this answer ends the turn with an open Objective. Call objective_complete_request now with the delivered result refs; it is the only remaining step.".to_string(),
+                                    instruction,
                                 );
                                 item.authority = ContextAuthority::System;
                                 item.visibility = ContextVisibility::Private;
@@ -3648,7 +3673,7 @@ where
                                 break 'final_answer vec![dynamic_node(
                                     ticket,
                                     state.iterations,
-                                    "agentic-exit-answer-gate",
+                                    gate,
                                     ExecutionNodeKind::InlineModel,
                                     "inline_model",
                                     "inline_model",
