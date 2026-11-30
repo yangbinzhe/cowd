@@ -633,6 +633,72 @@ pub(crate) fn resume_action_reissue(attempts: u8, owed_action: &str) -> ResumeAc
         }
     }
 }
+/// A live independent-review carrier of a resumed Objective.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResumeReviewCarrier {
+    pub(crate) task_id: String,
+    pub(crate) status: crate::AgenticTaskStatus,
+    /// A distinct member already owns the carrier (review in flight).
+    pub(crate) claimed: bool,
+}
+
+/// How long a resumed Turn keeps itself alive for its review carrier to be
+/// claimed and reviewed before closing as an explicit partial. Shares the
+/// review-window knob so the two waits cannot disagree.
+pub(crate) const RESUME_REVIEW_CARRIER_WAIT_SECS: u64 = 180;
+
+/// What the settle loop does while a resumed Objective still owes its review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ResumeReviewCarrierHold {
+    /// No live carrier to wait for; ordinary turn exit applies.
+    Continue,
+    /// Keep the turn alive (and keep driving the Program barrier).
+    Hold { claimed: bool },
+    /// The bounded wait expired without a review: close as an explicit partial.
+    Partial { reason: String },
+}
+
+pub(crate) fn resume_review_carrier_hold(
+    review_wait: bool,
+    carrier: Option<&ResumeReviewCarrier>,
+    waited_ms: u64,
+    window_ms: u64,
+) -> ResumeReviewCarrierHold {
+    if !review_wait {
+        return ResumeReviewCarrierHold::Continue;
+    }
+    let Some(carrier) = carrier else {
+        return ResumeReviewCarrierHold::Continue;
+    };
+    if !matches!(
+        carrier.status,
+        crate::AgenticTaskStatus::Published
+            | crate::AgenticTaskStatus::Claimed
+            | crate::AgenticTaskStatus::Submitted
+            | crate::AgenticTaskStatus::Rework
+    ) {
+        return ResumeReviewCarrierHold::Continue;
+    }
+    if waited_ms < window_ms {
+        return ResumeReviewCarrierHold::Hold {
+            claimed: carrier.claimed,
+        };
+    }
+    let cause = if carrier.claimed {
+        "it was claimed but the review did not complete".to_string()
+    } else {
+        "it was never claimed by a distinct independent member (eligible_members=0)".to_string()
+    };
+    ResumeReviewCarrierHold::Partial {
+        reason: format!(
+            "resumed Objective closed as a partial terminal: review carrier `{}` (status {:?}) stayed outstanding for {}s and {}. The Program, accepted work and waiting Goal were preserved; provide an eligible independent reviewer or replan with new constraints to continue.",
+            carrier.task_id,
+            carrier.status,
+            waited_ms / 1_000,
+            cause
+        ),
+    }
+}
 /// Inherit the waiting Goal of a resumed Objective verbatim.
 ///
 /// A resume does not re-authorize the Objective: every criterion status,
@@ -2912,6 +2978,26 @@ where
         // Program/Goal binding. run37 went silent for 600s here because the
         // branch cleared the stall counter on every miss and waited forever.
         let mut source_missing_checks: u32 = 0;
+        // A resumed Turn whose root graph finishes its single forced action must
+        // not leave its independent-review carrier unclaimed: the child reviewer
+        // may still be running, so this loop keeps the Turn alive and drives the
+        // Program barrier for a bounded window (RESUME-3: the root graph went
+        // terminal before the rework carrier could be dispatched).
+        let resume_turn = {
+            let state = state.lock().await;
+            services
+                .resume_binding_for_turn(&state.session_id, &state.turn_id)
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        let resume_carrier_window_ms = std::env::var("COWD_COMPLETION_REVIEW_WAIT_SECS")
+            .ok()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map_or(RESUME_REVIEW_CARRIER_WAIT_SECS, |seconds| seconds.max(1))
+            .saturating_mul(1_000);
+        let mut resume_carrier_since: Option<std::time::Instant> = None;
+        let mut resume_carrier_reason: Option<String> = None;
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=settlement_wait_begin");
@@ -3000,6 +3086,79 @@ where
                     if let Some((program, goal)) = host_backend::stable_collaboration_sources(
                         services.as_ref(), &session_id, &turn_id)
                     {
+                        if resume_turn {
+                            let review_wait = goal.goal.waiting.as_ref().is_some_and(|wait| {
+                                wait.reason.contains("original_intent_review_required")
+                            });
+                            let carrier = program
+                                .tasks
+                                .values()
+                                .find(|task| {
+                                    task.purpose
+                                        == harness_contract::agent_action::TaskPurpose::Exploration
+                                        && matches!(
+                                            task.status,
+                                            crate::AgenticTaskStatus::Published
+                                                | crate::AgenticTaskStatus::Claimed
+                                                | crate::AgenticTaskStatus::Submitted
+                                                | crate::AgenticTaskStatus::Rework
+                                        )
+                                })
+                                .map(|task| ResumeReviewCarrier {
+                                    task_id: task.task_id.clone(),
+                                    status: task.status,
+                                    claimed: task.claimant.is_some()
+                                        || task.claim_execution_id.is_some()
+                                        || !task.active_attempts.is_empty(),
+                                });
+                            let waited_ms = if review_wait && carrier.is_some() {
+                                resume_carrier_since
+                                    .get_or_insert_with(std::time::Instant::now)
+                                    .elapsed()
+                                    .as_millis()
+                                    .min(u128::from(u64::MAX)) as u64
+                            } else {
+                                resume_carrier_since = None;
+                                0
+                            };
+                            match resume_review_carrier_hold(
+                                review_wait,
+                                carrier.as_ref(),
+                                waited_ms,
+                                resume_carrier_window_ms,
+                            ) {
+                                ResumeReviewCarrierHold::Hold { claimed } => {
+                                    tracing::info!(
+                                        program = %program.program_id,
+                                        carrier = ?carrier.as_ref().map(|carrier| &carrier.task_id),
+                                        claimed,
+                                        waited_ms,
+                                        "resumed Turn holds for its independent review carrier"
+                                    );
+                                    // Drive the Program barrier so a parked root can be
+                                    // woken by the review landing instead of ending here.
+                                    let _ = crate::execution_core::graph::executors::resolve_agentic_program_wait(
+                                        &program.program_id,
+                                        &services.agent_action_service(),
+                                        services.graph_state_store(),
+                                        services.execution_supervisor().as_ref(),
+                                        true,
+                                    )
+                                    .await;
+                                    let _ = tokio::time::timeout(
+                                        std::time::Duration::from_secs(5),
+                                        notify.notified(),
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                ResumeReviewCarrierHold::Partial { reason } => {
+                                    resume_carrier_reason = Some(reason);
+                                    break;
+                                }
+                                ResumeReviewCarrierHold::Continue => {}
+                            }
+                        }
                         if program.objective_verdict.is_none() && program.completion_request.is_none() {
                             let active = crate::execution_core::graph::executors::active_agentic_child_graphs(
                                 &graph_id, &program.program_id, &program, services.graph_state_store(),
@@ -3515,27 +3674,50 @@ where
             .unwrap_or_else(|error| format!("unreadable:{error}"));
             // A resumed Turn adopted a durable Objective and inherited a live
             // wait; its missing terminal is an explicit partial outcome with a
-            // cause, never an unrecorded failure. Record it once so the durable
-            // reader can never report `terminal_record=absent` for this turn.
+            // cause, never an unrecorded failure. A carrier that stayed
+            // unclaimed has a more specific cause than the generic binding text.
             let mut terminal_record = terminal_record;
-            if terminal_record == "absent" {
-                if let Ok(Some(binding)) = services.resume_binding_for_turn(
+            let resumed_binding = services
+                .resume_binding_for_turn(
                     &session_id_for_terminal_record,
                     &turn_id_for_terminal_record,
-                ) {
-                    let reason = format!(
-                        "Resumed Objective ended without a terminal: the inherited wait was not cleared on the resumed Turn. Preserved binding: program={} objective={} turn={} (from turn {}).",
-                        binding.program_id,
-                        binding.objective_id,
-                        binding.turn_id,
-                        binding.from_turn_id,
-                    );
+                )
+                .ok()
+                .flatten();
+            let resume_wait_open = services
+                .goal_store()
+                .projection(&format!("goal:{graph_id}"))
+                .ok()
+                .flatten()
+                .is_some_and(|goal| goal.goal.waiting.is_some());
+            let resume_partial_reason = resume_carrier_reason.or_else(|| {
+                resumed_binding.as_ref().map(|binding| {
+                    if resume_wait_open {
+                        format!(
+                            "Resumed Objective ended without a terminal: the inherited wait was not cleared on the resumed Turn. Preserved binding: program={} objective={} turn={} (from turn {}).",
+                            binding.program_id,
+                            binding.objective_id,
+                            binding.turn_id,
+                            binding.from_turn_id,
+                        )
+                    } else {
+                        format!(
+                            "Resumed Objective ended without a user-visible terminal: the inherited wait cleared after the resumed root graph ended, so the durable Goal verdict is preserved but no terminal could be synthesized on this Turn. Preserved binding: program={} objective={} turn={}.",
+                            binding.program_id,
+                            binding.objective_id,
+                            binding.turn_id,
+                        )
+                    }
+                })
+            });
+            if terminal_record == "absent" {
+                if let Some(reason) = resume_partial_reason.as_ref() {
                     if let Err(error) = crate::conversation::turn_terminal_record::publish(
                         services.event_store(),
                         &crate::conversation::turn_terminal_record::TurnTerminalRecord {
                             graph_id: graph_id.clone(),
                             turn_id: turn_id_for_terminal_record.clone(),
-                            answer: reason,
+                            answer: reason.clone(),
                             completion: harness_contract::goal::GoalCompletion::Partial,
                             evidence_refs: Vec::new(),
                             commit_cursor: 0,
@@ -3545,6 +3727,11 @@ where
                     }
                     terminal_record = "recorded:Partial".to_string();
                 }
+            }
+            if let Some(reason) = resume_partial_reason {
+                return Err(RuntimeError::new(format!(
+                    "resumed Objective did not reach a terminal: {reason}; graph={graph_id}; terminal_record={terminal_record}; nodes=[{statuses}]"
+                )));
             }
             return Err(RuntimeError::new(format!(
                 "execution graph produced no terminal turn result; graph={graph_id}; terminal_record={terminal_record}; nodes=[{statuses}]"
@@ -11533,6 +11720,72 @@ mod resume_objective_adoption_tests {
         assert!(resume_action_enforcement(None, false, false, false).is_none());
     }
 
+    fn carrier(status: crate::AgenticTaskStatus, claimed: bool) -> ResumeReviewCarrier {
+        ResumeReviewCarrier {
+            task_id: "task:review-carrier".to_string(),
+            status,
+            claimed,
+        }
+    }
+
+    #[test]
+    fn a_published_unclaimed_review_carrier_keeps_a_resumed_turn_alive() {
+        let published = carrier(crate::AgenticTaskStatus::Published, false);
+        assert_eq!(
+            resume_review_carrier_hold(true, Some(&published), 0, 180_000),
+            ResumeReviewCarrierHold::Hold { claimed: false }
+        );
+        // No review wait, or no live carrier, is ordinary turn exit.
+        assert_eq!(
+            resume_review_carrier_hold(false, Some(&published), 0, 180_000),
+            ResumeReviewCarrierHold::Continue
+        );
+        assert_eq!(
+            resume_review_carrier_hold(true, None, 0, 180_000),
+            ResumeReviewCarrierHold::Continue
+        );
+        // A concluded carrier is not a hold: the review wait itself is gone.
+        let accepted = carrier(crate::AgenticTaskStatus::Accepted, true);
+        assert_eq!(
+            resume_review_carrier_hold(true, Some(&accepted), 0, 180_000),
+            ResumeReviewCarrierHold::Continue
+        );
+    }
+
+    #[test]
+    fn a_claimed_review_carrier_lets_the_resumed_turn_continue_waiting() {
+        let claimed = carrier(crate::AgenticTaskStatus::Claimed, true);
+        assert_eq!(
+            resume_review_carrier_hold(true, Some(&claimed), 30_000, 180_000),
+            ResumeReviewCarrierHold::Hold { claimed: true }
+        );
+        let submitted = carrier(crate::AgenticTaskStatus::Submitted, true);
+        assert_eq!(
+            resume_review_carrier_hold(true, Some(&submitted), 30_000, 180_000),
+            ResumeReviewCarrierHold::Hold { claimed: true }
+        );
+    }
+
+    #[test]
+    fn an_unclaimed_carrier_past_the_window_closes_partial_with_the_cause() {
+        let published = carrier(crate::AgenticTaskStatus::Rework, false);
+        match resume_review_carrier_hold(true, Some(&published), 180_000, 180_000) {
+            ResumeReviewCarrierHold::Partial { reason } => {
+                assert!(reason.contains("task:review-carrier"), "{reason}");
+                assert!(reason.contains("never claimed"), "{reason}");
+                assert!(reason.contains("eligible_members=0"), "{reason}");
+                assert!(reason.contains("partial terminal"), "{reason}");
+            }
+            other => panic!("an unclaimed carrier past the window must close, got {other:?}"),
+        }
+        let claimed = carrier(crate::AgenticTaskStatus::Claimed, true);
+        match resume_review_carrier_hold(true, Some(&claimed), 180_000, 180_000) {
+            ResumeReviewCarrierHold::Partial { reason } => {
+                assert!(reason.contains("claimed but the review did not complete"), "{reason}");
+            }
+            other => panic!("a claimed carrier past the window must close, got {other:?}"),
+        }
+    }
     #[test]
     fn resume_actions_are_reissued_at_most_three_times_before_a_partial_terminal() {
         use harness_contract::agent_action::TASK_PUBLISH_TOOL_ID;

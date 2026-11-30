@@ -6176,3 +6176,43 @@ fn program_resumed_is_not_a_model_action() {
     );
 }
 
+
+#[test]
+fn resumed_program_bounded_projection_accepts_the_audited_open_identity() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-bounded-read",
+            "objective-1",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("resume applies");
+    let stream = program_stream("program-1");
+    let head = service.program_revision("program-1").expect("head");
+    let opened = store
+        .event_by_idempotency_key(&stream, "agentic-program-opened")
+        .expect("opened lookup")
+        .expect("the Program opening is durable");
+    // RESUME-3: the tool batch certified its effects against a bounded Program
+    // read. The opening event still names the pre-resume Turn/root; the bounded
+    // identity check must accept that audited predecessor instead of reporting
+    // `bounded Program identity mismatch` and blocking the batch.
+    let snapshot = service
+        .project_snapshot_bounded(
+            "program-1",
+            head,
+            &opened,
+            None,
+            |after, through| {
+                store.list_stream_after(&stream, after, through, 100, 1024 * 1024)
+            },
+            |error| error.to_string(),
+        )
+        .expect("bounded read accepts the opening identity of a resumed Program");
+    assert_eq!(snapshot.turn_id, "turn-2");
+    assert_eq!(snapshot.root_execution_id.as_deref(), Some("root-execution-2"));
+}

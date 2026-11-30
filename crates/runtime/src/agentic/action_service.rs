@@ -5235,11 +5235,25 @@ impl AgentActionService {
                 )));
             }
         }
+        // The opening event is immutable, but a resumed Program legitimately
+        // advances its Turn/root after it. A bounded read after that transition
+        // must accept the opening identity when it is one of the audited
+        // predecessors; otherwise every tool batch in a resumed Turn blocks as
+        // `bounded Program identity mismatch` (RESUME-3: tools-1 blocked and the
+        // root graph became terminal before the review carrier could be claimed).
+        let opened_turn = opened.payload["turn_id"].as_str().unwrap_or_default();
+        let opened_root = opened.payload["root_execution_id"].as_str();
+        let opened_identity_is_current = snapshot.turn_id == opened_turn
+            && snapshot.root_execution_id.as_deref() == opened_root;
+        let opened_identity_is_resumed_from = snapshot
+            .resumed_from_turns
+            .iter()
+            .zip(snapshot.resumed_from_roots.iter())
+            .any(|(turn, root)| turn == opened_turn && Some(root.as_str()) == opened_root);
         if snapshot.program_id != program_id
             || snapshot.objective_id != opened.payload["objective_id"].as_str().unwrap_or_default()
-            || snapshot.root_execution_id.as_deref() != opened.payload["root_execution_id"].as_str()
+            || !(opened_identity_is_current || opened_identity_is_resumed_from)
             || snapshot.session_id != opened.payload["session_id"].as_str().unwrap_or_default()
-            || snapshot.turn_id != opened.payload["turn_id"].as_str().unwrap_or_default()
         {
             return Err(map_error(AgentActionServiceError::Corrupt(
                 "bounded Program identity mismatch".into(),
