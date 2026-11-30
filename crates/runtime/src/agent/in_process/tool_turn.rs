@@ -459,7 +459,7 @@ pub(super) fn agent_autonomy_checkpoint(
                 "objective": task.objective,
                 "acceptance": task.acceptance,
                 "required_protocol": ["task_submit"],
-                "submission_contract": "Write the complete report as normal response text, then prefer one task_submit with deliverable selecting that report or the latest saved report from this same Task, Agent, and attempt. Use artifact_commit first only for file or multipart deliverables. Submit real evidence and explicit unresolved items; an empty or invalid report selection is still rejected.",
+                "submission_contract": "Write the complete report as normal response text, then prefer one task_submit with deliverable selecting that report or the latest saved report from this same Task, Agent, and attempt. Use artifact_commit first only for file or multipart deliverables. When you commit an artifact as the deliverable, its BODY must contain the deliverable text itself - every fact, `crates/...` path and anchor the acceptance names - not a summary or a pointer: an independent reviewer judges the body (run114 reworked five submissions whose artifact body carried only a summary). Submit real evidence and explicit unresolved items; an empty or invalid report selection is still rejected.",
                 "claim_execution_id": packet.graph_id(),
             }));
         }
