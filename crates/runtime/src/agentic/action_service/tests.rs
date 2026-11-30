@@ -6216,3 +6216,126 @@ fn resumed_program_bounded_projection_accepts_the_audited_open_identity() {
     assert_eq!(snapshot.turn_id, "turn-2");
     assert_eq!(snapshot.root_execution_id.as_deref(), Some("root-execution-2"));
 }
+
+#[test]
+fn a_refused_withdraw_still_consumes_its_committed_program_event() {
+    use harness_contract::agent_action::TaskWithdrawInput;
+
+    let mut program = AgenticProgramProjection::empty("program-tail", "objective-tail");
+    program.session_id = "session-1".into();
+    program.turn_id = "turn-1".into();
+    program.root_execution_id = Some("root-execution-1".into());
+    program.team_count_contract_version = 1;
+    program.objective_summary = "test objective".into();
+    program.model_lease = "test".into();
+    program.permission_ceiling = harness_contract::policy::PermissionMode::ReadOnly;
+    let publish: TaskPublishInput = serde_json::from_value(serde_json::json!({
+        "team_ref": "team-1",
+        "title": "review carrier",
+        "objective": "read and verify the delivered results",
+        "acceptance": "accept only after the reviewer reads every artifact itself",
+        "purpose": "exploration"
+    }))
+    .expect("publish input");
+    let publish_envelope = root_in_turn("turn-1", "publish-tail", AgentAction::TaskPublish(publish.clone()));
+    crate::agentic::work_market::apply_task_publish(
+        &mut program,
+        &publish_envelope,
+        &publish,
+        Some("task:carrier"),
+    );
+    program.revision = 1;
+    {
+        let task = program.tasks.get_mut("task:carrier").expect("carrier");
+        task.status = crate::AgenticTaskStatus::Claimed;
+        task.claimant = Some("agent-reviewer".into());
+        task.claim_execution_id = Some("execution-reviewer".into());
+        task.active_attempts.insert(
+            "execution-reviewer".into(),
+            crate::agentic::AgenticTaskAttemptProjection {
+                execution_id: "execution-reviewer".into(),
+                agent_id: "agent-reviewer".into(),
+                membership_id: "membership:agent-reviewer:team-1".into(),
+                mode: harness_contract::agent_action::AgentAttemptMode::Review,
+                generation: 1,
+            },
+        );
+    }
+    let withdraw: TaskWithdrawInput = serde_json::from_value(serde_json::json!({
+        "task_ref": "task:carrier",
+        "reason_ref": "artifact://why"
+    }))
+    .expect("withdraw input");
+    let withdraw_envelope =
+        root_in_turn("turn-1", "withdraw-tail", AgentAction::TaskWithdraw(withdraw));
+    program
+        .apply_with_round_rule(&withdraw_envelope, None, 2, 1, false, false)
+        .expect("the benign refusal folds without error");
+    // RESUME-4: rs123z committed `task_withdraw` for a Task that a replayed fold
+    // still saw with a live reviewer attempt. The fold refused the withdrawal
+    // but skipped its revision, so every later read failed with
+    // `Program reducer did not consume tail`.
+    assert_eq!(
+        program.revision, 2,
+        "a benign fold refusal must still consume its committed journal event"
+    );
+    assert_eq!(
+        program.tasks["task:carrier"].status,
+        crate::AgenticTaskStatus::Claimed,
+        "the refused withdrawal must not change the Task"
+    );
+    assert!(program
+        .program_warnings
+        .iter()
+        .any(|warning| warning.contains("task_withdraw_refused")));
+}
+
+#[test]
+fn an_agent_actor_program_load_after_resume_consumes_the_program_tail() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-load",
+            "objective-1",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("resume applies");
+    // A later Runtime writer commits one more Program event after the resume.
+    let stream = program_stream("program-1");
+    let head = store.stream_revision(&stream).expect("head");
+    store
+        .append_transaction(crate::AppendTransactionRequest {
+            transaction_id: "resume-load-tail".into(),
+            expected_streams: vec![crate::ExpectedStreamRevision {
+                stream_id: stream.clone(),
+                expected_revision: head,
+            }],
+            events: vec![crate::RuntimeTransactionEventInput {
+                event: crate::RuntimeEventInput {
+                    stream_id: stream.clone(),
+                    scope: crate::RuntimeEventScope::Program,
+                    kind: "agentic.audit.tail".into(),
+                    status: Some("recorded".into()),
+                    actor: Some("runtime.program-supervisor".into()),
+                    refs: Vec::new(),
+                    payload: serde_json::json!({"note": "tail after resume"}),
+                },
+                idempotency_key: Some("resume-load-tail".into()),
+                schema_version: 1,
+            }],
+        })
+        .expect("tail append");
+    // This is the Program load `resolve_agent_action_actor` performs for an Agent
+    // actor. It must consume the whole tail and keep the resumed Turn/root.
+    let loaded = service
+        .project_if_exists("program-1")
+        .expect("the agent-actor Program load consumes the tail")
+        .expect("Program exists");
+    assert_eq!(loaded.turn_id, "turn-2");
+    assert_eq!(loaded.root_execution_id.as_deref(), Some("root-execution-2"));
+    assert_eq!(loaded.revision, head + 1);
+}

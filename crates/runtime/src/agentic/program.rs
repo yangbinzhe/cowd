@@ -260,6 +260,10 @@ impl AgenticProgramProjection {
                         "task_claim_refused:{}: an exploration carrier must be claimed by a distinct admitted Agent; the root's own review is refused as unverified",
                         input.task_ref
                     ));
+                    // The action event is already durable: a benign refusal in the
+                    // fold must still consume its revision, or every later read
+                    // fails with "Program reducer did not consume tail".
+                    self.revision = revision;
                     return Ok(());
                 }
                 super::work_market::apply_task_claim(self, envelope, input, applied_at_ms)
@@ -288,6 +292,13 @@ impl AgenticProgramProjection {
                         "task_withdraw_refused:{}: the Task still has a live attempt; let it submit or fail first, then withdraw",
                         input.task_ref
                     ));
+                    // Same contract as the claim refusal: the journal event is
+                    // committed, so the fold must consume it even when the effect
+                    // is a visible no-op. RESUME-4: a resume turn withdrew a Task
+                    // with a live reviewer attempt, the fold skipped its revision,
+                    // and the next agent-actor Program load failed with
+                    // "Program reducer did not consume tail".
+                    self.revision = revision;
                     return Ok(());
                 }
                 super::work_market::apply_task_withdraw(self, envelope, input)
