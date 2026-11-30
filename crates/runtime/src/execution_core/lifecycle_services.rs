@@ -257,8 +257,14 @@ impl RuntimeServices {
             let projection = actions
                 .project(program_id)
                 .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?;
+            // A fresh gateway has no attached client, so every Session looks
+            // excluded and a resumed copy of a waiting run is never driven
+            // (RESUME-1/2: the copy only requeued an agent). COWD_RESUME_DRIVE
+            // explicitly opts into driving those waits for evaluation copies;
+            // explicitly excluded sessions still stay deferred.
+            let drive_excluded = std::env::var("COWD_RESUME_DRIVE").is_ok_and(|value| value == "1");
             if excluded_sessions.contains(&projection.session_id)
-                || actions.recovery_session_is_excluded(&projection.session_id)
+                || (!drive_excluded && actions.recovery_session_is_excluded(&projection.session_id))
             {
                 continue;
             }
