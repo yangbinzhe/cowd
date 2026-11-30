@@ -1814,9 +1814,29 @@ where
                 state.consecutive_unverified_model_steps,
                 made_progress,
             );
+            // A Program that owes only its completion request must not be closed
+            // by a clean-terminal synthesis: run126 accepted 3/3 and then
+            // synthesized a partial terminal, so the Objective never asked to
+            // complete (`completion_request=false`, turn over at 20 minutes).
+            // Hand the model the one tool that can clear the gap instead.
+            let exit_owed_now = super::root_agentic_program_projection(
+                self.services.as_ref(),
+                &state.session_id,
+                &state.turn_id,
+            )
+            .is_some_and(|program| program_owes_only_exit(&program));
+            if exit_owed_now && !action_channel_required {
+                state.force_tool_allowlist_next_model =
+                    Some(["objective_complete_request".to_string()].into_iter().collect());
+                state
+                    .pending_next_model_context
+                    .push(super::objective_exit_requirement_instruction(0));
+            }
             let mut clean_terminal_synthesis =
                 std::mem::take(&mut state.clean_terminal_synthesis_next)
-                    && !action_channel_required && forced_terminal_presentation_ready;
+                    && !action_channel_required
+                    && forced_terminal_presentation_ready
+                    && !exit_owed_now;
             if !pending_disposition_inputs.is_empty() {
                 // A terminal candidate produced for the pre-update topology is
                 // stale. Discard it and let the post-disposition graph decide
@@ -1825,6 +1845,7 @@ where
                 state.clean_terminal_synthesis_attempted = false;
             }
             if !action_channel_required
+                && !exit_owed_now
                 && forced_terminal_presentation_ready
                 && !clean_terminal_synthesis
                 && !state.clean_terminal_synthesis_attempted
