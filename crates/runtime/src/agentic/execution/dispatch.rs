@@ -1616,6 +1616,43 @@ impl RuntimeServices {
                     }
                 }
             }
+            // A Goal parked in `completion_waiting` owes a review that no Task
+            // dispatch can produce. Startup used to reconcile Tasks only, so a
+            // resumed gateway left the waiting Objective undriven forever
+            // (run118 copies: only `agent.requeued_recovery` appeared). Wake it;
+            // a Session owner that is not live defers instead of failing boot.
+            if let Some(root) = snapshot.root_execution_id.as_deref() {
+                let goal_id = format!("goal:{root}");
+                let waiting = self
+                    .goal_store()
+                    .projection(&goal_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|goal| goal.goal.waiting.map(|wait| wait.reason))
+                    .is_some();
+                if waiting {
+                    match crate::execution_core::graph::executors::resolve_agentic_program_wait(
+                        program_id,
+                        &self.agent_action_service(),
+                        self.graph_state_store(),
+                        self.execution_supervisor().as_ref(),
+                        true,
+                    )
+                    .await
+                    {
+                        Ok(released) => tracing::info!(
+                            program = %program_id,
+                            released,
+                            "startup drove a waiting Goal"
+                        ),
+                        Err(error) => tracing::warn!(
+                            program = %program_id,
+                            %error,
+                            "startup could not drive a waiting Goal; it stays durable for the owner's next turn"
+                        ),
+                    }
+                }
+            }
         }
         if !failures.is_empty() {
             return Err(format!(
