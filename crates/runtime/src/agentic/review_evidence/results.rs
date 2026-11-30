@@ -4965,6 +4965,13 @@ fn authenticate_effect_receipt(
             node.strip_prefix(packet.graph_id())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
         })
+        // A ROOT effect carries no parent execution: the root graph itself is
+        // the owner. The delegated-child shape applies only to child packets,
+        // and demanding it from a root packet refused a valid root result
+        // (run122: `result effect receipt does not belong to its original
+        // physical producer` blocked the only objective_review attempt).
+        && !(primary.payload["replay"]["parent_execution"].is_null()
+            && packet.graph_id().starts_with("session-ingress-graph:"))
     {
         Some("parent_execution_node")
     } else if !event.refs.iter().any(|reference| {
