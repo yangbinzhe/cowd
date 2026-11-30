@@ -4924,39 +4924,61 @@ fn authenticate_effect_receipt(
             "result effect scope/classifier disagrees with its original admitted descriptor".into(),
         );
     }
-    if event.actor.as_deref() != Some("governed_tool")
-        || event.scope != crate::RuntimeEventScope::ExecutionNode
-        || primary.actor != event.actor
-        || primary.scope != event.scope
-        || primary.kind != "execution.effect.receipt"
-        || primary.transaction_id != event.transaction_id
-        || primary.commit_cursor != event.commit_cursor
-        || primary.payload["outcome"] != event.payload["outcome"]
-        || primary.payload["outcome"]["status"] != "executed"
-        || primary.payload["outcome"]["error"].as_str().is_some()
-        || primary.payload["replay"]["session_id"].as_str() != Some(packet.session_id())
-        // The effect receipt must come from the producer's own graph. It need
-        // not name the packet's dispatch node: a tool batch runs in a child
-        // node of that graph (a live `objective_review` failed six times
-        // because `parent_execution.node_id` is the `:N:tools-1` batch node
-        // while the packet names the agent node). Graph prefix + the packet's
-        // session/attempt bindings still identify one physical execution, and
-        // per-node authentication is already enforced by the store.
-        || !primary.payload["replay"]["parent_execution"]["node_id"]
-            .as_str()
-            .is_some_and(|node| {
-                node.strip_prefix(packet.graph_id())
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
-            })
-        || !event.refs.iter().any(|reference| {
-            reference.kind == "agent_attempt" && reference.id == packet.attempt.to_string()
+    // Chapter 83: when this fence refuses, record WHICH clause disagreed. The
+    // same refusal has cost several live runs without naming the clause.
+    let clause_failure = if event.actor.as_deref() != Some("governed_tool") {
+        Some("actor")
+    } else if event.scope != crate::RuntimeEventScope::ExecutionNode {
+        Some("scope")
+    } else if primary.actor != event.actor {
+        Some("primary_actor")
+    } else if primary.scope != event.scope {
+        Some("primary_scope")
+    } else if primary.kind != "execution.effect.receipt" {
+        Some("primary_kind")
+    } else if primary.transaction_id != event.transaction_id {
+        Some("primary_transaction")
+    } else if primary.commit_cursor != event.commit_cursor {
+        Some("primary_cursor")
+    } else if primary.payload["outcome"] != event.payload["outcome"] {
+        Some("outcome")
+    } else if primary.payload["outcome"]["status"] != "executed" {
+        Some("outcome_status")
+    } else if primary.payload["outcome"]["error"].as_str().is_some() {
+        Some("outcome_error")
+    } else if primary.payload["replay"]["session_id"].as_str() != Some(packet.session_id()) {
+        Some("replay_session")
+    } else if !primary.payload["replay"]["parent_execution"]["node_id"]
+        .as_str()
+        .is_some_and(|node| {
+            node.strip_prefix(packet.graph_id())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
         })
-        || primary.payload["resolved_effect_scope"] != event.payload["resolved_effect_scope"]
     {
+        Some("parent_execution_node")
+    } else if !event.refs.iter().any(|reference| {
+        reference.kind == "agent_attempt" && reference.id == packet.attempt.to_string()
+    }) {
+        Some("agent_attempt_ref")
+    } else if primary.payload["resolved_effect_scope"] != event.payload["resolved_effect_scope"] {
+        Some("resolved_effect_scope")
+    } else {
+        None
+    };
+    if let Some(clause) = clause_failure {
+        tracing::warn!(
+            target: "cowd::review::producer_check",
+            clause,
+            packet_graph = packet.graph_id(),
+            packet_attempt = packet.attempt,
+            parent_node = primary.payload["replay"]["parent_execution"]["node_id"].as_str().unwrap_or("-"),
+            "result effect receipt does not belong to its original physical producer"
+        );
         return Err(
             "result effect receipt does not belong to its original physical producer".into(),
         );
     }
+
     let descriptor: ToolEffectDescriptor = serde_json::from_value(intent.payload["effect"].clone())
         .map_err(|_| "effect admitted descriptor is invalid")?;
     if primary.payload["replay"]["invocation"]["effect"] != intent.payload["effect"]
