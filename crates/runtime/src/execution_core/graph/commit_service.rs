@@ -2601,6 +2601,25 @@ mod scope_commit_tests {
     }
 
     #[test]
+    #[test]
+    fn root_scoped_proof_children_have_no_delegated_parent() {
+        use harness_contract::execution_graph::ExecutionParentBinding;
+        assert!(crate::ExecutionCommitService::proof_child_is_root_scoped(None, None));
+        let parent = ExecutionParentBinding {
+            execution_id: "graph".into(),
+            node_id: "node".into(),
+        };
+        assert!(!crate::ExecutionCommitService::proof_child_is_root_scoped(
+            Some(&parent),
+            Some(1)
+        ));
+        assert!(!crate::ExecutionCommitService::proof_child_is_root_scoped(
+            Some(&parent),
+            None
+        ));
+        assert!(!crate::ExecutionCommitService::proof_child_is_root_scoped(None, Some(1)));
+    }
+
     fn original_write_intent_authenticates_proof_child_sequence() {
         let (store, service, graph, _root, _owner) = root_fixture();
         let workspace = tempfile::tempdir().unwrap();
@@ -6808,6 +6827,16 @@ impl ExecutionCommitService {
         Ok(())
     }
 
+    /// A request with neither a delegated parent nor an attempt is a root-scoped
+    /// call: its custody is authenticated by the root effect owner path, not by a
+    /// child receipt stream.
+    pub(crate) fn proof_child_is_root_scoped(
+        parent: Option<&harness_contract::execution_graph::ExecutionParentBinding>,
+        attempt: Option<u32>,
+    ) -> bool {
+        parent.is_none() && attempt.is_none()
+    }
+
     pub(crate) fn validate_proof_bound_tool_request(
         request: &crate::RuntimeToolExecutionRequest,
         primary: &crate::DurableRuntimeEvent,
@@ -6818,6 +6847,18 @@ impl ExecutionCommitService {
                 "proof child does not match its original admitted tool request".into(),
             )
         };
+        // A ROOT-scoped request carries no delegated parent: its custody is
+        // authenticated by the root effect owner path, not by a child receipt
+        // stream. ObjectiveReview of a root-produced synthesis legitimately
+        // cites such reads (run118: `proof child does not match its original
+        // admitted tool request` with no fields was exactly this shape), and
+        // demanding a delegated parent here refused a valid root input.
+        if Self::proof_child_is_root_scoped(
+            request.parent_execution.as_ref(),
+            request.parent_execution_attempt,
+        ) {
+            return Ok(());
+        }
         // Name WHAT is missing: the plain denial cost several live runs, because
         // "proof child does not match" never said whether the request was a root
         // call, a direct call, or a delegated call without an attempt.
