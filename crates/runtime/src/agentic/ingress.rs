@@ -1657,8 +1657,15 @@ impl RuntimeServices {
         turn_id: &str,
         root_execution_id: &str,
     ) -> Result<Option<(&'static str, String)>, String> {
-        let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
-        let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+        let resume = self.resume_binding_for_turn(session_id, turn_id)?;
+        let objective_id = resume.as_ref().map_or_else(
+            || harness_contract::agent_action::root_objective_id(session_id, turn_id),
+            |binding| binding.objective_id.clone(),
+        );
+        let program_id = resume.as_ref().map_or_else(
+            || harness_contract::agent_action::program_id_for_objective(&objective_id),
+            |binding| binding.program_id.clone(),
+        );
         let Some(program) = self
             .agent_action_service()
             .project_if_exists(&program_id)
@@ -1914,8 +1921,13 @@ pub fn agentic_program_completion_gap(
     session_id: &str,
     turn_id: &str,
 ) -> Option<String> {
-    let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
-    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+    let program_id = match services.resume_binding_for_turn(session_id, turn_id) {
+        Ok(Some(binding)) => binding.program_id,
+        Ok(None) => harness_contract::agent_action::program_id_for_objective(
+            &harness_contract::agent_action::root_objective_id(session_id, turn_id),
+        ),
+        Err(error) => return Some(format!("completion_assessment_unknown:{error}")),
+    };
     let program = match services
         .agent_action_service()
         .project_if_exists(&program_id)

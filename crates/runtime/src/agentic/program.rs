@@ -50,6 +50,17 @@ pub struct AgenticProgramProjection {
     pub model_lease: String,
     pub permission_ceiling: harness_contract::policy::PermissionMode,
     pub resource_scopes: Vec<String>,
+    /// Turns this Program was resumed from by `program_resumed` actions, in
+    /// order. It is derived from the durable Program journal and exists for
+    /// audit: the applied action event is the authoritative record, this field
+    /// is what a projection reader sees without replaying the stream.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resumed_from_turns: Vec<String>,
+    /// Execution graphs those resumed Turns executed under, index-aligned with
+    /// `resumed_from_turns`. A crash between the resume action and its lookup
+    /// record can still recover the original Goal binding from here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resumed_from_roots: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<AgenticProgramContinuation>,
     pub revision: u64,
@@ -161,6 +172,8 @@ impl AgenticProgramProjection {
             model_lease: "default".to_string(),
             permission_ceiling: harness_contract::policy::PermissionMode::ReadOnly,
             resource_scopes: Vec::new(),
+            resumed_from_turns: Vec::new(),
+            resumed_from_roots: Vec::new(),
             continuation: None,
             revision: 0,
             status: AgenticProgramStatus::Open,
@@ -324,9 +337,58 @@ impl AgenticProgramProjection {
             AgentAction::ObjectiveCompleteRequest(input) => {
                 super::supervision::apply_completion_request(self, envelope, input, revision)
             }
+            AgentAction::ProgramResumed(input) => {
+                self.apply_program_resumed(envelope, input)?;
+            }
         }
         super::roster::reconcile_lifecycle(self);
         self.revision = revision;
+        Ok(())
+    }
+
+    /// Fold one `program_resumed` action into the projection.
+    ///
+    /// The program keeps its Objective and Program identity; only the Turn it
+    /// is currently executing and the execution graph that owns that Turn
+    /// advance. Identity mismatches are refused instead of repaired, and a
+    /// repeat of the resume that is already in force is a no-op: the durable
+    /// action journal, not this fold, decides whether the action happened.
+    fn apply_program_resumed(
+        &mut self,
+        envelope: &AgentActionEnvelope,
+        input: &harness_contract::agent_action::ProgramResumedInput,
+    ) -> Result<(), &'static str> {
+        if input.objective_id != self.objective_id {
+            return Err("program_resumed_objective_mismatch");
+        }
+        if input.program_id != self.program_id {
+            return Err("program_resumed_program_mismatch");
+        }
+        if envelope.actor.session_id != self.session_id {
+            return Err("program_resumed_session_mismatch");
+        }
+        if input.turn_id == self.turn_id {
+            // Already resumed onto this exact Turn. The same durable action is
+            // replayed by a journal rebuild; a second executor of it is a no-op.
+            return if self.root_execution_id.as_deref()
+                == Some(input.root_execution_id.as_str())
+            {
+                Ok(())
+            } else {
+                Err("program_resumed_root_conflict")
+            };
+        }
+        if input.from_turn_id != self.turn_id {
+            return Err("program_resumed_from_turn_mismatch");
+        }
+        self.resumed_from_turns.push(self.turn_id.clone());
+        self.resumed_from_roots.push(
+            self.root_execution_id
+                .clone()
+                .unwrap_or_default(),
+        );
+        self.turn_id.clone_from(&input.turn_id);
+        self.root_execution_id = Some(input.root_execution_id.clone());
         Ok(())
     }
 

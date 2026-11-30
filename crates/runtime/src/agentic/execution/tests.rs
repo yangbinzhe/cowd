@@ -2217,3 +2217,7 @@ async fn tool_contract_milestone_persists_once_and_reports_conflicting_writes() 
         .iter()
         .any(|tool| tool == "web_search"));
 }
+
+#[cfg(test)]
+#[path = "sim_chain_tests.rs"]
+mod sim_chain_tests;

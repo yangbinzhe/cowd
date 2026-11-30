@@ -204,6 +204,7 @@ pub use agentic::{
     AgenticMembershipLifecycle, AgenticMembershipProjection, AgenticObjectiveVerdictProjection,
     AgenticProgramProjection, AgenticProgramStatus, AgenticTaskProjection, AgenticTaskRetirement,
     AgenticTaskStatus, AgenticTeamLifecycle, AgenticTeamProjection, AgenticTopicEntryProjection,
+    ProgramResumeBinding,
 };
 pub use definition_registry::AgentDefinitionDraftReceipt;
 #[path = "tooling/bound_tool_batch.rs"]

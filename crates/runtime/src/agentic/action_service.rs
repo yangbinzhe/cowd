@@ -3268,6 +3268,25 @@ impl AgentActionService {
         }).map_err(AgentActionServiceError::EventStore)?
     }
 
+    /// Apply the one Runtime-lifecycle resume that moves a Program onto a new
+    /// Turn and execution graph.
+    ///
+    /// This is not reachable from the model: `apply_with_root_owner` refuses a
+    /// `program_resumed` action unless it arrives through this internal owner.
+    pub(crate) fn apply_runtime_program_resumed(
+        &self,
+        envelope: &AgentActionEnvelope,
+    ) -> Result<AgentActionObservation, AgentActionServiceError> {
+        if !matches!(&envelope.action, AgentAction::ProgramResumed(_))
+            || envelope.actor.original_execution.is_some()
+        {
+            return Err(AgentActionServiceError::Corrupt(
+                "invalid Runtime program resume".into(),
+            ));
+        }
+        self.apply_with_root_owner(envelope, false, true, None)
+    }
+
     pub(super) fn apply_runtime_supervisor(
         &self,
         envelope: &AgentActionEnvelope,
@@ -3327,6 +3346,17 @@ impl AgentActionService {
     ) -> Result<AgentActionObservation, AgentActionServiceError> {
         if let Err(error) = envelope.validate() {
             return Ok(rejected(envelope, 0, "invalid_action", &error.to_string()));
+        }
+        // `program_resumed` is a Runtime lifecycle action with its own entry
+        // (`apply_runtime_program_resumed`). No model-facing path may move a
+        // Program onto a new Turn, so the generic apply refuses it.
+        if matches!(&envelope.action, AgentAction::ProgramResumed(_)) && !internal_supervisor {
+            return Ok(rejected(
+                envelope,
+                0,
+                "internal_action_requires_runtime_owner",
+                "program_resumed is a Runtime-lifecycle action; it cannot be submitted as a model action",
+            ));
         }
         // While the Objective waits on the original-intent review, every new
         // result moves the coverage target the reviewer must reach. run45
@@ -3708,13 +3738,32 @@ impl AgentActionService {
         let bad = |message: &str| AgentActionServiceError::Corrupt(message.into());
         let lineage = graph.lineage.as_ref().ok_or_else(|| bad("actor graph lineage missing"))?;
         if node.kind != ExecutionNodeKind::AgentTask {
-            let objective = harness_contract::agent_action::root_objective_id(&lineage.session_id, &lineage.turn_id);
+            // A resumed Turn authenticates against the Objective its durable
+            // Resume Objective binding names, never the Turn-derived hash.
+            let resume_objective = crate::agentic::resume::for_turn(
+                &self.store,
+                &lineage.session_id,
+                &lineage.turn_id,
+            )
+            .map_err(AgentActionServiceError::Corrupt)?;
+            let (objective, program) = match resume_objective {
+                Some(binding) => (binding.objective_id, binding.program_id),
+                None => {
+                    let objective = harness_contract::agent_action::root_objective_id(
+                        &lineage.session_id,
+                        &lineage.turn_id,
+                    );
+                    let program =
+                        harness_contract::agent_action::program_id_for_objective(&objective);
+                    (objective, program)
+                }
+            };
             if graph.parent_execution.is_some() || actor.kind != AgentActorKind::Root
                 || actor.actor_id != format!("root:{}", lineage.session_id)
                 || actor.agent_id.is_some() || actor.team_id.is_some()
                 || actor.root_execution_id.as_deref() != Some(graph.id.as_str())
                 || actor.objective_id != objective
-                || actor.program_id != harness_contract::agent_action::program_id_for_objective(&objective)
+                || actor.program_id != program
             {
                 return Err(bad("root actor physical owner mismatch"));
             }
@@ -4053,9 +4102,15 @@ impl AgentActionService {
                 "the Program is bound to a different Objective",
             ));
         }
+        // A resume is the one action whose Turn and root execution graph are
+        // *ahead* of the projection it commits: it is the durable transition
+        // that moves them. Its own input carries the same identity, and
+        // `validate_transition` refuses a stale `from_turn_id` before commit.
+        let program_resumed = matches!(&envelope.action, AgentAction::ProgramResumed(_));
         if projection.session_id != envelope.actor.session_id
-            || projection.turn_id != envelope.actor.turn_id
-            || projection.root_execution_id != envelope.actor.root_execution_id
+            || (!program_resumed && projection.turn_id != envelope.actor.turn_id)
+            || (!program_resumed
+                && projection.root_execution_id != envelope.actor.root_execution_id)
             || projection.required_team_count != envelope.actor.required_team_count
             || projection.objective_summary != envelope.actor.objective_summary
             || projection.model_lease != envelope.actor.model_lease

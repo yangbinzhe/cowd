@@ -4106,6 +4106,151 @@ impl RuntimeServices {
         self.agentic_actions.clone()
     }
 
+    /// The durable Resume Objective binding for one `(session, turn)`, if that
+    /// turn was created by `POST /api/runtime/objectives/{id}/resume`.
+    pub fn resume_binding_for_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<crate::ProgramResumeBinding>, String> {
+        crate::agentic::resume::for_turn(&self.event_store, session_id, turn_id)
+    }
+
+    /// Resume an existing Objective Program onto a new Turn and execution graph.
+    ///
+    /// The Program keeps its Objective, Tasks, artifacts and Goal; only the
+    /// Turn/graph binding advances. The applied `program_resumed` action is
+    /// the Program-journal fact, and the `(session, turn)` lookup record lets
+    /// the new Turn's Host adopt that Program before its first model step.
+    /// A retry of the same `(objective, turn, graph)` is idempotent.
+    pub fn resume_objective_program(
+        &self,
+        objective_id: &str,
+        session_id: &str,
+        turn_id: &str,
+        root_execution_id: &str,
+    ) -> Result<crate::ProgramResumeBinding, String> {
+        if let Some(existing) = self.resume_binding_for_turn(session_id, turn_id)? {
+            return if existing.objective_id == objective_id
+                && existing.root_execution_id == root_execution_id
+            {
+                Ok(existing)
+            } else {
+                Err("program_resumed_binding_conflict".into())
+            };
+        }
+        let program_id = harness_contract::agent_action::program_id_for_objective(objective_id);
+        let program = self
+            .agent_action_service()
+            .project_if_exists(&program_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "program_not_found".to_string())?;
+        if program.objective_id != objective_id {
+            return Err("program_resumed_objective_mismatch".into());
+        }
+        if program.session_id != session_id {
+            return Err("program_resumed_session_mismatch".into());
+        }
+        if !matches!(
+            program.status,
+            crate::AgenticProgramStatus::Open | crate::AgenticProgramStatus::CompletionRequested
+        ) {
+            return Err(format!(
+                "program_not_resumable:{:?}",
+                program.status
+            ));
+        }
+        // A previous attempt may have committed the resume action and died
+        // before its lookup record. The Program journal is then the truth, and
+        // the audit trails it carries name the original Turn and graph.
+        let already_resumed = program.turn_id == turn_id
+            && program.root_execution_id.as_deref() == Some(root_execution_id);
+        let (from_turn_id, from_root_execution_id) = if already_resumed {
+            let from_turn = program
+                .resumed_from_turns
+                .last()
+                .cloned()
+                .ok_or_else(|| "program_resumed_from_turn_unknown".to_string())?;
+            let from_root = program
+                .resumed_from_roots
+                .last()
+                .cloned()
+                .filter(|root| !root.trim().is_empty())
+                .ok_or_else(|| "program_resumed_from_root_unknown".to_string())?;
+            (from_turn, from_root)
+        } else {
+            (
+                program.turn_id.clone(),
+                program
+                    .root_execution_id
+                    .clone()
+                    .ok_or_else(|| "program_resumed_root_missing".to_string())?,
+            )
+        };
+        if !already_resumed {
+            let envelope = harness_contract::agent_action::AgentActionEnvelope {
+                action_id: format!("program-resumed:{program_id}:{from_turn_id}"),
+                actor: harness_contract::agent_action::AgentActorBinding {
+                    original_execution: None,
+                    objective_id: objective_id.to_string(),
+                    program_id: program_id.clone(),
+                    session_id: session_id.to_string(),
+                    turn_id: turn_id.to_string(),
+                    root_execution_id: Some(root_execution_id.to_string()),
+                    required_team_count: program.required_team_count,
+                    exact_team_count: program.exact_team_count,
+                    objective_summary: program.objective_summary.clone(),
+                    model_lease: program.model_lease.clone(),
+                    permission_ceiling: Some(program.permission_ceiling),
+                    resource_scopes: program.resource_scopes.clone(),
+                    actor_id: "runtime.program-supervisor".to_string(),
+                    kind: harness_contract::agent_action::AgentActorKind::Supervisor,
+                    execution_id: None,
+                    team_id: None,
+                    agent_id: None,
+                },
+                expected_revision: Some(program.revision),
+                action: harness_contract::agent_action::AgentAction::ProgramResumed(
+                    harness_contract::agent_action::ProgramResumedInput {
+                        objective_id: objective_id.to_string(),
+                        program_id: program_id.clone(),
+                        root_execution_id: root_execution_id.to_string(),
+                        from_turn_id: from_turn_id.clone(),
+                        turn_id: turn_id.to_string(),
+                    },
+                ),
+            };
+            self.agent_action_service()
+                .apply_runtime_program_resumed(&envelope)
+                .map_err(|error| error.to_string())?;
+        }
+        // A concurrent resume of the same waiting Objective may have committed
+        // first (the replay returns its observation without moving the Program).
+        // The Program journal is the truth: this call only proceeds when it is the
+        // one that actually owns the new Turn/graph.
+        let resumed = self
+            .agent_action_service()
+            .project(&program_id)
+            .map_err(|error| error.to_string())?;
+        if resumed.turn_id != turn_id
+            || resumed.root_execution_id.as_deref() != Some(root_execution_id)
+        {
+            return Err("program_resumed_by_concurrent_actor".into());
+        }
+        let binding = crate::ProgramResumeBinding {
+            session_id: session_id.to_string(),
+            program_id,
+            objective_id: objective_id.to_string(),
+            from_turn_id,
+            from_root_execution_id: from_root_execution_id.clone(),
+            from_goal_id: format!("goal:{from_root_execution_id}"),
+            turn_id: turn_id.to_string(),
+            root_execution_id: root_execution_id.to_string(),
+        };
+        crate::agentic::resume::record(&self.event_store, &binding)?;
+        Ok(binding)
+    }
+
     /// Ask the sole ObjectiveSupervisor to reduce one durable Agentic
     /// completion request, then bind its GoalStore terminal back to Program.
     /// Model/Gateway callers cannot supply or infer the verdict.
@@ -4224,12 +4369,29 @@ impl RuntimeServices {
                 .lineage
                 .as_ref()
                 .ok_or_else(|| "agent_actor_root_graph_has_no_lineage".to_string())?;
-            let objective_id = harness_contract::agent_action::root_objective_id(
-                &lineage.session_id,
-                &lineage.turn_id,
-            );
-            let program_id =
-                harness_contract::agent_action::program_id_for_objective(&objective_id);
+            // A resumed Turn belongs to the Program its durable Resume Objective
+            // binding names, not to sha256(session|turn). The binding is the
+            // authority; the caller-built trusted root may only know the
+            // Turn-derived identity, so it is corrected here before validation.
+            let resume = self
+                .resume_binding_for_turn(&lineage.session_id, &lineage.turn_id)
+                .map_err(|error| format!("agent_actor_resume_binding_failed:{error}"))?;
+            let (objective_id, program_id) = match resume {
+                Some(binding) => {
+                    root.objective_id.clone_from(&binding.objective_id);
+                    root.program_id.clone_from(&binding.program_id);
+                    (binding.objective_id, binding.program_id)
+                }
+                None => {
+                    let objective_id = harness_contract::agent_action::root_objective_id(
+                        &lineage.session_id,
+                        &lineage.turn_id,
+                    );
+                    let program_id =
+                        harness_contract::agent_action::program_id_for_objective(&objective_id);
+                    (objective_id, program_id)
+                }
+            };
             if graph.parent_execution.is_some()
                 || root.kind != harness_contract::agent_action::AgentActorKind::Root
                 || root.session_id != lineage.session_id

@@ -29,6 +29,10 @@ pub const OBJECTIVE_REVIEW_TOOL_ID: &str = "objective_review";
 pub const TASK_WITHDRAW_TOOL_ID: &str = "task_withdraw";
 pub const MEMBERSHIP_UPDATE_TOOL_ID: &str = "membership_update";
 pub const TEAM_UPDATE_TOOL_ID: &str = "team_update";
+/// Internal Program lifecycle action. It is deliberately absent from
+/// AGENT_ACTION_TOOL_IDS: only Runtime may resume a Program onto a new
+/// Turn, never the model.
+pub const PROGRAM_RESUMED_ACTION_KIND: &str = "program_resumed";
 
 pub const AGENT_ACTION_TOOL_IDS: &[&str] = &[
     STATE_INSPECT_TOOL_ID,
@@ -566,6 +570,25 @@ pub struct ObjectiveCompleteRequestInput {
     pub recommended_next_actions: Vec<String>,
 }
 
+/// Runtime-only resume of one existing Objective Program onto a fresh Turn.
+///
+/// The identity fields are semantic facts the Program projection re-checks:
+/// the Objective and Program must be the ones the caller names, the previous
+/// Turn must be the Program's current Turn, and the new Turn must be non-empty
+/// and different. The action is idempotent by `(program_id, from_turn_id)`, so
+/// a retried wake of the same waiting Objective cannot move the Program twice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramResumedInput {
+    pub objective_id: String,
+    pub program_id: String,
+    /// Execution graph that owns the resumed Turn. The Program and its Goal
+    /// rebind to this graph so every later turn-scoped lookup authenticates.
+    pub root_execution_id: String,
+    pub from_turn_id: String,
+    pub turn_id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentActorKind {
@@ -647,6 +670,8 @@ pub enum AgentAction {
     MembershipUpdate(MembershipUpdateInput),
     TeamUpdate(TeamUpdateInput),
     ObjectiveCompleteRequest(ObjectiveCompleteRequestInput),
+    /// Runtime resumed an existing Objective Program onto a new Turn.
+    ProgramResumed(ProgramResumedInput),
 }
 
 /// Describes the effect of an action; this is not an authorization grant.
@@ -668,7 +693,7 @@ impl AgentAction {
             | Self::TaskWithdraw(_) | Self::TaskAttemptDispatch(_) | Self::TaskAttemptFail(_)
             | Self::TaskReview(_) | Self::MessagePublish(_) | Self::ObjectiveUpdate(_)
             | Self::ObjectiveReview(_) | Self::MembershipUpdate(_) | Self::TeamUpdate(_)
-            | Self::ObjectiveCompleteRequest(_) => EffectClass::ProgramState,
+            | Self::ObjectiveCompleteRequest(_) | Self::ProgramResumed(_) => EffectClass::ProgramState,
         }
     }
 
@@ -706,6 +731,7 @@ impl AgentAction {
             Self::MembershipUpdate(_) => MEMBERSHIP_UPDATE_TOOL_ID,
             Self::TeamUpdate(_) => TEAM_UPDATE_TOOL_ID,
             Self::ObjectiveCompleteRequest(_) => OBJECTIVE_COMPLETE_REQUEST_TOOL_ID,
+            Self::ProgramResumed(_) => PROGRAM_RESUMED_ACTION_KIND,
         }
     }
 
@@ -989,6 +1015,18 @@ impl AgentAction {
                 unique_nonempty("evidence_refs", &input.evidence_refs)?;
                 unique_nonempty("unresolved", &input.unresolved)?;
             }
+            Self::ProgramResumed(input) => {
+                required("objective_id", &input.objective_id)?;
+                required("program_id", &input.program_id)?;
+                required("root_execution_id", &input.root_execution_id)?;
+                required("from_turn_id", &input.from_turn_id)?;
+                required("turn_id", &input.turn_id)?;
+                if input.turn_id == input.from_turn_id {
+                    return Err(AgentActionValidationError::Rejected(
+                        PROGRAM_RESUMED_TURN_RULE,
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -1119,7 +1157,8 @@ impl MemberAttemptFold {
             | AgentAction::TaskWithdraw(_) | AgentAction::TaskAttemptDispatch(_)
             | AgentAction::ArtifactCommit(_) | AgentAction::ObjectiveUpdate(_)
             | AgentAction::ObjectiveReview(_) | AgentAction::MembershipUpdate(_)
-            | AgentAction::TeamUpdate(_) | AgentAction::ObjectiveCompleteRequest(_) => None,
+            | AgentAction::TeamUpdate(_) | AgentAction::ObjectiveCompleteRequest(_)
+            | AgentAction::ProgramResumed(_) => None,
         };
         if let Some(attempt) = self.attempts.get_mut(execution_id) {
             if task_ref != Some(attempt.task_ref.as_str()) {
@@ -1300,6 +1339,12 @@ pub const OBJECTIVE_EVOLVE_RULE: &str = "operations `replace` and `retire` requi
 /// has to point at the reviewed artifact that says so.
 pub const OBJECTIVE_COMPLETE_RESULT_RULE: &str = "`result_refs` must name at least one reviewed artifact reference returned by `artifact_commit`";
 
+/// A resume must advance the Program to a genuinely new Turn: reusing the
+/// current Turn would make the Program claim an identity that already carries
+/// a terminal or consumed execution.
+pub const PROGRAM_RESUMED_TURN_RULE: &str =
+    "`turn_id` must be a non-empty Turn different from `from_turn_id`";
+
 /// An independent verdict is supported by either a produced result or the
 /// evidence behind it; there is no field literally named for the disjunction.
 pub const OBJECTIVE_REVIEW_SUPPORT_RULE: &str =
@@ -1323,6 +1368,7 @@ const RULE_SUBJECTS: &[(&str, &[&str])] = &[
     (OBJECTIVE_REVIEW_REASON_RULE, &["reason"]),
     (OBJECTIVE_REVIEW_SUPPORT_RULE, &["result_refs", "evidence_refs"]),
     (OBJECTIVE_COMPLETE_RESULT_RULE, &["result_refs"]),
+    (PROGRAM_RESUMED_TURN_RULE, &["from_turn_id", "turn_id"]),
 ];
 
 /// The fields a rule is about, when it is one of the registered rules.

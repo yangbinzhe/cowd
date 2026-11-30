@@ -430,8 +430,18 @@ fn freeze_synthesize_goal_sources(
             revision,
         )?;
     }
-    let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
-    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+    // A resumed Turn pins the Program its durable Resume Objective binding names.
+    let resume_binding = services
+        .resume_binding_for_turn(session_id, turn_id)
+        .map_err(|error| error.to_string())?;
+    let objective_id = resume_binding.as_ref().map_or_else(
+        || harness_contract::agent_action::root_objective_id(session_id, turn_id),
+        |binding| binding.objective_id.clone(),
+    );
+    let program_id = resume_binding.as_ref().map_or_else(
+        || harness_contract::agent_action::program_id_for_objective(&objective_id),
+        |binding| binding.program_id.clone(),
+    );
     let revision = services
         .agent_action_service()
         .program_revision(&program_id)

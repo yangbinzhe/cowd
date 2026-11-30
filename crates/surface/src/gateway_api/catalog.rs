@@ -862,6 +862,10 @@ pub mod paths {
         "api_runtime_managed_agents_events",
         "/api/runtime/managed-agents/events",
     );
+    pub const API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME: GatewayPathKey = GatewayPathKey::new(
+        "api_runtime_objectives_by_objective_id_resume",
+        "/api/runtime/objectives/:objective_id/resume",
+    );
     pub const API_RUNTIME_OUTBOX: GatewayPathKey =
         GatewayPathKey::new("api_runtime_outbox", "/api/runtime/outbox");
     pub const API_RUNTIME_OUTBOX_BY_DIRECTION_BY_ID_RETRY: GatewayPathKey = GatewayPathKey::new(
@@ -3299,6 +3303,12 @@ pub mod routes {
         GatewayHttpMethod::Post,
         paths::API_RUNTIME_MANAGED_AGENTS_EVENTS,
     );
+    pub const POST_API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME: GatewayRouteSpec =
+        GatewayRouteSpec::new(
+            "post_api_runtime_objectives_by_objective_id_resume",
+            GatewayHttpMethod::Post,
+            paths::API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME,
+        );
     pub const POST_API_RUNTIME_OUTBOX_BY_DIRECTION_BY_ID_RETRY: GatewayRouteSpec =
         GatewayRouteSpec::new(
             "post_api_runtime_outbox_by_direction_by_id_retry",
@@ -4005,6 +4015,7 @@ pub const GATEWAY_PATHS: &[GatewayPathKey] = &[
     paths::API_RUNTIME_MANAGED_AGENTS_DISPATCH,
     paths::API_RUNTIME_MANAGED_AGENTS_EFFECTS,
     paths::API_RUNTIME_MANAGED_AGENTS_EVENTS,
+    paths::API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME,
     paths::API_RUNTIME_OUTBOX,
     paths::API_RUNTIME_OUTBOX_BY_DIRECTION_BY_ID_RETRY,
     paths::API_RUNTIME_PROVIDERS_RELOAD,
@@ -4563,6 +4574,7 @@ pub const GATEWAY_ROUTES: &[GatewayRouteSpec] = &[
     routes::POST_API_RUNTIME_MANAGED_AGENTS_DEFINITIONS,
     routes::POST_API_RUNTIME_MANAGED_AGENTS_DISPATCH,
     routes::POST_API_RUNTIME_MANAGED_AGENTS_EVENTS,
+    routes::POST_API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME,
     routes::POST_API_RUNTIME_OUTBOX_BY_DIRECTION_BY_ID_RETRY,
     routes::POST_API_RUNTIME_PROVIDERS_RELOAD,
     routes::POST_API_RUNTIME_SESSION_LEASES_ACQUIRE,

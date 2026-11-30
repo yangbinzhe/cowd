@@ -23,6 +23,7 @@ pub(crate) mod issues;
 pub(crate) mod order_contract;
 mod program;
 mod read_model;
+pub mod resume;
 pub(crate) mod review_evidence;
 mod roster;
 pub(crate) mod supervision;
@@ -51,6 +52,7 @@ pub use program::{
     AgenticTaskObligation, AgenticTaskProjection, AgenticTaskRetirement,
     AgenticTaskStatus, AgenticTeamLifecycle, AgenticTeamProjection, AgenticTopicEntryProjection,
 };
+pub use resume::ProgramResumeBinding;
 pub(crate) use read_model::AgenticReadModel;
 pub(crate) use work_market::task_dependency_satisfied;
 

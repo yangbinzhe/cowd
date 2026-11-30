@@ -2293,3 +2293,29 @@ runtime:
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Resume Objective route: an unknown objective is a 404, resolved before any
+/// session or Goal state is read.
+#[tokio::test]
+async fn resume_objective_route_answers_not_found_for_an_unknown_objective() {
+    let state = test_state();
+    let response = super::runtime_routes::router()
+        .with_state(state)
+        .layer(Extension(AuthenticatedPrincipal(test_human_principal())))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/runtime/objectives/objective%3Amissing/resume")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"content": "resume the waiting objective"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["error"], "Objective not found");
+}

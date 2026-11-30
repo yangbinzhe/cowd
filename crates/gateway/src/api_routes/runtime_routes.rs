@@ -7,6 +7,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use harness_contract::turn::{InputSourceKind, SessionInputEnvelope};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -234,6 +235,10 @@ pub(super) fn router() -> Router<Arc<AppState>> {
             get(get_runtime_control_plane),
         )
         .route(
+            surface::gateway_api::paths::API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME.template(),
+            post(resume_runtime_objective),
+        )
+        .route(
             surface::gateway_api::paths::API_RUNTIME_TURNS.template(),
             get(get_runtime_turns).post(submit_runtime_turn),
         )
@@ -357,9 +362,25 @@ pub(super) async fn get_root_agentic_program(
             "Agent-first Program is outside the authenticated principal scope",
         ));
     }
-    let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
-    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
     let runtime = execution_runtime(&state)?;
+    // A resumed Turn belongs to the Program its durable Resume Objective binding
+    // names; a normal Turn derives the identity from sha256(session|turn).
+    let resume_binding = runtime
+        .resume_binding_for_turn(session_id, turn_id)
+        .map_err(|error| {
+            runtime_event_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to load Resume Objective binding: {error}"),
+            )
+        })?;
+    let objective_id = resume_binding.as_ref().map_or_else(
+        || harness_contract::agent_action::root_objective_id(session_id, turn_id),
+        |binding| binding.objective_id.clone(),
+    );
+    let program_id = resume_binding.as_ref().map_or_else(
+        || harness_contract::agent_action::program_id_for_objective(&objective_id),
+        |binding| binding.program_id.clone(),
+    );
     let projection = runtime
         .agent_action_service()
         .project(&program_id)
@@ -386,6 +407,191 @@ pub(super) async fn get_root_agentic_program(
     Ok(Json(projection))
 }
 
+/// Why an Objective cannot be resumed, as the 409 status body.
+///
+/// Resume is only legal for a Goal parked on `completion_waiting`: open, with a
+/// live wait descriptor and no terminal. Every other state answers with the
+/// status it actually has, so a caller can see whether the Objective already
+/// finished, is blocked, or never reached a wait.
+fn objective_resume_conflict(
+    goal: &harness_contract::goal::GoalContract,
+) -> Option<serde_json::Value> {
+    let waiting = goal.waiting.is_some()
+        && goal.completion == harness_contract::goal::GoalCompletion::Open
+        && goal.terminal.is_none();
+    (!waiting).then(|| {
+        serde_json::json!({
+            "completion": goal.completion,
+            "phase": goal.phase,
+            "terminal": goal.terminal,
+            "waiting": goal.waiting,
+        })
+    })
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ResumeObjectiveRequest {
+    /// User input the resumed Turn starts from. The Objective, Program and
+    /// waiting Goal are inherited from the durable record; this text cannot
+    /// re-authorize or restate them.
+    pub(super) content: String,
+}
+
+/// `POST /api/runtime/objectives/:objective_id/resume`
+///
+/// Resume one Objective whose Goal is parked on `completion_waiting`. The
+/// Program keeps its identity and waits, while a fresh Turn (server-generated)
+/// and its execution graph carry the next settle loop. Default behaviour is
+/// untouched: nothing here runs unless this route is called.
+pub(super) async fn resume_runtime_objective(
+    AxumState(state): AxumState<Arc<AppState>>,
+    Extension(principal): Extension<AuthenticatedPrincipal>,
+    headers: HeaderMap,
+    Path(objective_id): Path<String>,
+    Json(body): Json<ResumeObjectiveRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorResponse>)> {
+    let objective_id = validated_agentic_program_identity(&objective_id)
+        .ok_or_else(|| {
+            runtime_event_error(
+                StatusCode::BAD_REQUEST,
+                "objective_id must be 1..=128 safe identifier characters",
+            )
+        })?
+        .to_string();
+    let content = body.content.trim();
+    if content.is_empty() {
+        return Err(runtime_event_error(
+            StatusCode::BAD_REQUEST,
+            "content must be non-empty",
+        ));
+    }
+    let runtime = execution_runtime(&state)?;
+    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+    let program = runtime
+        .agent_action_service()
+        .project_if_exists(&program_id)
+        .map_err(|error| {
+            runtime_event_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to project Agent-first Program: {error}"),
+            )
+        })?
+        .ok_or_else(|| runtime_event_error(StatusCode::NOT_FOUND, "Objective not found"))?;
+    if program.objective_id != objective_id {
+        return Err(runtime_event_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Agent-first Program root binding is corrupt",
+        ));
+    }
+    let session_id = program.session_id.clone();
+    super::session_routes::authorize_session_access(
+        &state,
+        &principal,
+        &session_id,
+        super::session_routes::SessionAccess::Write,
+    )
+    .await?;
+    super::require_session_writer_admission(&state, &principal, &headers, &session_id).await?;
+    if !state.services.session.has_active_session(&session_id) {
+        let mut request = crate::services::EnsureSessionRequest::new(
+            &session_id,
+            None,
+            crate::services::SessionSource::WebUi,
+        );
+        request.owner_principal_id = Some(principal.0.claims().principal_id.clone());
+        request.allow_legacy_owner_migration = principal.0.is_human_interactive()
+            && principal.0.has_capability("runtime.maintenance.manage");
+        state
+            .services
+            .session
+            .activate_existing_session(request)
+            .await
+            .map_err(|error| {
+                runtime_event_error(
+                    StatusCode::NOT_FOUND,
+                    format!("session {session_id} not found: {error}"),
+                )
+            })?;
+    }
+    // The Objective must be parked on `completion_waiting`; any other state is a
+    // conflict that names what the caller actually asked to resume.
+    let old_root = program.root_execution_id.clone().ok_or_else(|| {
+        runtime_event_error(
+            StatusCode::CONFLICT,
+            "Objective has no root execution binding to resume",
+        )
+    })?;
+    let goal_id = format!("goal:{old_root}");
+    let goal_projection = runtime
+        .goal_store()
+        .projection(&goal_id)
+        .map_err(|error| {
+            runtime_event_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to project Objective Goal: {error}"),
+            )
+        })?
+        .ok_or_else(|| runtime_event_error(StatusCode::CONFLICT, "Objective Goal not found"))?;
+    if let Some(status) = objective_resume_conflict(&goal_projection.goal) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(ErrorResponse {
+                error: format!(
+                    "Objective is not completion_waiting; current status: {}",
+                    serde_json::to_string(&status).unwrap_or_else(|_| "unknown".to_string())
+                ),
+            }),
+        ));
+    }
+    // The new Turn is server-generated; its graph id is the same deterministic
+    // ingress graph the Runtime Host will compile for this input.
+    let turn_id = format!("resume-turn-{}", uuid::Uuid::new_v4());
+    let request_id = format!("resume-objective:{objective_id}:{turn_id}");
+    let root_execution_id =
+        runtime::session_ingress_graph_id(&session_id, &request_id, &turn_id);
+    let binding = runtime
+        .resume_objective_program(&objective_id, &session_id, &turn_id, &root_execution_id)
+        .map_err(|error| {
+            runtime_event_error(
+                StatusCode::CONFLICT,
+                format!("failed to resume Objective Program: {error}"),
+            )
+        })?;
+    let envelope = SessionInputEnvelope::text(session_id.clone(), InputSourceKind::Api, content)
+        .with_source_ref(format!(
+            "api:/api/runtime/objectives/{objective_id}/resume"
+        ))
+        .with_idempotency_key(request_id)
+        .with_metadata(serde_json::json!({
+            "turn_id": turn_id,
+            "resume_objective_id": objective_id,
+            "resume_program_id": binding.program_id,
+            "resume_root_execution_id": binding.root_execution_id,
+        }));
+    let admission = state
+        .services
+        .session
+        .admit_authenticated_user_input(envelope, &principal.0.claims().principal_id)
+        .await
+        .map_err(|error| {
+            runtime_event_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Objective resumed but its Turn was not admitted: {error}"),
+            )
+        })?;
+    Ok(Json(serde_json::json!({
+        "status": "accepted",
+        "objective_id": objective_id,
+        "program_id": binding.program_id,
+        "session_id": session_id,
+        "turn_id": binding.turn_id,
+        "root_execution_id": binding.root_execution_id,
+        "from_turn_id": binding.from_turn_id,
+        "goal_id": binding.from_goal_id,
+        "message_id": admission.message_id,
+        "execution_graph_id": admission.execution_graph_id,
+    })))
+}
 pub(crate) async fn execution_projection_context(
     state: &AppState,
     principal: &AuthenticatedPrincipal,
@@ -2813,4 +3019,82 @@ async fn required_writer_observer<'a>(
         ));
     }
     Ok(observer_id)
+}
+
+/// Resume Objective route contract: only a `completion_waiting` Goal may be
+/// resumed, and the refusal carries the status the caller actually has.
+#[cfg(test)]
+mod resume_objective_route_tests {
+    use super::*;
+
+    fn goal(completion: &str, waiting: bool, terminal: bool) -> harness_contract::goal::GoalContract {
+        let mut value = serde_json::json!({
+            "id": "goal:graph-old",
+            "session_id": "session-resume",
+            "objective": "finish the waiting review chain",
+            "criteria": [{
+                "id": "user_intent",
+                "statement": "finish the waiting review chain",
+                "status": "open"
+            }],
+            "phase": "waiting",
+            "scope": "user_objective",
+            "user_intent_criterion_id": "user_intent",
+            "source_intent_ref": "session_message:original",
+            "execution_binding": {
+                "objective_id": "objective:resume",
+                "session_id": "session-resume",
+                "turn_id": "turn-old",
+                "root_execution_id": "graph-old",
+                "agentic_program_id": "program-resume"
+            },
+            "spec_revision": 1,
+            "spec_digest": "digest",
+            "completion": completion,
+            "revision": 3,
+            "user_sequence": 1
+        });
+        if waiting {
+            value["waiting"] = serde_json::json!({
+                "reason_code": "completion_gap",
+                "reason": "original_intent_review_required:user_intent",
+                "required_refs": ["original_intent_review_required:user_intent"],
+                "generation": 2
+            });
+        }
+        if terminal {
+            value["terminal"] = serde_json::json!({
+                "kind": "satisfied",
+                "terminal_fence": "fence",
+                "authority_revision": 2,
+                "reason": "done",
+                "evidence_refs": [],
+                "diagnostics": [],
+                "committed_at_ms": 1
+            });
+        }
+        serde_json::from_value(value).expect("Goal fixture")
+    }
+
+    #[test]
+    fn a_completion_waiting_goal_may_be_resumed() {
+        assert!(objective_resume_conflict(&goal("open", true, false)).is_none());
+    }
+
+    #[test]
+    fn an_objective_without_a_live_wait_is_a_conflict_that_names_its_status() {
+        let conflict = objective_resume_conflict(&goal("open", false, false))
+            .expect("no wait descriptor is not resumable");
+        assert_eq!(conflict["completion"], "open");
+        assert_eq!(conflict["phase"], "waiting");
+        assert!(conflict["waiting"].is_null());
+    }
+
+    #[test]
+    fn a_satisfied_objective_is_a_conflict_even_if_a_wait_lingers() {
+        let conflict = objective_resume_conflict(&goal("satisfied", true, true))
+            .expect("a terminal Objective is not resumable");
+        assert_eq!(conflict["completion"], "satisfied");
+        assert_eq!(conflict["terminal"]["kind"], "satisfied");
+    }
 }

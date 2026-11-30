@@ -540,6 +540,58 @@ fn resolve_turn_continuation_binding(
 
 /// Keep the approved semantic contract and its provenance across a new
 /// authorization. Old terminal state cannot certify the new root.
+/// Inherit the waiting Goal of a resumed Objective verbatim.
+///
+/// A resume does not re-authorize the Objective: every criterion status,
+/// review, evidence reference and wait descriptor survives exactly as it was.
+/// Only the Goal identity moves to the resumed Turn's graph, and the frozen
+/// input contract is cleared because it named the previous Turn's input. The
+/// execution binding is rebound separately, as a durable
+/// `goal.execution_rebound` fact, once the new Turn's graph is admitted.
+fn inherit_resume_goal(original: &GoalContract, root_id: &str) -> GoalContract {
+    let mut goal = original.clone();
+    goal.id = format!("goal:{root_id}");
+    goal.input_contract = None;
+    goal
+}
+/// Load and authenticate the Program/Goal a resumed Turn must adopt.
+///
+/// The durable Resume Objective binding was written before this Turn's input
+/// was admitted; it is the authority, not this Turn's text. The returned
+/// objective is the original Goal's own objective, so the resumed Turn cannot
+/// silently restate the business goal in terms of the resume instruction.
+fn resolve_resume_goal(
+    services: &crate::RuntimeServices,
+    binding: &crate::ProgramResumeBinding,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<(String, crate::execution_core::goal::GoalProjection), RuntimeError> {
+    let program = services
+        .agent_action_service()
+        .project_if_exists(&binding.program_id)
+        .map_err(|error| RuntimeError::new(error.to_string()))?
+        .ok_or_else(|| RuntimeError::new("Resume Objective Program is missing"))?;
+    if program.objective_id != binding.objective_id
+        || program.session_id != session_id
+        || program.turn_id != turn_id
+        || program.root_execution_id.as_deref() != Some(binding.root_execution_id.as_str())
+    {
+        return Err(RuntimeError::new(
+            "Resume Objective Program binding does not match this Turn",
+        ));
+    }
+    let goal = services
+        .goal_store()
+        .projection(&binding.from_goal_id)
+        .map_err(RuntimeError::new)?
+        .ok_or_else(|| RuntimeError::new("Resume Objective Goal is missing"))?;
+    let objective = if goal.goal.objective.trim().is_empty() {
+        program.objective_summary
+    } else {
+        goal.goal.objective.clone()
+    };
+    Ok((objective, goal))
+}
 fn inherit_continuation_goal(goal: &mut GoalContract, original: &GoalContract, root_id: &str) {
     goal.objective = original.objective.clone();
     goal.criteria = original.criteria.clone();
@@ -1950,13 +2002,23 @@ where
             .lock()
             .await
             .bind_turn_strategy_execution(&turn_ref, &graph.id)?;
-        let continuation_binding = resolve_turn_continuation_binding(
-            services.as_ref(),
-            &session_id,
-            &turn_ref,
-            ingress.as_ref(),
-            strategy.decision.strategy.understanding.collaboration_reference,
-        )?;
+        // Resume Objective is authoritative for this Turn: a resumed Turn must
+        // adopt its existing Program/Goal and must never also seed a new
+        // continuation authorization from the resume input.
+        let resume_binding = services
+            .resume_binding_for_turn(&session_id, &turn_ref)
+            .map_err(RuntimeError::new)?;
+        let continuation_binding = if resume_binding.is_some() {
+            None
+        } else {
+            resolve_turn_continuation_binding(
+                services.as_ref(),
+                &session_id,
+                &turn_ref,
+                ingress.as_ref(),
+                strategy.decision.strategy.understanding.collaboration_reference,
+            )?
+        };
         if let Some(binding) = continuation_binding.as_ref() {
             graph.continuation_binding = Some(binding.clone());
             let mut turn_state = state.lock().await;
@@ -2022,6 +2084,50 @@ where
                 execution_id: None, team_id: None, agent_id: None,
             })
         } else { None };
+        // Resume Objective: a Turn created by `POST /api/runtime/objectives/{id}/resume`
+        // must adopt the existing Program/Goal instead of deriving a new Objective
+        // from sha256(session|turn). The binding is durable and was written before
+        // this Turn's input was admitted, so it is the authority here.
+        let resume_goal_source = match resume_binding.as_ref() {
+            Some(binding) => {
+                let (objective, goal) =
+                    resolve_resume_goal(services.as_ref(), binding, &session_id, &turn_ref)?;
+                resolved_objective = objective;
+                graph.objective = resolved_objective.clone();
+                // The resumed Goal keeps its frozen collaboration contract; the
+                // resume input never re-authors how many Teams the Objective needs.
+                let current_bounds =
+                    crate::execution_core::goal::current_goal_team_bounds(&goal.goal);
+                {
+                    let mut turn_state = state.lock().await;
+                    if let Some((minimum_team_count, maximum)) = current_bounds {
+                        turn_state.collaboration_obligation = (minimum_team_count > 0).then_some(
+                            harness_contract::strategy::CollaborationExecutionObligation {
+                                team_count_contract_version: 1,
+                                minimum_team_count,
+                                exact_team_count: maximum
+                                    .filter(|maximum| *maximum == minimum_team_count),
+                            },
+                        );
+                    }
+                    let mut item = ContextItem::new(
+                        format!("resume-objective:{}", graph.id),
+                        ContextSourceKind::Task,
+                        ContextRole::Instruction,
+                        format!(
+                            "The original Objective was resumed on this new Turn: {}. The Program, its accepted work, artifacts, discussions and the Goal's waiting status are inherited with stable identities. Continue exactly the waiting chain (dispatch the owed review, read the cited results, submit the verdict); do not re-authorize the Objective, recreate accepted work, or restate the goal from this turn's text.",
+                            resolved_objective
+                        ),
+                    );
+                    item.authority = ContextAuthority::System;
+                    item.visibility = ContextVisibility::Private;
+                    turn_state.pending_next_model_context.push(item.clone());
+                    turn_state.persistent_collaboration_context.push(item);
+                }
+                Some(goal)
+            }
+            None => None,
+        };
         let goal_id = format!("goal:{}", graph.id);
         let mut goal = GoalContract {
                 input_contract: None,
@@ -2114,10 +2220,31 @@ where
             }
             goal.spec_digest = crate::execution_core::goal::goal_spec_digest(&goal);
         }
+        if let Some(source) = resume_goal_source.as_ref() {
+            // The waiting Goal is inherited verbatim; its binding still names the
+            // previous Turn until the durable `goal.execution_rebound` fact below.
+            goal = inherit_resume_goal(&source.goal, &graph.id);
+        }
         let prepared_goal_spec = continuation_goal.as_ref().map(|_| (
             crate::execution_core::goal::goal_spec_digest(&goal), goal.input_contract.clone(),
         ));
         let goal = services.goal_store().create(goal).map_err(RuntimeError::new)?;
+        let goal = if let Some(binding) = resume_binding.as_ref() {
+            // The durable binding fact the assessment/Program identity checks read.
+            services
+                .goal_store()
+                .rebind_execution(
+                    &goal.id,
+                    &binding.program_id,
+                    &binding.objective_id,
+                    &binding.turn_id,
+                    &binding.root_execution_id,
+                )
+                .map_err(RuntimeError::new)?
+                .goal
+        } else {
+            goal
+        };
         if prepared_goal_spec.is_some_and(|(spec, input)|
             spec != crate::execution_core::goal::goal_spec_digest(&goal) || input != goal.input_contract)
         {
@@ -2375,12 +2502,12 @@ where
                     let (Some(services), Some(state)) = (services.upgrade(), state.upgrade()) else {
                         break;
                     };
-                    let program_id = harness_contract::agent_action::program_id_for_objective(
-                        &harness_contract::agent_action::root_objective_id(&session_id, &turn_id),
-                    );
-                    let Ok(program) = services.agent_action_service().project(&program_id) else {
+                    let Some(program) =
+                        root_agentic_program_projection(services.as_ref(), &session_id, &turn_id)
+                    else {
                         continue;
                     };
+                    let program_id = program.program_id.clone();
                     let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64;
                     // Settle a Claimed attempt that stopped progressing: its
                     // retirement is the only thing keeping the completion
@@ -4451,9 +4578,31 @@ pub(super) fn root_agentic_program_projection(
     session_id: &str,
     turn_id: &str,
 ) -> Option<crate::AgenticProgramProjection> {
-    let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
-    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+    let program_id = resume_program_id_for_turn(services, session_id, turn_id).unwrap_or_else(|| {
+        harness_contract::agent_action::program_id_for_objective(
+            &harness_contract::agent_action::root_objective_id(session_id, turn_id),
+        )
+    });
     services.agent_action_service().project(&program_id).ok()
+}
+
+/// The Program id a Turn belongs to. A normal Turn derives it from
+/// `sha256(session|turn)`; a resumed Turn resolves the durable Resume Objective
+/// binding so the Program (and its waiting Goal) keeps its identity. `None`
+/// means this is a normal Turn (or the binding is unreadable, in which case the
+/// caller falls back to the derived identity).
+pub(crate) fn resume_program_id_for_turn(
+    services: &crate::RuntimeServices,
+    session_id: &str,
+    turn_id: &str,
+) -> Option<String> {
+    match services.resume_binding_for_turn(session_id, turn_id) {
+        Ok(binding) => binding.map(|binding| binding.program_id),
+        Err(error) => {
+            tracing::warn!(%error, %session_id, %turn_id, "Resume Objective binding is unreadable; falling back to the derived Program identity");
+            None
+        }
+    }
 }
 
 impl RootAgenticTerminalAction {
@@ -4499,8 +4648,17 @@ fn agentic_program_owns_root_terminal(
     turn_id: &str,
     root_execution_id: &str,
 ) -> Result<bool, String> {
-    let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
-    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+    let resume = services
+        .resume_binding_for_turn(session_id, turn_id)
+        .map_err(|error| format!("load Resume Objective binding: {error}"))?;
+    let objective_id = resume.as_ref().map_or_else(
+        || harness_contract::agent_action::root_objective_id(session_id, turn_id),
+        |binding| binding.objective_id.clone(),
+    );
+    let program_id = resume.as_ref().map_or_else(
+        || harness_contract::agent_action::program_id_for_objective(&objective_id),
+        |binding| binding.program_id.clone(),
+    );
     let Some(program) = services
         .agent_action_service()
         .project_if_exists(&program_id)
@@ -11032,5 +11190,135 @@ mod mixed_tool_batch_reader_tests {
         })
         .unwrap();
         assert!(calls.is_empty() && !continuation);
+    }
+}
+
+/// Resume Objective: the Host-side adoption contract.
+///
+/// These cover the pieces turn setup uses to adopt an existing Program/Goal:
+/// resolving the durable binding onto its Program and waiting Goal, and
+/// inheriting that Goal onto the resumed Turn without re-authorizing it.
+#[cfg(test)]
+mod resume_objective_adoption_tests {
+    use super::*;
+    use harness_contract::agent_action::{
+        AgentAction, AgentActionEnvelope, AgentActorBinding, AgentActorKind, TeamCreateInput,
+    };
+
+    fn waiting_goal(objective_id: &str, program_id: &str) -> GoalContract {
+        serde_json::from_value(serde_json::json!({
+            "id": "goal:graph-old",
+            "session_id": "session-resume",
+            "objective": "finish the waiting review chain",
+            "criteria": [{
+                "id": "user_intent",
+                "statement": "finish the waiting review chain",
+                "source_refs": ["session_message:original"],
+                "required_evidence": ["execution_graph:graph-old"],
+                "status": "open"
+            }],
+            "phase": "waiting",
+            "scope": "user_objective",
+            "user_intent_criterion_id": "user_intent",
+            "source_intent_ref": "session_message:original",
+            "execution_binding": {
+                "objective_id": objective_id,
+                "session_id": "session-resume",
+                "turn_id": "turn-old",
+                "root_execution_id": "graph-old",
+                "agentic_program_id": program_id
+            },
+            "spec_revision": 3,
+            "spec_digest": "original-digest",
+            "evidence_refs": ["session_message:kept"],
+            "waiting": {
+                "reason_code": "completion_gap",
+                "reason": "original_intent_review_required:user_intent",
+                "required_refs": ["original_intent_review_required:user_intent"],
+                "generation": 7
+            },
+            "completion": "open",
+            "revision": 7,
+            "user_sequence": 1
+        }))
+        .expect("waiting Goal fixture")
+    }
+
+    fn root_actor(objective_id: &str, program_id: &str) -> AgentActorBinding {
+        AgentActorBinding {
+            original_execution: None,
+            objective_id: objective_id.to_string(),
+            program_id: program_id.to_string(),
+            session_id: "session-resume".to_string(),
+            turn_id: "turn-old".to_string(),
+            root_execution_id: Some("graph-old".to_string()),
+            required_team_count: 1,
+            exact_team_count: Some(1),
+            objective_summary: "finish the waiting review chain".to_string(),
+            model_lease: "test".to_string(),
+            permission_ceiling: Some(harness_contract::policy::PermissionMode::ReadOnly),
+            resource_scopes: Vec::new(),
+            actor_id: "root:session-resume".to_string(),
+            kind: AgentActorKind::Root,
+            execution_id: None,
+            team_id: None,
+            agent_id: None,
+        }
+    }
+
+    #[test]
+    fn host_setup_adopts_the_resumed_program_and_its_waiting_goal() {
+        let services = crate::RuntimeServices::in_memory().expect("in-memory services");
+        let objective_id = "objective:resume-host";
+        let program_id = harness_contract::agent_action::program_id_for_objective(objective_id);
+        services
+            .agent_action_service()
+            .apply(&AgentActionEnvelope {
+                action_id: "resume-host-open".to_string(),
+                actor: root_actor(objective_id, &program_id),
+                expected_revision: None,
+                action: AgentAction::TeamCreate(TeamCreateInput {
+                    name: "resume carrier".to_string(),
+                    mission: "hold the Objective across Turns".to_string(),
+                    objective: None,
+                }),
+            })
+            .expect("open the Program");
+        let original = waiting_goal(objective_id, &program_id);
+        services
+            .goal_store()
+            .create(original.clone())
+            .expect("create the waiting Goal");
+
+        let binding = services
+            .resume_objective_program(objective_id, "session-resume", "turn-new", "graph-new")
+            .expect("resume the Program onto the new Turn");
+        assert_eq!(binding.from_turn_id, "turn-old");
+        assert_eq!(binding.from_root_execution_id, "graph-old");
+        assert_eq!(binding.from_goal_id, "goal:graph-old");
+
+        let (objective, source) =
+            resolve_resume_goal(&services, &binding, "session-resume", "turn-new")
+                .expect("the Host adopts the resumed Program and Goal");
+        assert_eq!(objective, original.objective);
+        assert_eq!(source.goal.waiting, original.waiting);
+        assert_eq!(source.goal.completion, original.completion);
+
+        let inherited = inherit_resume_goal(&source.goal, "graph-new");
+        assert_eq!(inherited.id, "goal:graph-new");
+        assert!(inherited.input_contract.is_none());
+        assert_eq!(inherited.objective, original.objective);
+        assert_eq!(inherited.criteria, original.criteria);
+        assert_eq!(inherited.evidence_refs, original.evidence_refs);
+        assert_eq!(inherited.waiting, original.waiting);
+        assert_eq!(inherited.reviews, original.reviews);
+
+        let program = services
+            .agent_action_service()
+            .project(&program_id)
+            .expect("resumed Program");
+        assert_eq!(program.turn_id, "turn-new");
+        assert_eq!(program.root_execution_id.as_deref(), Some("graph-new"));
+        assert_eq!(program.resumed_from_turns, vec!["turn-old".to_string()]);
     }
 }

@@ -33,6 +33,13 @@ use crate::{
     RuntimeEventScope, RuntimeEventStore,
 };
 
+/// Durable fact that a Goal executes under a resumed Turn/execution graph.
+const GOAL_EXECUTION_REBOUND_EVENT_KIND: &str = "goal.execution_rebound";
+
+fn rebound_event_key(goal_id: &str, turn_id: &str, root_execution_id: &str) -> String {
+    format!("goal-execution-rebound:{goal_id}:{turn_id}:{root_execution_id}")
+}
+
 /// Record the identity of the current admitted input and its unresolved path
 /// proposals. A parser's output proves neither intent nor permission. The
 /// original AI planning/Goal refinement route must resolve those proposals;
@@ -1867,7 +1874,122 @@ impl GoalStore {
         Ok(goal)
     }
 
+    /// Move one Goal onto a resumed Turn and its execution graph.
+    ///
+    /// Resume keeps the Objective and every durable criterion/review/wait fact,
+    /// but the Goal may no longer execute under the Turn that created it. This
+    /// appends the single durable `goal.execution_rebound` fact that the
+    /// projection folds into `goal.execution_binding`, so every later reader
+    /// (assessment identity, Program completion, review binding) sees the same
+    /// new Turn/root the resumed Program carries.
+    ///
+    /// The old input contract named the previous Turn's input; a resumed Goal
+    /// executes the resume input instead, so the frozen input contract is
+    /// cleared exactly as a continuation Goal carries none.
+    pub fn rebind_execution(
+        &self,
+        goal_id: &str,
+        program_id: &str,
+        objective_id: &str,
+        turn_id: &str,
+        root_execution_id: &str,
+    ) -> Result<GoalProjection, String> {
+        for value in [goal_id, program_id, objective_id, turn_id, root_execution_id] {
+            if value.trim().is_empty() {
+                return Err("goal_execution_rebound_identity_incomplete".into());
+            }
+        }
+        let stream_id = stream_id(goal_id);
+        let key = rebound_event_key(goal_id, turn_id, root_execution_id);
+        let current = self
+            .projection(goal_id)?
+            .ok_or_else(|| "goal_execution_rebound_goal_not_found".to_string())?;
+        if let Some(existing) = self
+            .event_store
+            .event_by_idempotency_key(&stream_id, &key)
+            .map_err(|error| error.to_string())?
+        {
+            if existing.kind != GOAL_EXECUTION_REBOUND_EVENT_KIND
+                || existing.stream_id != stream_id
+                || existing.scope != RuntimeEventScope::Goal
+            {
+                return Err("goal_execution_rebound_corrupt".into());
+            }
+            return Ok(current);
+        }
+        let binding = current
+            .goal
+            .execution_binding
+            .as_ref()
+            .ok_or_else(|| "goal_execution_rebound_binding_missing".to_string())?;
+        if binding.agentic_program_id != program_id || binding.objective_id != objective_id {
+            return Err("goal_execution_rebound_binding_mismatch".into());
+        }
+        if binding.turn_id == turn_id && binding.root_execution_id == root_execution_id {
+            // The Goal already executes on the requested Turn; the durable
+            // fact is redundant, so it is not written twice.
+            return Ok(current);
+        }
+        let mut goal = current.goal.clone();
+        goal.execution_binding = Some(harness_contract::goal::GoalExecutionBinding {
+            objective_id: objective_id.to_string(),
+            session_id: goal.session_id.clone(),
+            turn_id: turn_id.to_string(),
+            root_execution_id: root_execution_id.to_string(),
+            agentic_program_id: program_id.to_string(),
+        });
+        goal.input_contract = None;
+        goal.revision = goal.revision.saturating_add(1);
+        validate_goal(&goal)?;
+        let payload = serde_json::json!({
+            "goal": goal,
+            "goal_id": goal_id,
+            "program_id": program_id,
+            "objective_id": objective_id,
+            "turn_id": turn_id,
+            "root_execution_id": root_execution_id,
+        });
+        self.event_store
+            .append_transaction(crate::AppendTransactionRequest {
+                transaction_id: format!("goal-execution-rebound:{goal_id}:{turn_id}"),
+                expected_streams: vec![crate::ExpectedStreamRevision {
+                    stream_id: stream_id.clone(),
+                    expected_revision: current.stream_revision,
+                }],
+                events: vec![RuntimeTransactionEventInput {
+                    event: RuntimeEventInput {
+                        stream_id: stream_id.clone(),
+                        scope: RuntimeEventScope::Goal,
+                        kind: GOAL_EXECUTION_REBOUND_EVENT_KIND.to_string(),
+                        status: Some("open".to_string()),
+                        actor: Some("runtime.goal_store".to_string()),
+                        refs: vec![
+                            RuntimeEventRef {
+                                kind: "goal".to_string(),
+                                id: goal_id.to_string(),
+                            },
+                            RuntimeEventRef {
+                                kind: "program".to_string(),
+                                id: program_id.to_string(),
+                            },
+                            RuntimeEventRef {
+                                kind: "turn".to_string(),
+                                id: turn_id.to_string(),
+                            },
+                        ],
+                        payload,
+                    },
+                    idempotency_key: Some(key),
+                    schema_version: 1,
+                }],
+            })
+            .map_err(|error| error.to_string())?;
+        self.projection(goal_id)?
+            .ok_or_else(|| "goal_execution_rebound_projection_missing".to_string())
+    }
+
     pub fn get(&self, goal_id: &str) -> Result<Option<GoalContract>, String> {
+
         self.projection(goal_id)
             .map(|projection| projection.map(|projection| projection.goal))
     }
@@ -5920,5 +6042,72 @@ mod tests {
             &goal,
             "satisfied"
         ));
+    }
+
+    #[test]
+    fn goal_execution_rebound_moves_the_binding_without_touching_the_objective() {
+        let store = Arc::new(RuntimeEventStore::for_test());
+        let goals = GoalStore::new(Arc::clone(&store));
+        let mut contract = goal();
+        contract.id = "goal:graph-old".into();
+        contract.execution_binding = Some(harness_contract::goal::GoalExecutionBinding {
+            objective_id: "objective:resume".into(),
+            session_id: contract.session_id.clone(),
+            turn_id: "turn-old".into(),
+            root_execution_id: "graph-old".into(),
+            agentic_program_id: "program-resume".into(),
+        });
+        contract.criteria[0].status = AcceptanceStatus::Satisfied;
+        contract
+            .evidence_refs
+            .push("session_message:kept".into());
+        let created = goals.create(contract).expect("create the waiting Goal");
+        let rebound = goals
+            .rebind_execution(
+                &created.id,
+                "program-resume",
+                "objective:resume",
+                "turn-new",
+                "graph-new",
+            )
+            .expect("rebind");
+        let binding = rebound
+            .goal
+            .execution_binding
+            .as_ref()
+            .expect("binding");
+        assert_eq!(binding.turn_id, "turn-new");
+        assert_eq!(binding.root_execution_id, "graph-new");
+        assert_eq!(binding.agentic_program_id, "program-resume");
+        assert_eq!(binding.objective_id, "objective:resume");
+        // The Objective state itself is inherited verbatim.
+        assert_eq!(rebound.goal.id, "goal:graph-old");
+        assert_eq!(rebound.goal.objective, created.objective);
+        assert_eq!(rebound.goal.criteria, created.criteria);
+        assert_eq!(rebound.goal.evidence_refs, created.evidence_refs);
+        assert_eq!(rebound.stream_revision, 2);
+        // A retried rebind is the same durable fact, not a second revision.
+        let again = goals
+            .rebind_execution(
+                &created.id,
+                "program-resume",
+                "objective:resume",
+                "turn-new",
+                "graph-new",
+            )
+            .expect("idempotent rebind");
+        assert_eq!(again.stream_revision, 2);
+        assert_eq!(again.goal, rebound.goal);
+        // A foreign Program cannot borrow the Goal binding.
+        assert_eq!(
+            goals.rebind_execution(
+                &created.id,
+                "program-other",
+                "objective:resume",
+                "turn-newer",
+                "graph-newer",
+            ),
+            Err("goal_execution_rebound_binding_mismatch".into())
+        );
     }
 }

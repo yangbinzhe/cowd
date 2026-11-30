@@ -5989,3 +5989,190 @@ async fn provision_agent_execution(
         .expect("a distinct reviewer");
     (team, worker, reviewer, task)
 }
+
+// ── Resume Objective: program_resumed ───────────────────────────────────────
+
+fn resumed_envelope(
+    action_id: &str,
+    objective_id: &str,
+    from_turn_id: &str,
+    turn_id: &str,
+    root_execution_id: &str,
+) -> AgentActionEnvelope {
+    let mut envelope = root_in_turn(
+        turn_id,
+        action_id,
+        AgentAction::ProgramResumed(
+            harness_contract::agent_action::ProgramResumedInput {
+                objective_id: objective_id.to_string(),
+                program_id: "program-1".to_string(),
+                root_execution_id: root_execution_id.to_string(),
+                from_turn_id: from_turn_id.to_string(),
+                turn_id: turn_id.to_string(),
+            },
+        ),
+    );
+    envelope.actor.root_execution_id = Some(root_execution_id.to_string());
+    envelope
+}
+
+fn open_resume_program(service: &AgentActionService) {
+    service
+        .apply(&root_in_turn(
+            "turn-1",
+            "resume-open",
+            AgentAction::TeamCreate(TeamCreateInput {
+                name: "resume carrier".into(),
+                mission: "hold the Objective across Turns".into(),
+                objective: None,
+            }),
+        ))
+        .expect("open the Program under its original Turn");
+}
+
+#[test]
+fn program_resumed_projection_advances_turn_and_root_then_stays_idempotent() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    let before = service.project("program-1").expect("project");
+    assert_eq!(before.turn_id, "turn-1");
+    assert_eq!(before.root_execution_id.as_deref(), Some("root-execution-1"));
+    let applied = service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-action-1",
+            "objective-1",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("resume applies");
+    assert_eq!(
+        applied.status,
+        harness_contract::agent_action::AgentActionStatus::Applied
+    );
+    let resumed = service.project("program-1").expect("project");
+    assert_eq!(resumed.turn_id, "turn-2");
+    assert_eq!(
+        resumed.root_execution_id.as_deref(),
+        Some("root-execution-2")
+    );
+    assert_eq!(resumed.resumed_from_turns, vec!["turn-1".to_string()]);
+    assert_eq!(
+        resumed.resumed_from_roots,
+        vec!["root-execution-1".to_string()]
+    );
+    // The applied action event is the Program-journal audit record.
+    let audit = store
+        .event_by_idempotency_key(&program_stream("program-1"), &action_key("resume-action-1"))
+        .expect("journal lookup")
+        .expect("the resume action is in the Program journal");
+    assert_eq!(audit.kind, "agentic.action_applied");
+    assert_eq!(
+        audit.payload.pointer("/envelope/action/kind"),
+        Some(&serde_json::json!("program_resumed"))
+    );
+    // Replaying the exact action returns a duplicate, adds no event.
+    let replay = service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-action-1",
+            "objective-1",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("replay applies");
+    assert!(replay.duplicate);
+    // A second executor of the same transition is a no-op, not a second move.
+    let duplicate = service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-action-2",
+            "objective-1",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("idempotent resume applies");
+    assert_eq!(
+        duplicate.status,
+        harness_contract::agent_action::AgentActionStatus::Applied
+    );
+    let after = service.project("program-1").expect("project");
+    assert_eq!(after.turn_id, "turn-2");
+    assert_eq!(after.resumed_from_turns, vec!["turn-1".to_string()]);
+}
+
+#[test]
+fn program_resumed_refuses_a_stale_from_turn() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    let rejected = service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-stale",
+            "objective-1",
+            "turn-9",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("a stale resume is a refusal, not an error");
+    assert_eq!(
+        rejected.status,
+        harness_contract::agent_action::AgentActionStatus::Rejected
+    );
+    assert_eq!(
+        rejected.error.as_ref().map(|error| error.code.as_str()),
+        Some("program_resumed_from_turn_mismatch")
+    );
+    let unchanged = service.project("program-1").expect("project");
+    assert_eq!(unchanged.turn_id, "turn-1");
+}
+
+#[test]
+fn program_resumed_refuses_a_foreign_objective() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    let rejected = service
+        .apply_runtime_program_resumed(&resumed_envelope(
+            "resume-foreign",
+            "objective-other",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("a foreign objective is a refusal, not an error");
+    assert_eq!(
+        rejected.status,
+        harness_contract::agent_action::AgentActionStatus::Rejected
+    );
+    assert_eq!(
+        rejected.error.as_ref().map(|error| error.code.as_str()),
+        Some("program_resumed_objective_mismatch")
+    );
+}
+
+#[test]
+fn program_resumed_is_not_a_model_action() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    let rejected = service
+        .apply(&resumed_envelope(
+            "resume-model",
+            "objective-1",
+            "turn-1",
+            "turn-2",
+            "root-execution-2",
+        ))
+        .expect("the generic apply path answers with a refusal");
+    assert_eq!(
+        rejected.status,
+        harness_contract::agent_action::AgentActionStatus::Rejected
+    );
+    assert_eq!(
+        rejected.error.as_ref().map(|error| error.code.as_str()),
+        Some("internal_action_requires_runtime_owner")
+    );
+}
+

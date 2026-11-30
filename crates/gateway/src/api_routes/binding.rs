@@ -2005,6 +2005,11 @@ pub(crate) const GATEWAY_ROUTE_BINDINGS: &[GatewayRouteBinding] = &[
         handler: "managed_agent_event_handler",
     },
     GatewayRouteBinding {
+        route: routes::POST_API_RUNTIME_OBJECTIVES_BY_OBJECTIVE_ID_RESUME,
+        source: "runtime_routes.rs",
+        handler: "resume_runtime_objective",
+    },
+    GatewayRouteBinding {
         route: routes::POST_API_RUNTIME_OUTBOX_BY_DIRECTION_BY_ID_RETRY,
         source: "runtime_routes.rs",
         handler: "retry_runtime_outbox",

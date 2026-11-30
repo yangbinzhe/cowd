@@ -49,7 +49,10 @@ pub(super) fn validate_transition_with_admission_contexts(
 ) -> Option<(&'static str, String)> {
     let retiring = retirement.is_some_and(|context| context.covers(projection, envelope));
     if projection.status == crate::agentic::program::AgenticProgramStatus::CompletionRequested
-        && !matches!(envelope.action, AgentAction::StateInspect(_))
+        && !matches!(
+            envelope.action,
+            AgentAction::StateInspect(_) | AgentAction::ProgramResumed(_)
+        )
         && !retiring
     {
         return Some((
@@ -341,6 +344,66 @@ pub(super) fn validate_transition_with_admission_contexts(
                 }
                 other => other.map(|gap| ("objective_not_verifiable", gap)),
             }
+        }
+        AgentAction::ProgramResumed(input) => {
+            // Resume is a Runtime lifecycle action, never a model tool. The
+            // contract and the projection enforce the same identity rules; the
+            // pre-commit copy exists so a stale or foreign resume is refused
+            // before the Program journal grows instead of after it committed.
+            if !matches!(envelope.actor.kind, AgentActorKind::Root | AgentActorKind::Supervisor)
+            {
+                return Some((
+                    "program_resumed_not_delegated",
+                    "only Runtime may resume a Program onto a new Turn".to_string(),
+                ));
+            }
+            if input.objective_id != projection.objective_id {
+                return Some((
+                    "program_resumed_objective_mismatch",
+                    format!(
+                        "resume names Objective {}, but this Program is bound to {}",
+                        input.objective_id, projection.objective_id
+                    ),
+                ));
+            }
+            if input.program_id != projection.program_id {
+                return Some((
+                    "program_resumed_program_mismatch",
+                    format!(
+                        "resume names Program {}, but this stream is {}",
+                        input.program_id, projection.program_id
+                    ),
+                ));
+            }
+            if envelope.actor.session_id != projection.session_id {
+                return Some((
+                    "program_resumed_session_mismatch",
+                    "resume belongs to a different Session".to_string(),
+                ));
+            }
+            if input.turn_id == projection.turn_id {
+                return if projection.root_execution_id.as_deref()
+                    == Some(input.root_execution_id.as_str())
+                {
+                    None
+                } else {
+                    Some((
+                        "program_resumed_root_conflict",
+                        "the Program already resumed onto this Turn under another execution graph"
+                            .to_string(),
+                    ))
+                };
+            }
+            if input.from_turn_id != projection.turn_id {
+                return Some((
+                    "program_resumed_from_turn_mismatch",
+                    format!(
+                        "resume starts from Turn {}, but the Program is on Turn {}; reload the Objective before resuming",
+                        input.from_turn_id, projection.turn_id
+                    ),
+                ));
+            }
+            None
         }
     }
 }
