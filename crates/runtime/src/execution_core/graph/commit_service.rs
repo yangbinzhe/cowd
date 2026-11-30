@@ -6818,7 +6818,21 @@ impl ExecutionCommitService {
                 "proof child does not match its original admitted tool request".into(),
             )
         };
-        let source = delegated_agent_receipt_stream_id(request).ok_or_else(denied)?;
+        // Name WHAT is missing: the plain denial cost several live runs, because
+        // "proof child does not match" never said whether the request was a root
+        // call, a direct call, or a delegated call without an attempt.
+        let source = delegated_agent_receipt_stream_id(request).ok_or_else(|| {
+            ExecutionCommitError::InvalidCommand(format!(
+                "proof child does not match its original admitted tool request: no delegated parent (tool={} parent={} attempt={} key={})",
+                request.tool_name,
+                request.parent_execution.as_ref().map(|parent| parent.execution_id.as_str()).unwrap_or("-"),
+                request
+                    .parent_execution_attempt
+                    .map(|attempt| attempt.to_string())
+                    .unwrap_or_else(|| "-".into()),
+                request.idempotency_key,
+            ))
+        })?;
         let read = primary.kind == "execution.read.receipt";
         // Write retirement authenticates the original admission intent, not a
         // completed receipt. Each original producer owns its sequence encoding.
