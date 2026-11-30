@@ -4306,10 +4306,23 @@ impl AgentActionService {
                             });
                     projection.objective_summary.as_str()
                 };
-                if !objective.contains(requirement) {
+                // The requirement must cite the operator's own words. A reviewer
+                // that quotes one requirement sentence and then appends its own
+                // explanation is citing the words, not translating them - but the
+                // whole-string containment test rejected exactly that and cost a
+                // whole run (run125: nine `task_review` attempts refused with
+                // `review_requirement_not_in_objective`, the run never reached its
+                // review). Accept an exact quote of any requirement sentence.
+                let cited = objective.contains(requirement)
+                    || requirement
+                        .split(['；', ';', '。', '\n', '，', ','])
+                        .map(str::trim)
+                        .filter(|segment| segment.chars().count() >= 12)
+                        .any(|segment| objective.contains(segment));
+                if !cited {
                     return Ok(rejected(envelope, projection.revision,
                         "review_requirement_not_in_objective",
-                        &format!("operator_requirement does not occur in the bound original operator objective. Copy an exact relevant substring of the original objective below, not a translation or added Task acceptance. Explain the actual missing deliverable separately in reason. Bound original operator objective: {objective:?}. Rejected operator_requirement: {requirement:?}")));
+                        &format!("operator_requirement does not quote the bound original operator objective. Copy one exact requirement sentence from the original objective below (verbatim, no translation); you may append your own explanation in reason. Bound original operator objective: {objective:?}. Rejected operator_requirement: {requirement:?}")));
                 }
             }
         }
