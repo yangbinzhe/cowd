@@ -3856,32 +3856,12 @@ impl RuntimeServices {
         })
     }
 
-    /// True when the runtime handed this reviewer the submitted bodies for its
-    /// exact review execution (a durable prefetch attestation), which satisfies
-    /// the physical-read requirement without a separate tool read.
-    fn review_body_prefetched(
-        &self,
-        actor: &harness_contract::agent_action::AgentActorBinding,
-        program: &crate::AgenticProgramProjection,
-    ) -> bool {
-        let stream_id = format!("agentic-program:{}", program.program_id);
-        let Ok(events) = self.event_store().list_stream(&stream_id) else {
-            return false;
-        };
-        events.iter().any(|event| {
-            event.kind == "agentic.review_body_prefetched"
-                && event
-                    .payload
-                    .get("program_id")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(program.program_id.as_str())
-                && event
-                    .payload
-                    .get("execution_id")
-                    .and_then(serde_json::Value::as_str)
-                    == actor.execution_id.as_deref()
-        })
-    }
+    // The prefetch attestation (`agentic.review_body_prefetched`) is emitted by
+    // the model loop for audit, but the review build already tolerates a
+    // reviewer that read nothing (the coverage gap is reported, not refused), so
+    // the old `review_body_prefetched()` predicate had no caller. Deleted rather
+    // than wired: a second "did it count?" path beside the coverage report is
+    // exactly the scattered duplication this version removes.
 }
 
 #[cfg(test)]
