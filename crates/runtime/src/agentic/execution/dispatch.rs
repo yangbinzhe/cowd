@@ -1621,16 +1621,37 @@ impl RuntimeServices {
             // resumed gateway left the waiting Objective undriven forever
             // (run118 copies: only `agent.requeued_recovery` appeared). Wake it;
             // a Session owner that is not live defers instead of failing boot.
-            if let Some(root) = snapshot.root_execution_id.as_deref() {
-                let goal_id = format!("goal:{root}");
-                let waiting = self
-                    .goal_store()
-                    .projection(&goal_id)
+            // Older programs carry no `root_execution_id` in the projection,
+            // so fall back to the Goal streams of this Session: the waiting
+            // Objective is the one this program owes.
+            let waiting_goal = snapshot.root_execution_id.as_deref().and_then(|root| {
+                self.goal_store()
+                    .projection(&format!("goal:{root}"))
                     .ok()
                     .flatten()
-                    .and_then(|goal| goal.goal.waiting.map(|wait| wait.reason))
-                    .is_some();
-                if waiting {
+                    .filter(|goal| goal.goal.waiting.is_some())
+                    .map(|_| format!("goal:{root}"))
+            });
+            let waiting_goal = if waiting_goal.is_some() {
+                waiting_goal
+            } else {
+                self.event_store()
+                    .stream_ids_for_scope(crate::RuntimeEventScope::Goal)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .find(|stream| {
+                        self.goal_store()
+                            .projection(stream)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|goal| {
+                                goal.goal.waiting.is_some()
+                                    && goal.goal.session_id == snapshot.session_id
+                            })
+                    })
+            };
+            if waiting_goal.is_some() {
                     match crate::execution_core::graph::executors::resolve_agentic_program_wait(
                         program_id,
                         &self.agent_action_service(),
@@ -1651,7 +1672,6 @@ impl RuntimeServices {
                             "startup could not drive a waiting Goal; it stays durable for the owner's next turn"
                         ),
                     }
-                }
             }
         }
         if !failures.is_empty() {
