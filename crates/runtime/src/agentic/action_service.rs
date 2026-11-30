@@ -4313,12 +4313,7 @@ impl AgentActionService {
                 // whole run (run125: nine `task_review` attempts refused with
                 // `review_requirement_not_in_objective`, the run never reached its
                 // review). Accept an exact quote of any requirement sentence.
-                let cited = objective.contains(requirement)
-                    || requirement
-                        .split(['；', ';', '。', '\n', '，', ','])
-                        .map(str::trim)
-                        .filter(|segment| segment.chars().count() >= 12)
-                        .any(|segment| objective.contains(segment));
+                let cited = requirement_cites_objective(objective, requirement);
                 if !cited {
                     return Ok(rejected(envelope, projection.revision,
                         "review_requirement_not_in_objective",
@@ -8839,5 +8834,52 @@ impl AgentActionService {
         envelope: &AgentActionEnvelope,
     ) -> Result<AgentActionObservation, AgentActionServiceError> {
         self.apply_runtime_supervisor(envelope)
+    }
+}
+
+/// Whether a reviewer's `operator_requirement` cites the bound operator
+/// objective. An exact whole-string quote always counts; so does a verbatim
+/// quote of one requirement sentence followed by the reviewer's own note, which
+/// is what a reviewer actually writes and what the whole-string test refused
+/// (run125: nine `task_review` attempts lost to `review_requirement_not_in_objective`).
+pub(crate) fn requirement_cites_objective(objective: &str, requirement: &str) -> bool {
+    objective.contains(requirement)
+        || requirement
+            .split(['；', ';', '。', '\n', '，', ','])
+            .map(str::trim)
+            .filter(|segment| segment.chars().count() >= 12)
+            .any(|segment| objective.contains(segment))
+}
+
+#[cfg(test)]
+mod requirement_citation_tests {
+    use super::requirement_cites_objective;
+
+    const OBJECTIVE: &str = "读取 crates/runtime/src/lib.rs、crates/tools/src/lib.rs、crates/memory/src/lib.rs 三个源码文件，每个文件给出一个可核验事实（文件路径 + 事实），并在结论里列出至少三个本次实际读取的完整路径。";
+
+    #[test]
+    fn an_exact_quote_counts() {
+        assert!(requirement_cites_objective(
+            OBJECTIVE,
+            "读取 crates/runtime/src/lib.rs、crates/tools/src/lib.rs、crates/memory/src/lib.rs 三个源码文件"
+        ));
+    }
+
+    #[test]
+    fn a_quoted_sentence_plus_a_reviewer_note_counts() {
+        // run125: the reviewer quoted one requirement sentence and appended its
+        // own explanation; whole-string containment refused all nine attempts.
+        assert!(requirement_cites_objective(
+            OBJECTIVE,
+            "读取 crates/runtime/src/lib.rs、crates/tools/src/lib.rs、crates/memory/src/lib.rs 三个源码文件；领取者必须用 read_file(complete=true) 读到 EOF，并在正文写出事实。"
+        ));
+    }
+
+    #[test]
+    fn a_translation_does_not_count() {
+        assert!(!requirement_cites_objective(
+            OBJECTIVE,
+            "the operator wants three files read and one fact each"
+        ));
     }
 }
