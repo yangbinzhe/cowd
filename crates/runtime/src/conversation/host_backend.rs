@@ -3644,19 +3644,12 @@ where
                                     &state.turn_id,
                                 )
                                 .filter(|gap| gap.starts_with("issue_requires_classification"));
-                                let (gate, allow, instruction) = match issue_gap {
-                                    Some(detail) => (
-                                        "agentic-exit-issue-gap",
-                                        "message_publish",
-                                        format!(
-                                            "Runtime exit gate: the Objective cannot request completion until this issue is classified ({detail}). Call ONE message_publish carrying issue_dispositions: the exact issue ref, a disposition of must_resolve, disclose or resolved, a durable reason_ref, and evidence_refs drawn from artifact://, tool://, task:, issue: or program:. The completion request comes after that call applies."
-                                        ),
+                                let (gate, allow) = exit_gate_choice(issue_gap.is_some());
+                                let instruction = match issue_gap {
+                                    Some(detail) => format!(
+                                        "Runtime exit gate: the Objective cannot request completion until this issue is classified ({detail}). Call ONE message_publish carrying issue_dispositions: the exact issue ref, a disposition of must_resolve, disclose or resolved, a durable reason_ref, and evidence_refs drawn from artifact://, tool://, task:, issue: or program:. The completion request comes after that call applies."
                                     ),
-                                    None => (
-                                        "agentic-exit-answer-gate",
-                                        "objective_complete_request",
-                                        "Runtime exit gate: every collaboration Task is concluded but the Objective has no completion request, so this answer ends the turn with an open Objective. Call objective_complete_request now with the delivered result refs; it is the only remaining step.".to_string(),
-                                    ),
+                                    None => "Runtime exit gate: every collaboration Task is concluded but the Objective has no completion request, so this answer ends the turn with an open Objective. Call objective_complete_request now with the delivered result refs; it is the only remaining step.".to_string(),
                                 };
                                 state.force_tool_allowlist_next_model =
                                     Some([allow.to_string()].into_iter().collect());
@@ -6250,6 +6243,20 @@ pub(super) fn live_work_tasks(
 /// run89/run92 ended through the settle loop with every Task concluded and no
 /// request; run90 was closed partial by the budget on the same shape. This is
 /// the single predicate both gates read.
+/// Which tool the exit gate must hand the model, and under which node name.
+///
+/// A gap that is an unclassified issue cannot be cleared by the completion
+/// request: the request itself waits on the classification (run120: the model
+/// was narrowed to `objective_complete_request` while the rung demanded
+/// `message_publish`, so 22 drives failed and the Objective never closed).
+pub(super) fn exit_gate_choice(issue_gap: bool) -> (&'static str, &'static str) {
+    if issue_gap {
+        ("agentic-exit-issue-gap", "message_publish")
+    } else {
+        ("agentic-exit-answer-gate", "objective_complete_request")
+    }
+}
+
 pub(super) fn program_owes_only_exit(
     program: &crate::AgenticProgramProjection,
 ) -> bool {

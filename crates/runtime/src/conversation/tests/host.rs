@@ -1107,6 +1107,21 @@ fn a_concluded_program_owes_only_its_completion_request() {
     assert!(budget_closure_allowed(false, 0));
 }
 
+#[test]
+fn exit_gate_hands_the_rung_that_can_clear_the_gap() {
+    use super::host_backend::exit_gate_choice;
+    // An unclassified issue blocks the completion request itself, so the gate
+    // must surface the classification tool (run120 deadlock).
+    assert_eq!(
+        exit_gate_choice(true),
+        ("agentic-exit-issue-gap", "message_publish")
+    );
+    assert_eq!(
+        exit_gate_choice(false),
+        ("agentic-exit-answer-gate", "objective_complete_request")
+    );
+}
+
 
 /// 71.1: the watchdog cancels only a stalled model head, and only three times.
 #[test]
