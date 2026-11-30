@@ -643,6 +643,73 @@ pub fn requested_sub_call_tools(tool_name: &str, input: &Value) -> SubCallAuthor
     SubCallAuthorization::Requires(names)
 }
 
+/// Runtime-owned tools that were never part of the built-in orchestration
+/// vocabulary. They are ordinary provider tools: the model issues them as
+/// separate parallel calls in the same turn (the Runtime batches those
+/// natively), so a refusal must say that instead of only naming the tool.
+fn is_runtime_owned_orchestration_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "read_ref"
+            | "evidence_retrieve"
+            | "context_retrieve"
+            | "state_inspect"
+            | "artifact_commit"
+            | "artifact_publish"
+            | "artifact_materialize"
+            | "working_context"
+            | "private_note"
+            | "agent_action_batch"
+    )
+}
+
+fn orchestration_dispatch_rejection(tool: &str) -> String {
+    let hint = if tool.contains('$') {
+        "tool names are literals and may not contain `$`"
+    } else if is_runtime_owned_orchestration_tool(tool) {
+        "it is a Runtime-owned tool, not a built-in workspace tool. Call these as separate parallel tool calls in the same turn; they batch natively and need no orchestrator"
+    } else {
+        "expected an allowed literal built-in workspace tool"
+    };
+    format!("tool_orchestrate cannot dispatch `{tool}`: {hint}")
+}
+
+/// The sub-call tools an orchestration program names, when the bytes are
+/// structurally a program.
+///
+/// `None` means the input is not a program at all (a schema placeholder or an
+/// unknown step kind). The schema and `effect_preflight` own that refusal; only
+/// a program that names concrete tools can be re-spelled as separate provider
+/// calls, so only that case earns the "call it directly" guidance.
+fn named_sub_call_tools(input: &Value) -> Option<Vec<String>> {
+    let parsed: OrchestrateInput = serde_json::from_value(input.clone()).ok()?;
+    let mut tools = Vec::new();
+    for step in &parsed.steps {
+        match &step.kind {
+            StepKind::Call { tool, .. }
+            | StepKind::When { tool, .. }
+            | StepKind::Map { tool, .. }
+            | StepKind::Repeat { tool, .. } => tools.push(tool.clone()),
+            StepKind::Batch { calls, .. } => {
+                tools.extend(calls.iter().map(|call| call.tool.clone()));
+            }
+            StepKind::Compute { .. } => tools.push("execute_code".to_string()),
+            StepKind::Filter { .. } | StepKind::Collect { .. } => {}
+        }
+    }
+    Some(tools)
+}
+
+/// The first named sub-call the built-in executor cannot dispatch, with the
+/// model-facing reason. `None` when the input is not a program (the schema or
+/// `effect_preflight` refusal owns it) or when every named tool is dispatchable.
+pub(crate) fn non_dispatchable_sub_call(input: &Value) -> Option<String> {
+    let tool = named_sub_call_tools(input)?
+        .into_iter()
+        .find(|tool| tool.contains('$') || !is_allowed_orchestration_tool(tool))?;
+    Some(orchestration_dispatch_rejection(&tool))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreflightCall {
     pub step_id: String,
@@ -671,9 +738,7 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
         let (operation, _) = step_descriptor(&step.kind);
         let mut append = |tool: &str, input: &Value, maximum_calls: usize, compute: bool| {
             if tool.contains('$') || !is_allowed_orchestration_tool(tool) {
-                return Err(format!(
-                    "tool_orchestrate cannot dispatch `{tool}`: expected an allowed literal tool"
-                ));
+                return Err(orchestration_dispatch_rejection(tool));
             }
             let mut references = Vec::new();
             let value = if compute { &input["input"] } else { input };
@@ -1008,9 +1073,7 @@ fn call_tool_uncounted(
     input: &Value,
 ) -> Result<Value, String> {
     if !is_allowed_orchestration_tool(tool) {
-        return Err(format!(
-            "tool_orchestrate cannot dispatch `{tool}`: not an allowed orchestration tool"
-        ));
+        return Err(orchestration_dispatch_rejection(tool));
     }
     // Other child tools are not represented by search novelty candidates.
     if tool != "grep_search" { lease.discard_orchestrated_searches(); }
@@ -1473,6 +1536,34 @@ mod tests {
             requested_sub_call_tools("tool_orchestrate", &json!({"bad": true})),
             SubCallAuthorization::Invalid(_)
         ));
+    }
+
+    #[test]
+    fn runtime_read_tools_are_refused_with_the_direct_call_spelling() {
+        for tool in ["read_ref", "state_inspect", "evidence_retrieve"] {
+            let program = json!({
+                "steps": [{
+                    "id": "reads",
+                    "op": "batch",
+                    "calls": [{"tool": tool, "input": {}}]
+                }]
+            });
+            let reason = non_dispatchable_sub_call(&program)
+                .expect("a named Runtime tool is not dispatchable");
+            assert!(reason.contains(&format!("`{tool}`")), "{reason}");
+            assert!(
+                reason.contains("separate parallel tool calls in the same turn"),
+                "{reason}"
+            );
+        }
+        // A structurally invalid input is owned by the schema/preflight; it must
+        // not pretend to name a concrete tool.
+        assert!(non_dispatchable_sub_call(&json!({"bad": true})).is_none());
+        // A dispatchable program earns no refusal at all.
+        let okay = json!({
+            "steps": [{"id": "r", "op": "call", "tool": "read_file", "input": {"path": "a"}}]
+        });
+        assert!(non_dispatchable_sub_call(&okay).is_none());
     }
 
     #[test]

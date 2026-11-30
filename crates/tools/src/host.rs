@@ -816,24 +816,37 @@ impl ToolHostLease {
             // unresolved, and the composite stays conservative because an
             // unresolved composite is unknown/Secret with the widest
             // permission - so the decision still fails closed.
+            // A program that names a tool the built-in executor cannot dispatch
+            // is not an unprovable effect: it is an invalid call. The program is
+            // refused by `validate_input`/`authorize_and_canonicalize` with the
+            // offending tool named, and no child runs. Describing it as Unknown
+            // used to violate the governed planner invariant that a registered
+            // descriptor declares a concrete scope, which surfaced as
+            // `invalid normalized scope unknown` for tool_orchestrate alone.
+            // A refused program has no effect to describe, so keep the tool's
+            // own registered floor (read-only unless the catalog raised it).
+            let undispatchable = preflight
+                .is_err()
+                .then(|| crate::executor::orchestrate::non_dispatchable_sub_call(input))
+                .flatten();
             let (children, child_indices, unresolved) = match preflight.as_ref() {
                 Ok(calls) => self.orchestration_child_effects_partial(calls),
+                Err(_) if undispatchable.is_some() => (Vec::new(), Vec::new(), false),
                 Err(_) => (Vec::new(), Vec::new(), true),
             };
-            let floor = preflight
-                .as_ref()
-                .map(|calls| {
-                    calls.iter().fold(permission, |floor, call| {
-                        crate::tool_orchestrator::stricter_permission(
-                            floor,
-                            self.snapshot
-                                .catalog
-                                .required_permission(&call.tool)
-                                .unwrap_or(ToolPermissionMode::DangerFullAccess),
-                        )
-                    })
-                })
-                .unwrap_or(ToolPermissionMode::DangerFullAccess);
+            let floor = match preflight.as_ref() {
+                Ok(calls) => calls.iter().fold(permission, |floor, call| {
+                    crate::tool_orchestrator::stricter_permission(
+                        floor,
+                        self.snapshot
+                            .catalog
+                            .required_permission(&call.tool)
+                            .unwrap_or(ToolPermissionMode::DangerFullAccess),
+                    )
+                }),
+                Err(_) if undispatchable.is_some() => permission,
+                Err(_) => ToolPermissionMode::DangerFullAccess,
+            };
             let mut fingerprints = preflight
                 .as_ref()
                 .ok()
@@ -1025,9 +1038,23 @@ impl ToolHostLease {
             "$",
         )
         .map_err(|reason| ToolHostError::InputContract {
-            tool: canonical_id,
+            tool: canonical_id.clone(),
             reason,
-        })
+        })?;
+        // A structurally valid program that names a tool the built-in executor
+        // cannot dispatch is refused here, before the governed plan describes
+        // its effect, with the offending Runtime tool named and the correct
+        // spelling: Runtime reads are ordinary provider tools and already batch
+        // as separate parallel calls in one turn.
+        if canonical_id == "tool_orchestrate" {
+            if let Some(reason) = crate::executor::orchestrate::non_dispatchable_sub_call(input) {
+                return Err(ToolHostError::InputContract {
+                    tool: canonical_id,
+                    reason,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Prepare one immutable governed invocation from the pinned catalog
@@ -3723,7 +3750,17 @@ mod tests {
         ] {
             let program = json!({"steps":[{"id":"bad","op":"call","tool":tool,"input":{}}]});
             let effect = after.describe_effect("tool_orchestrate", &program);
-            assert_eq!(effect.effect_kind, ToolEffectKind::Unknown);
+            // A program that names a tool the executor cannot dispatch is an
+            // invalid call, not an unprovable effect: the tool's own registered
+            // floor stays concrete so the governed planner does not reject a
+            // registered descriptor as `invalid normalized scope unknown`.
+            // Authorization still refuses the call, naming the offending tool.
+            assert_eq!(
+                effect.effect_kind,
+                ToolEffectKind::Read,
+                "`{tool}` must keep the tool's concrete registered floor"
+            );
+            assert_eq!(effect.required_permission, ToolPermissionMode::ReadOnly);
             assert!(matches!(
                 after.validate_authorization(
                     &authorization(&effect, None),

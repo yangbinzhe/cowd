@@ -25,6 +25,10 @@ pub mod services;
 pub mod strategy_decision;
 mod supervisor;
 
+#[cfg(test)]
+#[path = "tests/scope.rs"]
+mod scope_tests;
+
 pub use budget::{
     DurableProviderBudgetReservation, ParentExecutionBudgetLedger, ParentExecutionBudgetSnapshot,
 };
