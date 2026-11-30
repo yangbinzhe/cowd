@@ -1172,7 +1172,11 @@ pub(crate) fn authenticate_original_single_review(
         original_node_review_index(store, &request, &ticket, &intent, &physical, &mut sources)?
     } else {
         super::results::authenticate_root_receipt_owner(store, &physical, &mut sources).map_err(|error| error.to_string())?;
-        let (owner, original_attempt, _) = super::results::original_root_effect_owner(&physical)?;
+        // The owner record is written on the ADMITTED INTENT, not on the
+        // terminal receipt: reading it from the receipt refused a valid root
+        // effect with `root effect lacks its original admitted owner`
+        // (run123's only objective_review refusal after the parent fix).
+        let (owner, original_attempt, _) = super::results::original_root_effect_owner(&intent)?;
         let node = owner.node_id.as_deref().ok_or("single review original activity node missing")?;
         if owner.session_id != context.actor.session_id || owner.turn_id != context.actor.turn_id
             || owner.root_execution_id != ticket.graph_id || node != ticket.node_id || original_attempt != ticket.attempt {
@@ -1478,7 +1482,7 @@ pub(crate) fn authenticate_original_root_member_review(
         original_node_review_index(store, &request, &ticket, &intent, &primary, &mut physical_cuts)?
     } else {
         super::results::authenticate_root_receipt_owner(store, &primary, &mut physical_cuts).map_err(|error| error.to_string())?;
-        let (owner, attempt, _) = super::results::original_root_effect_owner(&primary)?;
+        let (owner, attempt, _) = super::results::original_root_effect_owner(&intent)?;
         let node = owner.node_id.as_deref().ok_or("Root member physical node missing")?;
         if owner.root_execution_id != ticket.graph_id || node != ticket.node_id || attempt != ticket.attempt
             || owner.session_id != context.actor.session_id || owner.turn_id != context.actor.turn_id {
