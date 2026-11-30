@@ -1621,58 +1621,10 @@ impl RuntimeServices {
             // resumed gateway left the waiting Objective undriven forever
             // (run118 copies: only `agent.requeued_recovery` appeared). Wake it;
             // a Session owner that is not live defers instead of failing boot.
-            // Older programs carry no `root_execution_id` in the projection,
-            // so fall back to the Goal streams of this Session: the waiting
-            // Objective is the one this program owes.
-            let waiting_goal = snapshot.root_execution_id.as_deref().and_then(|root| {
-                self.goal_store()
-                    .projection(&format!("goal:{root}"))
-                    .ok()
-                    .flatten()
-                    .filter(|goal| goal.goal.waiting.is_some())
-                    .map(|_| format!("goal:{root}"))
-            });
-            let waiting_goal = if waiting_goal.is_some() {
-                waiting_goal
-            } else {
-                self.event_store()
-                    .stream_ids_for_scope(crate::RuntimeEventScope::Goal)
-                    .ok()
-                    .into_iter()
-                    .flatten()
-                    .find(|stream| {
-                        self.goal_store()
-                            .projection(stream)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|goal| {
-                                goal.goal.waiting.is_some()
-                                    && goal.goal.session_id == snapshot.session_id
-                            })
-                    })
-            };
-            if waiting_goal.is_some() {
-                    match crate::execution_core::graph::executors::resolve_agentic_program_wait(
-                        program_id,
-                        &self.agent_action_service(),
-                        self.graph_state_store(),
-                        self.execution_supervisor().as_ref(),
-                        true,
-                    )
-                    .await
-                    {
-                        Ok(released) => tracing::info!(
-                            program = %program_id,
-                            released,
-                            "startup drove a waiting Goal"
-                        ),
-                        Err(error) => tracing::warn!(
-                            program = %program_id,
-                            %error,
-                            "startup could not drive a waiting Goal; it stays durable for the owner's next turn"
-                        ),
-                    }
-            }
+            // Waiting Goals are reconciled by the dedicated startup pass
+            // (`recover_agentic_program_waits_on_startup_excluding_sessions`, called
+            // from `reconcile_agentic_startup`); this Task-only pass must not grow a
+            // second, duplicate wait path.
         }
         if !failures.is_empty() {
             return Err(format!(
