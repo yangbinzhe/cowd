@@ -2518,7 +2518,7 @@ where
                                 crate::ContextSourceKind::Task,
                                 crate::ContextRole::Instruction,
                                 format!(
-                                    "Runtime review carrier required: the Objective waits on the original-intent review ({}). Publish ONE Task with purpose=exploration whose acceptance explicitly instructs the reviewer to call the objective_review tool (NOT task_review) with: decision, criterion_ref=user_intent, the artifact:// results it read, its own tool:// read receipts, and a reason. Evidence refs = the current result refs cited in the wait. A delivery Task is refused in this state. The invited distinct Agent claims it, reads every cited artifact:// itself, and calls objective_review; task_review alone does not satisfy the Objective.",
+                                    "Runtime review carrier required: the Objective waits on the original-intent review ({}). Publish ONE Task with purpose=exploration whose acceptance tells the reviewer to read every cited artifact itself and then ACCEPT the carrier with task_review (decision=accept, its own read receipts as evidence). The runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task is refused in this state, and a new delivery report does not satisfy the Objective.",
                                     wait.reason
                                 ),
                             );
@@ -3495,7 +3495,7 @@ where
                                 ContextSourceKind::Task,
                                 ContextRole::Instruction,
                                 format!(
-                                    "Runtime review gate: your answer ends the turn, but the Objective is still waiting on the original-intent review ({}). Do not finish. Call ONE task_publish with purpose=exploration whose acceptance explicitly tells the reviewer to call the objective_review tool (NOT task_review) with decision, criterion_ref=user_intent, the artifact:// results it read, its own tool:// read receipts, and a reason; a delivery Task is frozen. The invited distinct Agent reads every cited artifact:// and calls objective_review.",
+                                    "Runtime review gate: your answer ends the turn, but the Objective is still waiting on the original-intent review ({}). Do not finish. Call ONE task_publish with purpose=exploration whose acceptance tells the reviewer to read every cited artifact itself and then accept the carrier with task_review (its own read receipts as evidence); the runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task is frozen and a new delivery report does not satisfy the Objective.",
                                     wait_reason
                                 ),
                             );

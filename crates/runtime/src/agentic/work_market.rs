@@ -355,7 +355,7 @@ fn task_acceptance_with_review_duty(input: &TaskPublishInput) -> String {
         return acceptance;
     }
     format!(
-        "{acceptance}\n\nRuntime review duty (this Task is the Objective's review carrier): after reading the cited results yourself, call the objective_review tool for criterion user_intent with the decision, the artifact:// results you actually read, your own tool:// read receipts, and a reason. A task_review accept does not satisfy the Objective; objective_review is refused for the result producer and for the root."
+        "{acceptance}\n\nRuntime review duty (this Task is the Objective's review carrier): read the cited results yourself, then call task_review with decision=accept, this Task's ref, and your own tool:// read receipts as evidence. The runtime converts that accepted carrier review into the Objective's user_intent review with the proof your own execution produced, so you do NOT call objective_review yourself (it is refused for the result producer and for the root). Do not produce a new delivery report."
     )
 }
 
