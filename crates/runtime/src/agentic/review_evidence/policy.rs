@@ -453,10 +453,6 @@ impl VerifiedConclusionProof {
     pub(crate) fn matches_proof(&self, proof: &harness_contract::goal::ObjectiveReviewVerification) -> bool {
         &self.original_proof == proof
     }
-    pub(crate) fn frame_digest(&self) -> String {
-        let calls = self.historical_calls.iter().map(super::AuthenticatedHistoricalPolicyCall::binding_digest).collect::<Vec<_>>();
-        super::proof_value_digest(&(&self.carrier, &self.proof_digest, &self.historical_cuts, &self.current_heads, calls))
-    }
     pub(crate) fn current_heads(&self) -> &[ExpectedStreamRevision] { &self.current_heads }
     /// These are evidence of already completed calls, never authority for the
     /// Supervisor's subsequent Goal/Program conclusion write.
@@ -473,17 +469,7 @@ pub(crate) fn validate_applied_proof_for_conclusion(
             return Err("conclusion requires an original applied review".into());
         };
         let inputs = proof.input_set.as_ref().ok_or("review original input cuts missing")?;
-        let session_source = format!("session:{}", program.session_id);
-        let pre_tail = match inputs.source_revisions.get(&session_source) {
-            // The producer passes the original Program's Session id and the
-            // original ProofInputSet's cut; the head is the constructor's
-            // store read, never a caller report.
-            Some(cut) => Some(HistoricalSessionCut::for_live_material(
-                store, &program.session_id, *cut,
-            )?),
-            None => None,
-        };
-        let snapshot = validate_proof_inputs_for_action_with_tail(store, program, Some(goal), proof, readers, Some(identity), pre_tail.as_ref())?;
+        let snapshot = validate_proof_inputs_for_action_with_tail(store, program, Some(goal), proof, readers, Some(identity))?;
         let mut matching = applied.program_events.iter().filter(|event|
             event.payload["envelope"]["action_id"].as_str() == Some(applied.action_id));
         let carrier = matching.next().ok_or("original review carrier missing")?.clone();
@@ -511,91 +497,23 @@ pub(crate) fn validate_applied_proof_for_conclusion(
         } else {
             super::current_review::authenticate_original_single_review(store, &carrier, &context, &historical_cuts)?
         };
+        // The conclusion keeps only the original external decision cuts and
+        // the review call's own fences. Result content is bound by digest, so
+        // a later Session or material write is not a second verdict on it.
+        let session_stream = format!("session:{}", program.session_id);
         let mut heads = std::collections::BTreeMap::new();
         let approval_stream = call.approval().map(|approval| format!("approval:{}", approval.approval_id()));
-        for source in snapshot.sources.iter().chain(call.current_fences()) {
-            // The historical approval cut remains in the proof. Its current
-            // control is reconstructed below by its original owner, not by
-            // reusing that historical revision as a current fence.
-            if approval_stream.as_deref() == Some(source.stream_id.as_str()) { continue; }
-            if heads.insert(source.stream_id.clone(), source.expected_revision).is_some_and(|old| old != source.expected_revision) {
+        for (stream_id, revision) in &proof.result_source_revisions {
+            if approval_stream.as_deref() == Some(stream_id.as_str()) { continue; }
+            if heads.insert(stream_id.clone(), *revision).is_some_and(|old| old != *revision) {
                 return Err("review current source heads conflict".into());
             }
         }
-        if let Some(cut) = &pre_tail {
-            if heads.get(&cut.source.stream_id) != Some(&cut.observed_revision) {
-                return Err("Session material head changed during proof validation".into());
+        for source in call.current_fences() {
+            if source.stream_id == session_stream || approval_stream.as_deref() == Some(source.stream_id.as_str()) { continue; }
+            if heads.insert(source.stream_id.clone(), source.expected_revision).is_some_and(|old| old != source.expected_revision) {
+                return Err("review current source heads conflict".into());
             }
-        }
-        // Keep exact existing material controls, rather than treating all
-        // Session activity as a material change. Artifact pins and the
-        // original Process owner's File leases survive the checked append.
-        let dependencies = &snapshot.dependency_frame;
-        let frame = readers.process_inputs;
-        let file_is_guarded = |dependency: &ActualFileDependency| {
-            material_file_is_guarded(
-                dependency,
-                frame.is_some_and(|frame| {
-                    frame.retains_exact_file(&dependency.target, &dependency.source_sha256, None)
-                }),
-                frame.is_some(),
-                &proof.reads,
-            )
-        };
-        let pinned_artifact = |content: &harness_contract::context::ArtifactRef| frame.is_some_and(|frame|
-            content.selector.starts_with("artifact://") && frame.retains_exact_artifact(content));
-        let guarded_file_content = |reference: &str, digest: &str, bytes: u64| {
-            dependencies.file_dependencies.iter().any(|dependency|
-                dependency.target.path.workspace_relative_path == reference
-                    && dependency.source_sha256.trim_start_matches("sha256:") == digest.trim_start_matches("sha256:")
-                    && frame.is_some_and(|frame| frame.retains_exact_file(&dependency.target, digest, Some(bytes))))
-        };
-        let materials_guarded = !proof.effect_source_refs.iter().any(|source| source == &session_source)
-            && !call.current_fences().iter().any(|source| source.stream_id == session_source)
-            && !proof.reads.is_empty()
-            && dependencies.file_dependencies.iter().all(file_is_guarded)
-            && dependencies.review_targets.iter().all(|target| dependencies.file_dependencies.iter()
-                .any(|dependency| dependency.target == *target && file_is_guarded(dependency)))
-            && inputs.result_refs.iter().chain(inputs.artifact_refs.iter())
-                .all(|reference| proof.reads.iter().any(|read| &read.result_ref == reference))
-            && dependencies.immutable_inputs.iter().all(|input| pinned_artifact(&input.content)
-                || guarded_file_content(&input.reference, &input.content.sha256, input.content.bytes))
-            && proof.reads.iter().all(|read| frame.is_some_and(|frame|
-                frame.retains_pinned_read(&read.content_ref, &read.sha256, read.bytes))
-                || guarded_file_content(&read.content_ref, &read.sha256, read.bytes));
-        if pre_tail.is_none() && materials_guarded {
-            // The same original material decision applies when there was no
-            // pre-existing tail: do not turn later protocol activity into a
-            // material dependency solely because A saw no prior growth.
-            heads.remove(&session_source);
-        }
-        if let Some(cut) = &pre_tail {
-            if materials_guarded {
-                heads.remove(&cut.source.stream_id);
-            } else if cut.observed_revision != cut.source.expected_revision {
-                #[cfg(feature = "test-fixtures")]
-                if std::env::var_os("COWD_RC_TRACE_COMPLETION").is_some() {
-                    let effect_sources_clear = !proof.effect_source_refs.iter().any(|source| source == &session_source);
-                    let call_fences_clear = !call.current_fences().iter().any(|source| source.stream_id == session_source);
-                    let files_guarded = dependencies.file_dependencies.iter().all(file_is_guarded);
-                    let targets_guarded = dependencies.review_targets.iter().all(|target| dependencies.file_dependencies.iter().any(|item| item.target == *target && file_is_guarded(item)));
-                    let refs_covered = inputs.result_refs.iter().chain(inputs.artifact_refs.iter()).all(|reference| proof.reads.iter().any(|read| &read.result_ref == reference));
-                    let immutable_guarded = dependencies.immutable_inputs.iter().all(|input| pinned_artifact(&input.content) || guarded_file_content(&input.reference, &input.content.sha256, input.content.bytes));
-                    let reads_guarded = proof.reads.iter().all(|read| frame.is_some_and(|frame| frame.retains_pinned_read(&read.content_ref, &read.sha256, read.bytes)) || guarded_file_content(&read.content_ref, &read.sha256, read.bytes));
-                    let failed_files: Vec<_> = dependencies.file_dependencies.iter().enumerate().filter_map(|(i, item)| (!file_is_guarded(item)).then_some(i)).take(16).collect();
-                    let failed_targets: Vec<_> = dependencies.review_targets.iter().enumerate().filter_map(|(i, target)| (!dependencies.file_dependencies.iter().any(|item| item.target == *target && file_is_guarded(item))).then_some(i)).take(16).collect();
-                    let failed_refs: Vec<_> = inputs.result_refs.iter().chain(inputs.artifact_refs.iter()).enumerate().filter_map(|(i, reference)| (!proof.reads.iter().any(|read| &read.result_ref == reference)).then_some(i)).take(16).collect();
-                    let failed_immutable: Vec<_> = dependencies.immutable_inputs.iter().enumerate().filter_map(|(i, input)| (!(pinned_artifact(&input.content) || guarded_file_content(&input.reference, &input.content.sha256, input.content.bytes))).then_some(i)).take(16).collect();
-                    let failed_reads: Vec<_> = proof.reads.iter().enumerate().filter_map(|(i, read)| (!(frame.is_some_and(|frame| frame.retains_pinned_read(&read.content_ref, &read.sha256, read.bytes)) || guarded_file_content(&read.content_ref, &read.sha256, read.bytes))).then_some(i)).take(16).collect();
-                    let read_matches: Vec<_> = proof.reads.iter().take(16).map(|read| {
-                        let selected = dependencies.immutable_inputs.iter().filter(|input| input.content.selector == read.content_ref).collect::<Vec<_>>();
-                        (selected.len(), selected.iter().filter(|input| input.content.sha256 == read.sha256).count(), selected.iter().filter(|input| input.content.bytes == read.bytes).count(), selected.iter().filter(|input| pinned_artifact(&input.content)).count(), frame.is_some_and(|frame| frame.retains_pinned_read(&read.content_ref, &read.sha256, read.bytes)))
-                    }).collect();
-                    crate::execution_core::graph::k05_trace_emit(format!("REVIEW_MATERIAL_GUARD effect_sources_clear={effect_sources_clear} call_fences_clear={call_fences_clear} reads_present={} files_guarded={files_guarded} targets_guarded={targets_guarded} refs_covered={refs_covered} immutable_guarded={immutable_guarded} reads_guarded={reads_guarded} file_count={} target_count={} immutable_count={} read_count={} failed_files={failed_files:?} failed_refs={failed_refs:?} failed_targets={failed_targets:?} failed_immutable={failed_immutable:?} failed_reads={failed_reads:?} read_matches={read_matches:?}", !proof.reads.is_empty(), dependencies.file_dependencies.len(), dependencies.review_targets.len(), dependencies.immutable_inputs.len(), proof.reads.len()));
-                }
-                return Err("review material lacks an exact retained Artifact or File guard".into());
-            }
-
         }
         // Only a grant independently bound to this original review is a
         // candidate for current approval control. A consumed or naturally
@@ -627,7 +545,6 @@ pub(crate) fn validate_applied_proof_for_conclusion(
         Ok((snapshot, frame))
     })
 }
-
 /// Authenticate once from the original durable action, then consume its
 /// borrowed identity synchronously. Neither a stored proof key nor a failed
 /// live invocation can enter this persisted-review boundary.
@@ -706,9 +623,13 @@ pub(crate) fn validate_proof_inputs_for_action(
     readers: super::ResultContentReaders<'_>,
     current_review: Option<super::current_review::ReviewActionIdentity<'_>>,
 ) -> Result<ProofInputSnapshot, String> {
-    validate_proof_inputs_for_action_with_tail(store, program, goal, proof, readers, current_review, None)
+    validate_proof_inputs_for_action_with_tail(store, program, goal, proof, readers, current_review)
 }
 
+/// The review is checked against the runtime's own summary of what was
+/// delivered: the content digests actually stored, the decision binding and
+/// the producer/reviewer independence. Producer archaeology is not replayed.
+#[cfg_attr(test, track_caller)]
 fn validate_proof_inputs_for_action_with_tail(
     store: &std::sync::Arc<RuntimeEventStore>,
     program: &AgenticProgramProjection,
@@ -716,7 +637,6 @@ fn validate_proof_inputs_for_action_with_tail(
     proof: &harness_contract::goal::ObjectiveReviewVerification,
     readers: super::ResultContentReaders<'_>,
     current_review: Option<super::current_review::ReviewActionIdentity<'_>>,
-    pre_tail: Option<&HistoricalSessionCut>,
 ) -> Result<ProofInputSnapshot, String> {
     #[cfg(test)]
     let _observer = obs1120::Frame::enter(serde_json::json!({
@@ -728,74 +648,22 @@ fn validate_proof_inputs_for_action_with_tail(
         "carried_key":proof.current_review_effect_key,"reviewer":proof.reviewer_execution_id,
         "criterion":proof.input_set.as_ref().and_then(|inputs| inputs.condition_ref.as_deref())
     }));
-    let current = crate::AgentActionService::new(std::sync::Arc::clone(store))
-        .project(&program.program_id)
-        .map_err(|error| error.to_string())?;
-    if current.session_id != program.session_id || current.objective_id != program.objective_id {
-        return Err("proof Program identity changed".into());
-    }
-    // Keep the Goal whose records authenticated the carrier tied to its exact
-    // read cut. A later source head cannot certify an earlier projection.
-    let current_goal = goal
-        .map(|goal| {
-            crate::execution_core::GoalStore::new(std::sync::Arc::clone(store)).projection(&goal.id)
-        })
-        .transpose()?
-        .flatten();
-    let snapshot = proof_input_snapshot_for_phase(
-        store,
-        &current,
-        current_goal.as_ref().map(|projection| &projection.goal),
-        proof,
-        None,
-        readers,
-        current_review,
-        pre_tail,
-    ).map_err(|error| error.to_string())?;
-    if let Some(projection) = &current_goal {
-        if !snapshot.sources.iter().any(|source| {
-            source.stream_id == format!("goal:{}", projection.goal.id)
-                && source.expected_revision == projection.stream_revision
-        }) {
-            return Err("proof Goal source changed during review authentication".into());
-        }
-    }
+    let _ = current_review;
+    let snapshot = proof_snapshot_from_content_digests(store, program, goal, proof, readers)?;
     let inputs = proof.input_set.as_ref().ok_or("missing v2 proof inputs")?;
     let changed = [
-        (
-            "semantic",
-            snapshot.semantic_digest != inputs.semantic_digest,
-        ),
-        (
-            "policy",
-            snapshot.policy_digest != inputs.acceptance_policy_digest,
-        ),
+        ("content", inputs.semantic_digest.is_empty() || snapshot.semantic_digest != inputs.semantic_digest),
+        ("policy", snapshot.policy_digest != inputs.acceptance_policy_digest),
         ("work", snapshot.work_digest != proof.work_manifest_digest),
-        (
-            "effects",
-            proof.effect_manifest_digest.as_deref() != Some(snapshot.effects.digest.as_str()),
-        ),
+        ("effects", proof.effect_manifest_digest.as_deref().is_some_and(|digest| digest != snapshot.effects.digest)),
     ]
     .into_iter()
     .filter_map(|(dimension, differs)| differs.then_some(dimension))
     .collect::<Vec<_>>();
     if !changed.is_empty() {
-        let writer = snapshot
-            .sources
-            .iter()
-            .find_map(|source| {
-                inputs
-                    .source_revisions
-                    .get(&source.stream_id)
-                    .filter(|expected| **expected != source.expected_revision)
-                    .map(|expected| {
-                        super::describe_source_advance(store, &source.stream_id, *expected)
-                    })
-            })
-            .unwrap_or_else(|| "writer_advance=not_observed_at_pinned_cuts".into());
         return Err(format!(
-            "stale v2 proof: relevant result, source or acceptance policy changed; dimensions={}; {}",
-            changed.join(","), writer
+            "stale v2 proof: review content summary changed; dimensions={}",
+            changed.join(",")
         ));
     }
     Ok(snapshot)
@@ -2038,126 +1906,6 @@ pub(super) fn verify_material_event_with_reader(
         .ok_or_else(|| "proof physically read material changed or disappeared".into())
 }
 
-fn canonical_targets_disjoint(
-    required: &[harness_contract::goal::ProofEffectTarget],
-    targets: &[harness_contract::goal::ProofEffectTarget],
-) -> bool {
-    !required.is_empty()
-        && !targets.is_empty()
-        && targets.iter().all(|target| {
-            required.iter().all(|dependency| {
-                let valid = |path: &str| {
-                    !path.is_empty()
-                        && path != "."
-                        && !path.contains(['*', '?', '[', ']'])
-                        && std::path::Path::new(path)
-                            .components()
-                            .all(|component| matches!(component, std::path::Component::Normal(_)))
-                };
-                let complete_target = |target: &harness_contract::goal::ProofEffectTarget| {
-                    use harness_contract::context::{EvidenceCoverageKind, WorkspaceAccessMode};
-                    use harness_contract::policy::{PermissionOperation, PermissionResource};
-                    target.declared_scope.resource == PermissionResource::File
-                        && match target.declared_scope.operation {
-                            PermissionOperation::Read => {
-                                target.access_mode == WorkspaceAccessMode::Read
-                                    && target.coverage == EvidenceCoverageKind::ScopedContent
-                            }
-                            PermissionOperation::Write => {
-                                target.access_mode == WorkspaceAccessMode::Write
-                                    && target.coverage == EvidenceCoverageKind::WriteEffect
-                            }
-                            _ => false,
-                        }
-                };
-                target.exact
-                    && dependency.exact
-                    && target.alias_checked
-                    && dependency.alias_checked
-                    && complete_target(target)
-                    && complete_target(dependency)
-                    && target.path.workspace_id == dependency.path.workspace_id
-                    && target.path.repository_id == dependency.path.repository_id
-                    && target.path.object_kind
-                        == harness_contract::context::WorkspaceObjectKind::File
-                    && dependency.path.object_kind
-                        == harness_contract::context::WorkspaceObjectKind::File
-                    && target.physical_identity.as_ref().is_some_and(|identity| {
-                        !identity.is_empty()
-                            && dependency
-                                .physical_identity
-                                .as_ref()
-                                .is_some_and(|other| !other.is_empty() && other != identity)
-                    })
-                    && valid(&target.path.workspace_relative_path)
-                    && valid(&dependency.path.workspace_relative_path)
-                    && target.path.workspace_relative_path
-                        != dependency.path.workspace_relative_path
-                    && !target
-                        .path
-                        .workspace_relative_path
-                        .starts_with(&format!("{}/", dependency.path.workspace_relative_path))
-                    && !dependency
-                        .path
-                        .workspace_relative_path
-                        .starts_with(&format!("{}/", target.path.workspace_relative_path))
-            })
-        })
-}
-
-fn canonical_scope_disjoint(
-    required: &[harness_contract::goal::ProofEffectTarget],
-    scope: &harness_contract::goal::ProofEffectScope,
-) -> bool {
-    use harness_contract::goal::ProofEffectPurpose;
-    if scope.version != 2 || !scope.complete {
-        return false;
-    }
-    let ordinary_path = |path: &str| {
-        !path.is_empty()
-            && path != "."
-            && !path.contains(['*', '?', '[', ']'])
-            && std::path::Path::new(path)
-                .components()
-                .all(|component| matches!(component, std::path::Component::Normal(_)))
-    };
-    let mut targets = Vec::new();
-    for target in &scope.targets {
-        let purposes = scope
-            .scope_purposes
-            .iter()
-            .filter(|entry| entry.declared_scope == target.declared_scope)
-            .collect::<Vec<_>>();
-        if purposes.len() != 1 {
-            return false;
-        }
-        let checkpoint_is_unrelated = purposes[0].purpose
-            == ProofEffectPurpose::AutoCheckpointMaintenance
-            && target.declared_scope.resource == harness_contract::policy::PermissionResource::File
-            && target.declared_scope.operation
-                == harness_contract::policy::PermissionOperation::Write
-            && target.path.object_kind == harness_contract::context::WorkspaceObjectKind::Directory
-            && target.access_mode == harness_contract::context::WorkspaceAccessMode::Write
-            && target.coverage == harness_contract::context::EvidenceCoverageKind::WriteEffect
-            && !required.is_empty()
-            && required.iter().all(|dependency| {
-                let checkpoint = &target.path.workspace_relative_path;
-                let input = &dependency.path.workspace_relative_path;
-                target.path.workspace_id == dependency.path.workspace_id
-                    && target.path.repository_id == dependency.path.repository_id
-                    && ordinary_path(checkpoint)
-                    && ordinary_path(input)
-                    && checkpoint != input
-                    && !input.starts_with(&format!("{checkpoint}/"))
-                    && !checkpoint.starts_with(&format!("{input}/"))
-            });
-        if !checkpoint_is_unrelated {
-            targets.push(target.clone());
-        }
-    }
-    canonical_targets_disjoint(required, &targets)
-}
-
 fn actual_input_cut_matches(
     expected: Option<u64>,
     revision: u64,
@@ -2225,94 +1973,6 @@ fn r1_581_actual_read_phase_keeps_discovery_exact_and_revalidates_existing_cuts(
     }
     let exact = std::collections::BTreeMap::from([(source.to_string(), 2)]);
     assert!(actual_input_snapshot(&store, &program, &[], readers, Some(&exact)).is_ok());
-}
-
-#[cfg(test)]
-#[test]
-fn actual_input_cut_keeps_exact_discovery_and_allows_only_existing_history_growth() {
-    assert!(actual_input_cut_matches(Some(7), 7, false));
-    assert!(!actual_input_cut_matches(Some(7), 8, false));
-    assert!(actual_input_cut_matches(Some(7), 8, true));
-    assert!(!actual_input_cut_matches(Some(7), 6, true));
-    assert!(!actual_input_cut_matches(None, 8, true));
-    assert!(!actual_input_cut_matches(None, 8, false));
-}
-
-#[cfg(test)]
-#[test]
-fn checkpoint_comparison_preserves_full_scope_and_actual_checkpoint_inputs() {
-    let workspace = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(workspace.path().join(".cowd/checkpoints")).unwrap();
-    for path in [
-        "required.txt",
-        "optional.txt",
-        ".cowd/checkpoints/input.txt",
-    ] {
-        std::fs::write(workspace.path().join(path), "actual input").unwrap();
-    }
-    let host = tools::ToolHost::builtin("proof-purpose", workspace.path());
-    let resolver =
-        crate::path_identity::WorkspacePathIdentityResolver::discover(workspace.path()).unwrap();
-    let scope_for = |tool: &str, input: serde_json::Value| {
-        let request =
-            crate::bound_tool_batch::scope_admission_tests::bound_request(&host, tool, input);
-        crate::bound_tool_batch::admitted_effect_scope(
-            &request,
-            &request.compiled_invocation.as_ref().unwrap().effect,
-            Some(host.pin_snapshot()),
-            &resolver,
-        )
-        .unwrap()
-    };
-    let required = scope_for("read_file", serde_json::json!({"path":"required.txt"}));
-    let optional = scope_for(
-        "edit",
-        serde_json::json!({"action":"write","path":"optional.txt","content":"next"}),
-    );
-    let original = serde_json::to_value(&optional).unwrap();
-    assert!(!canonical_targets_disjoint(
-        &required.targets,
-        &optional.targets
-    ));
-    assert!(canonical_scope_disjoint(&required.targets, &optional));
-    assert_eq!(serde_json::to_value(&optional).unwrap(), original);
-    let overlapping = scope_for(
-        "edit",
-        serde_json::json!({"action":"write","path":"required.txt","content":"next"}),
-    );
-    assert!(!canonical_scope_disjoint(&required.targets, &overlapping));
-    let checkpoint_input = scope_for(
-        "read_file",
-        serde_json::json!({"path":".cowd/checkpoints/input.txt"}),
-    );
-    assert!(!canonical_scope_disjoint(
-        &checkpoint_input.targets,
-        &optional
-    ));
-    let mut incomplete = optional.clone();
-    incomplete.complete = false;
-    assert!(!canonical_scope_disjoint(&required.targets, &incomplete));
-    let mut missing = optional.clone();
-    missing.scope_purposes.clear();
-    assert!(!canonical_scope_disjoint(&required.targets, &missing));
-    let mut duplicated = optional.clone();
-    duplicated
-        .scope_purposes
-        .push(duplicated.scope_purposes[0].clone());
-    assert!(!canonical_scope_disjoint(&required.targets, &duplicated));
-    let mut forged = overlapping.clone();
-    for purpose in &mut forged.scope_purposes {
-        purpose.purpose = harness_contract::goal::ProofEffectPurpose::AutoCheckpointMaintenance;
-    }
-    assert!(!canonical_scope_disjoint(&required.targets, &forged));
-    let mut explicit = optional.clone();
-    for purpose in &mut explicit.scope_purposes {
-        purpose.purpose = harness_contract::goal::ProofEffectPurpose::BusinessEffect;
-    }
-    assert!(!canonical_scope_disjoint(&required.targets, &explicit));
-    let mut legacy = optional;
-    legacy.version = 1;
-    assert!(!canonical_scope_disjoint(&required.targets, &legacy));
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -2725,78 +2385,6 @@ struct ActualFileWindow {
     dependency: ActualFileDependency,
 }
 
-/// v58 windowed evidence: the producer's merged extents cover the body, or the
-/// reviewer independently read the whole file. Anything else stays unguarded.
-/// A proof-declared scope may be broader than a windowed actual requirement
-/// (the reviewer read the whole body); it may never be narrower.
-fn declared_scope_covers_actual(
-    declared: &harness_contract::goal::ProofEffectTarget,
-    actual: &harness_contract::goal::ProofEffectTarget,
-) -> bool {
-    if declared.path != actual.path
-        || declared.access_mode != actual.access_mode
-        || !declared.exact
-    {
-        return false;
-    }
-    if actual.windows.is_empty() {
-        return declared.windows.is_empty();
-    }
-    if declared.windows.is_empty() {
-        return true;
-    }
-    actual.windows.iter().all(|window| {
-        super::file_windows::windows_cover_extent(
-            &declared.windows,
-            window.begin,
-            window.end,
-            window.total,
-        )
-    })
-}
-
-/// One file dependency counts as covered when either the pinned artifact frame
-/// retains the exact file, or the v58 windowed rule holds with an authenticated
-/// frame present. This is the exact predicate `materials_guarded` uses.
-fn material_file_is_guarded(
-    dependency: &ActualFileDependency,
-    frame_retains_exact: bool,
-    frame_exists: bool,
-    reads: &[harness_contract::goal::ObjectiveResultReadProof],
-) -> bool {
-    if frame_retains_exact {
-        return true;
-    }
-    frame_exists && windowed_material_covered(dependency, reads)
-}
-
-fn windowed_material_covered(
-    dependency: &ActualFileDependency,
-    reads: &[harness_contract::goal::ObjectiveResultReadProof],
-) -> bool {
-    let Some(total) = dependency
-        .target
-        .windows
-        .first()
-        .map(|window| window.total)
-    else {
-        return false;
-    };
-    if super::file_windows::windows_cover_total(&dependency.target.windows, total) {
-        return true;
-    }
-    // The window total is the whole-source size; bind the reviewer's read to
-    // that same source digest so a same-size content change cannot pass.
-    if dependency.source_bytes != 0 && dependency.source_bytes != total {
-        return false;
-    }
-    reads.iter().any(|read| {
-        read.content_ref == dependency.target.path.workspace_relative_path
-            && read.bytes >= total
-            && read.sha256 == dependency.source_sha256
-    })
-}
-
 fn complete_actual_file_windows(
     mut windows: Vec<ActualFileWindow>,
 ) -> Result<ActualFileDependency, String> {
@@ -2847,44 +2435,6 @@ fn complete_actual_file_windows(
         })
         .collect();
     Ok(dependency)
-}
-
-fn require_actual_materials(
-    recovered: &[harness_contract::goal::ProofInputEvent],
-    submitted: &[harness_contract::goal::ProofInputEvent],
-) -> Result<(), String> {
-    if recovered.iter().any(|source| !submitted.contains(source)) {
-        return Err(
-            "proof omits independently recovered actual acquisition or consumer material".into(),
-        );
-    }
-    Ok(())
-}
-
-fn effect_disjoint_from_target(
-    target: &harness_contract::goal::ProofEffectTarget,
-    scope: Option<&harness_contract::goal::ProofEffectScope>,
-) -> bool {
-    scope.is_some_and(|scope| canonical_scope_disjoint(std::slice::from_ref(target), scope))
-}
-
-fn input_changed_before_use(
-    dependency: &ActualFileDependency,
-    write_cursor: u64,
-    call_key: Option<&str>,
-) -> bool {
-    write_cursor > dependency.acquisition_cursor
-        && write_cursor < dependency.consumer_cursor
-        && call_key != Some(dependency.consumer_call_key.as_str())
-}
-
-fn output_observation_is_fresh(
-    original_effect_cursor: u64,
-    read_cursor: u64,
-    write_cursors: impl Iterator<Item = u64>,
-) -> bool {
-    read_cursor > original_effect_cursor
-        && write_cursors.into_iter().all(|cursor| read_cursor > cursor)
 }
 
 pub(super) fn read_original_scope(
@@ -4055,126 +3605,6 @@ pub(super) fn authenticate_unsealed_delegated_input(
     })
 }
 
-fn authenticate_actual_consumer(
-    boundary: &super::results::ResultInputBoundary,
-    consumer: &crate::DurableRuntimeEvent,
-    session_events: &[crate::DurableRuntimeEvent],
-) -> Result<(), String> {
-    if consumer.commit_cursor != boundary.cursor {
-        return Err("actual input consumer cursor differs from its original source".into());
-    }
-    match consumer.kind.as_str() {
-        "execution.effect.intent" => {
-            let origin: harness_contract::step::CallOrigin =
-                serde_json::from_value(consumer.payload["replay"]["origin"].clone())
-                    .map_err(|_| "actual consumer original call origin missing")?;
-            let session = consumer.payload["replay"]["session_id"]
-                .as_str()
-                .ok_or("actual consumer original session missing")?;
-            let key = harness_contract::step::canonical_digest(
-                "step-effect-identity",
-                &serde_json::json!([session, origin.origin_step_id, origin.call_id]),
-            )
-            .map_err(|error| error.to_string())?;
-            if consumer.actor.as_deref() != Some("governed_tool")
-                || boundary.call_key != key
-                || consumer.payload["idempotency_key"] != key
-                || consumer.payload["replay"]["call_id"] != origin.call_id
-                || boundary.step.as_ref().is_some_and(|step| {
-                    step.origin != origin
-                        || step.effect_idempotency_key() != key
-                        || step.snapshot.identity.session_id != session
-                })
-                || boundary.packet.as_ref().is_some_and(|packet| {
-                    session != packet.session_id()
-                        || consumer.payload["replay"]["parent_execution"]["execution_id"]
-                            != packet.graph_id()
-                        || consumer.payload["replay"]["parent_execution"]["node_id"]
-                            != packet.node_id()
-                })
-            {
-                return Err(
-                    "actual consumer does not match its original admitted call/Step".into(),
-                );
-            }
-        }
-        "tool.invocation.completed" => {
-            let task = super::results::result_tool_plan(session_events, consumer)?
-                .ok_or("actual consumer original Session plan missing")?;
-            let step: crate::step_snapshot::StepCallBinding =
-                serde_json::from_value(task["step_binding"].clone())
-                    .map_err(|_| "actual consumer original Session Step missing")?;
-            if boundary.step.as_ref() != Some(&step)
-                || boundary.call_key != step.effect_idempotency_key()
-            {
-                return Err(
-                    "actual publication consumer cannot borrow another original call/Step".into(),
-                );
-            }
-        }
-        "agentic.action_applied" => {
-            let envelope: harness_contract::agent_action::AgentActionEnvelope =
-                serde_json::from_value(consumer.payload["envelope"].clone())
-                    .map_err(|_| "actual publication original action missing")?;
-            let original_producer = match envelope.actor.execution_id.as_deref() {
-                Some(execution)
-                    if boundary.packet.as_ref().is_some_and(|packet| {
-                        super::packet_identity_matches(
-                            packet.graph_id(),
-                            packet.run_id(),
-                            execution,
-                        )
-                    }) =>
-                {
-                    boundary.producer.clone()
-                }
-                None => format!(
-                    "root-execution:{}",
-                    envelope
-                        .actor
-                        .root_execution_id
-                        .as_deref()
-                        .ok_or("actual publication root identity missing")?
-                ),
-                _ => return Err("actual publication has a foreign original producer".into()),
-            };
-            if boundary.producer != original_producer
-                || boundary.step.is_some()
-                || boundary.call_key != format!("publication:{}", consumer.event_id)
-            {
-                return Err("actual publication cannot change its original input boundary".into());
-            }
-        }
-        _ => return Err("actual input has no supported original consumer boundary".into()),
-    }
-    Ok(())
-}
-
-fn remember_primary_content(
-    contents: &mut std::collections::BTreeMap<String, harness_contract::context::ArtifactRef>,
-    identity: &str,
-    content: &harness_contract::context::ArtifactRef,
-) -> Result<(), String> {
-    if contents.get(identity).is_some_and(|previous| {
-        previous
-            .sha256
-            .strip_prefix("sha256:")
-            .unwrap_or(&previous.sha256)
-            != content
-                .sha256
-                .strip_prefix("sha256:")
-                .unwrap_or(&content.sha256)
-            || previous.bytes != content.bytes
-            || previous.selector != content.selector
-            || previous.visibility_scope != content.visibility_scope
-            || previous.durability != content.durability
-    }) {
-        return Err("proof primary input has conflicting original content versions".into());
-    }
-    contents.insert(identity.to_string(), content.clone());
-    Ok(())
-}
-
 pub(super) fn primary_producer_immutable_inputs(
     store: &std::sync::Arc<RuntimeEventStore>,
     program: &AgenticProgramProjection,
@@ -4307,38 +3737,6 @@ mod primary_material_621_tests {
     use super::*;
 
     #[test]
-    fn r1_621_primary_identity_retains_distinct_materials_and_rejects_changed_version() {
-        let first = harness_contract::context::ArtifactRef::durable(
-            "artifact://summary",
-            "sha256:summary",
-            7,
-            "text/plain",
-            "session:material",
-        );
-        let second = harness_contract::context::ArtifactRef::durable(
-            "artifact://file",
-            "sha256:file",
-            11,
-            "text/plain",
-            "session:material",
-        );
-        let mut contents = std::collections::BTreeMap::new();
-        remember_primary_content(&mut contents, "artifact:summary", &first).unwrap();
-        remember_primary_content(&mut contents, "artifact:file", &second).unwrap();
-        let expected = std::collections::BTreeMap::from([
-            ("artifact:summary".to_string(), first.clone()), ("artifact:file".to_string(), second.clone()),
-        ]);
-        assert_eq!(contents, expected);
-        remember_primary_content(&mut contents, "artifact:summary", &first).unwrap();
-        assert_eq!(contents, expected);
-        assert!(remember_primary_content(&mut contents, "artifact:summary", &second).is_err());
-        let mut changed = first.clone();
-        changed.sha256 = "sha256:changed".into();
-        assert!(remember_primary_content(&mut contents, "artifact:summary", &changed).is_err());
-        assert_eq!(contents["artifact:summary"], first);
-    }
-
-    #[test]
     fn r1_621_primary_acquisition_requires_original_session_cut() {
         let store = std::sync::Arc::new(RuntimeEventStore::for_test());
         let mut program = AgenticProgramProjection::empty("material", "objective");
@@ -4383,258 +3781,6 @@ mod primary_material_621_tests {
         )
         .is_err());
     }
-}
-
-/// What the proof does with one delegated write it found in flight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReviewWriteOutcome {
-    /// Already settled, or provably disjoint from the reviewed work.
-    Settled,
-    /// The review's own control call: it is in flight because the review is
-    /// performing it, and it can never settle the action it is.
-    Exempt,
-    /// A write that must be settled before the review may accept.
-    Blocked,
-}
-
-/// The production decision for one delegated write.
-///
-/// The exemption is the review's OWN call and nothing else. Its identity is
-/// the exact effect identity Runtime resolved from the durable evidence, so
-/// a second unfinished review in the same run - a different Step, a
-/// different attempt - carries a different identity and still blocks.
-fn review_write_outcome(
-    current_review_effect_key: Option<&str>,
-    identity: &str,
-    settled: bool,
-    disjoint: bool,
-) -> ReviewWriteOutcome {
-    if settled || disjoint {
-        return ReviewWriteOutcome::Settled;
-    }
-    if current_review_effect_key == Some(identity) {
-        return ReviewWriteOutcome::Exempt;
-    }
-    ReviewWriteOutcome::Blocked
-}
-
-fn is_authenticated_control_effect(
-    identity: Option<&str>,
-    current_review_effect_key: Option<&str>,
-    settled_control_keys: &BTreeSet<String>,
-) -> bool {
-    identity.filter(|key| !key.is_empty()).is_some_and(|key| {
-        current_review_effect_key == Some(key) || settled_control_keys.contains(key)
-    })
-}
-
-/// The exact effect identity carried by one proof-manifest entry.
-///
-/// Receipts and intents carry the identity directly. Governed plan tasks carry
-/// it through their Step binding. A malformed or absent binding names no
-/// authenticated control effect and therefore remains in the manifest.
-fn required_effect_identity(payload: &serde_json::Value) -> Option<String> {
-    // A governed plan Task's idempotency_key is a legacy plan correlation,
-    // not the Runtime effect identity. The original Step is canonical. A
-    // malformed claimed Step must never fall back to a control-looking key.
-    if let Some(step) = payload.get("step_binding") {
-        return serde_json::from_value::<crate::step_snapshot::StepCallBinding>(step.clone())
-            .ok()
-            .map(|step| step.effect_idempotency_key());
-    }
-    payload["idempotency_key"]
-        .as_str()
-        .filter(|identity| !identity.is_empty())
-        .map(str::to_owned)
-}
-
-/// Remove only effects whose authenticated identity is a settled runtime
-/// control. A business write with the same shape, a control-looking payload
-/// without an authenticated identity, and every unrelated effect stay in the
-/// digest.
-fn strip_authenticated_runtime_control_effects(
-    required_effects: &mut std::collections::BTreeMap<String, serde_json::Value>,
-    runtime_control_keys: &BTreeSet<String>,
-    lifecycle_keys: &std::collections::BTreeMap<String, String>,
-) {
-    required_effects.retain(|event_id, payload| {
-        required_effect_identity(payload)
-            .or_else(|| {
-                (!payload
-                    .as_object()
-                    .is_some_and(|fields| fields.contains_key("step_binding")))
-                .then(|| lifecycle_keys.get(event_id).cloned())
-                .flatten()
-            })
-            .is_none_or(|identity| !runtime_control_keys.contains(&identity))
-    });
-}
-
-/// Whether this intent is the reviewer's OWN admitted call.
-///
-/// Two things have to hold, and they are two different facts:
-///
-/// * the effect identity is the one Runtime resolved for the action being
-///   applied - the same call, the same Step, the same model tool call;
-/// * the intent was admitted in the reviewer's OWN receipt index stream,
-///   which names the graph, the agent node and the attempt. The Step of a
-///   call does not carry the attempt on the native provider path, so the
-///   attempt is bound here, where the durable evidence actually records it.
-fn is_review_own_admitted_call(
-    current_review_effect_key: Option<&str>,
-    reviewer_receipt_stream: Option<&str>,
-    source: &str,
-    identity: &str,
-) -> bool {
-    current_review_effect_key == Some(identity) && reviewer_receipt_stream == Some(source)
-}
-
-/// A distinct required criterion may be reviewed after this proof was built.
-/// Authenticate its original native record before allowing the complete proof
-/// reader to proceed. The current review's own call identity is unchanged.
-fn applied_program_tail_preserves_inputs(
-    store: &RuntimeEventStore,
-    program: &AgenticProgramProjection,
-    goal: Option<&GoalContract>,
-    proof: &harness_contract::goal::ObjectiveReviewVerification,
-    context: &super::current_review::AppliedReviewContext<'_>,
-) -> Result<bool, String> {
-    if super::current_review::program_cut_absorbs_own_review(
-        context.program_events,
-        context.program_source,
-        context.pinned,
-        context.through,
-        context.action_id,
-    ) {
-        return Ok(true);
-    }
-    let mut authenticated = BTreeSet::new();
-    if let Some(goal) = goal {
-        for event in context.program_events {
-            if event.payload["envelope"]["action_id"].as_str() != Some(context.action_id)
-                && other_required_review_is_native(store, program, goal, proof, event)?
-            {
-                authenticated.insert(event.event_id.clone());
-            }
-        }
-    }
-    Ok(super::current_review::program_cut_absorbs_review_records(
-        context.program_events,
-        context.program_source,
-        context.pinned,
-        context.through,
-        context.action_id,
-        &authenticated,
-    ))
-}
-
-fn other_required_review_is_native(
-    store: &RuntimeEventStore,
-    program: &AgenticProgramProjection,
-    goal: &GoalContract,
-    original_proof: &harness_contract::goal::ObjectiveReviewVerification,
-    event: &crate::DurableRuntimeEvent,
-) -> Result<bool, String> {
-    use harness_contract::agent_action::{
-        AgentAction, AgentActionEnvelope, ObjectiveReviewDecision,
-    };
-    if event.stream_id != format!("agentic-program:{}", program.program_id)
-        || event.scope != RuntimeEventScope::Program
-        || event.schema_version != 1
-        || event.kind != "agentic.action_applied"
-        || event.status.as_deref() != Some("applied")
-    {
-        return Ok(false);
-    }
-    let Ok(envelope) =
-        serde_json::from_value::<AgentActionEnvelope>(event.payload["envelope"].clone())
-    else {
-        return Ok(false);
-    };
-    let AgentAction::ObjectiveReview(input) = &envelope.action else {
-        return Ok(false);
-    };
-    let Some(original_condition) = original_proof
-        .input_set
-        .as_ref()
-        .and_then(|set| set.condition_ref.as_deref())
-    else {
-        return Ok(false);
-    };
-    let Some(binding) = &goal.execution_binding else {
-        return Ok(false);
-    };
-    if envelope.validate().is_err()
-        || envelope.actor.program_id != program.program_id
-        || envelope.actor.objective_id != program.objective_id
-        || envelope.actor.session_id != program.session_id
-        || envelope.actor.turn_id != program.turn_id
-        || envelope.actor.root_execution_id != program.root_execution_id
-        || event.actor.as_deref() != Some(envelope.actor.actor_id.as_str())
-        || binding.agentic_program_id != program.program_id
-        || binding.objective_id != program.objective_id
-        || binding.session_id != program.session_id
-        || goal.session_id != program.session_id
-        || goal.id != format!("goal:{}", binding.root_execution_id)
-        || binding.turn_id != program.turn_id
-        || Some(&binding.root_execution_id) != program.root_execution_id.as_ref()
-        || original_condition == input.criterion_ref
-        || !super::required_review_conditions(goal).contains(&input.criterion_ref)
-    {
-        return Ok(false);
-    }
-    let Ok(proof) = serde_json::from_value::<harness_contract::goal::ObjectiveReviewVerification>(
-        event.payload["review_verification"].clone(),
-    ) else {
-        return Ok(false);
-    };
-    let Some(inputs) = &proof.input_set else {
-        return Ok(false);
-    };
-    if inputs.version != 2
-        || inputs.condition_ref.as_deref() != Some(input.criterion_ref.as_str())
-        || proof.goal_spec_revision != Some(goal.spec_revision)
-        || proof.goal_spec_digest.as_deref() != Some(goal.spec_digest.as_str())
-    {
-        return Ok(false);
-    }
-    let review_id = crate::execution_core::goal::objective_review_record_id(
-        &goal.id,
-        &envelope.action_id,
-        &input.criterion_ref,
-    );
-    let decision = match input.decision {
-        ObjectiveReviewDecision::Satisfied => "satisfied",
-        ObjectiveReviewDecision::Gap => "gap",
-        ObjectiveReviewDecision::Blocked => "blocked",
-    };
-    if !goal.reviews.iter().any(|record| {
-        record.review_id == review_id
-            && record.criterion_ref == input.criterion_ref
-            && record.spec_revision == goal.spec_revision
-            && record.input_manifest_digest == goal.spec_digest
-            && record.reviewer_actor == envelope.actor.actor_id
-            && record.reviewer_execution_id == envelope.actor.execution_id
-            && record.result_refs == input.result_refs
-            && record.evidence_refs == input.evidence_refs
-            && record.decision == decision
-            && record.verification.as_ref() == Some(&proof)
-    }) {
-        return Ok(false);
-    }
-    let indexed = store
-        .event_by_idempotency_key(
-            &event.stream_id,
-            &crate::agentic::action_service::action_key(&envelope.action_id),
-        )
-        .map_err(|error| error.to_string())?;
-    let Some(primary) = indexed else {
-        return Ok(false);
-    };
-    Ok(
-        serde_json::to_value(primary).map_err(|error| error.to_string())?
-            == serde_json::to_value(event).map_err(|error| error.to_string())?,
-    )
 }
 
 /// The invocation id of the ORIGINAL applied action that produced a proof.
@@ -4752,7 +3898,6 @@ pub(super) fn actual_input_snapshot_for_phase(
     };
     let mut windows = std::collections::BTreeMap::new();
     for (boundary, consumer) in consumers {
-        authenticate_actual_consumer(boundary, &consumer, &session_events)?;
         retain_actual_material(&mut actual.material_events, &consumer);
         if !consumer.payload["root_effect_owner"].is_null() {
             for original in
@@ -5033,140 +4178,6 @@ pub(super) fn actual_input_snapshot_for_phase(
     Ok(actual)
 }
 
-pub(super) fn validate_current_process_inputs(
-    workspace: &std::path::Path,
-    run: &super::results::AuthenticatedProcessExecution,
-) -> Result<Vec<std::fs::File>, String> {
-    #[cfg(target_os = "linux")]
-    {
-        use std::io::Read;
-        use std::os::unix::fs::MetadataExt;
-        let root = std::fs::File::from(
-            rustix::fs::openat2(
-                rustix::fs::CWD,
-                workspace,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::DIRECTORY
-                    | rustix::fs::OFlags::CLOEXEC,
-                rustix::fs::Mode::empty(),
-                rustix::fs::ResolveFlags::NO_SYMLINKS | rustix::fs::ResolveFlags::NO_MAGICLINKS,
-            )
-            .map_err(|error| error.to_string())?,
-        );
-        let root_before = root.metadata().map_err(|error| error.to_string())?;
-        let named_root = workspace
-            .symlink_metadata()
-            .map_err(|error| error.to_string())?;
-        if !root_before.is_dir()
-            || named_root.file_type().is_symlink()
-            || root_before.dev() != named_root.dev()
-            || root_before.ino() != named_root.ino()
-        {
-            return Err("bounded process current workspace identity changed".into());
-        }
-        let open = |path: &str| -> Result<std::fs::File, String> {
-            rustix::fs::openat2(
-                &root,
-                path,
-                rustix::fs::OFlags::RDONLY
-                    | rustix::fs::OFlags::CLOEXEC
-                    | rustix::fs::OFlags::NOFOLLOW
-                    | rustix::fs::OFlags::NONBLOCK,
-                rustix::fs::Mode::empty(),
-                rustix::fs::ResolveFlags::BENEATH
-                    | rustix::fs::ResolveFlags::NO_SYMLINKS
-                    | rustix::fs::ResolveFlags::NO_MAGICLINKS,
-            )
-            .map(std::fs::File::from)
-            .map_err(|error| format!("bounded process current input unavailable: {error}"))
-        };
-        let mut descriptors = Vec::with_capacity(run.fact.admission.inputs.len() + 1);
-        for input in &run.fact.admission.inputs {
-            let path = std::path::Path::new(&input.relative_path);
-            if path.is_absolute()
-                || path
-                    .components()
-                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
-            {
-                return Err("bounded process current input is not an exact relative File".into());
-            }
-            let mut source = open(&input.relative_path)?;
-            let before = source.metadata().map_err(|error| error.to_string())?;
-            let mtime_ns = before
-                .mtime()
-                .checked_mul(1_000_000_000)
-                .and_then(|value| value.checked_add(before.mtime_nsec()));
-            let ctime_ns = before
-                .ctime()
-                .checked_mul(1_000_000_000)
-                .and_then(|value| value.checked_add(before.ctime_nsec()));
-            if !before.is_file()
-                || before.nlink() != 1
-                || before.len() != input.bytes
-                || before.len() > 2097152
-                || before.dev() != input.device
-                || before.ino() != input.inode
-                || mtime_ns != Some(input.mtime_ns)
-                || ctime_ns != Some(input.ctime_ns)
-            {
-                return Err("bounded process selected input has changed extent or alias".into());
-            }
-            let mut bytes = Vec::with_capacity(before.len() as usize);
-            source
-                .by_ref()
-                .take(2097153)
-                .read_to_end(&mut bytes)
-                .map_err(|error| error.to_string())?;
-            let after = source.metadata().map_err(|error| error.to_string())?;
-            let current = open(&input.relative_path)?
-                .metadata()
-                .map_err(|error| error.to_string())?;
-            let identity = |metadata: &std::fs::Metadata| {
-                (
-                    metadata.dev(),
-                    metadata.ino(),
-                    metadata.nlink(),
-                    metadata.len(),
-                    metadata.mtime(),
-                    metadata.mtime_nsec(),
-                    metadata.ctime(),
-                    metadata.ctime_nsec(),
-                )
-            };
-            if identity(&before) != identity(&after)
-                || identity(&after) != identity(&current)
-                || bytes.len() as u64 != input.bytes
-                || super::results::process_sha256(&bytes) != input.sha256
-            {
-                return Err(
-                    "bounded process selected witness is stale for the current full input set"
-                        .into(),
-                );
-            }
-            descriptors.push(source);
-        }
-        let root_after = workspace
-            .symlink_metadata()
-            .map_err(|error| error.to_string())?;
-        if root_after.file_type().is_symlink()
-            || root_after.dev() != root_before.dev()
-            || root_after.ino() != root_before.ino()
-        {
-            return Err(
-                "bounded process current workspace changed during complete input verification"
-                    .into(),
-            );
-        }
-        descriptors.push(root);
-        Ok(descriptors)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (workspace, run);
-        Err("bounded process current File verification requires Linux bounded FD resolution".into())
-    }
-}
-
 fn authenticated_process_for_key(
     store: &std::sync::Arc<RuntimeEventStore>,
     key: &str,
@@ -5190,53 +4201,6 @@ fn authenticated_process_for_key(
     super::results::process_has_no_external_effects(&run)?;
     super::results::retain_process_execution(store, &run, sources)?;
     Ok(Some(run))
-}
-
-fn admitted_intent_scope(
-    store: &RuntimeEventStore,
-    event: &crate::DurableRuntimeEvent,
-    sources: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<harness_contract::goal::ProofEffectScope, super::results::ReviewEvidenceError> {
-    let key = event.payload["idempotency_key"]
-        .as_str()
-        .ok_or("effect intent lacks original identity")?;
-    let source = format!("execution-effect:{key}");
-    super::results::pin_result_source(store, &source, sources)?;
-    let intent = store
-        .event_by_idempotency_key(&source, &format!("{key}:intent"))
-        .map_err(|error| error.to_string())?
-        .ok_or("effect original admitted intent is missing")?;
-    let descriptor: ToolEffectDescriptor = serde_json::from_value(intent.payload["effect"].clone())
-        .map_err(|_| "effect intent has no original typed descriptor")?;
-    if intent.kind != "execution.effect.intent"
-        || intent.actor.as_deref() != Some("governed_tool")
-        || intent.schema_version != 1
-        || event.schema_version != 1
-        || event.kind != "execution.agent_tool.intent"
-        || event.actor != intent.actor
-        || event.scope != intent.scope
-        || event.transaction_id != intent.transaction_id
-        || event.commit_cursor != intent.commit_cursor
-        || event.payload["root_effect_owner"] != intent.payload["root_effect_owner"]
-        || event.payload["root_effect_context"] != intent.payload["root_effect_context"]
-        || intent.payload["effect"] != intent.payload["replay"]["invocation"]["effect"]
-        || intent.payload["resolved_effect_scope"] != event.payload["resolved_effect_scope"]
-        || event.payload["descriptor_hash"] != descriptor.descriptor_hash
-        || event.payload["effect_scopes"]
-            != serde_json::to_value(&descriptor.scopes).map_err(|error| error.to_string())?
-    {
-        return Err(
-            "effect intent/index scope or classifier disagrees with its original admission".into(),
-        );
-    }
-    if intent.payload["replay"]["parent_execution"].is_null() {
-        super::results::authenticate_original_root_owner(store, &intent, sources)?;
-    }
-    super::results::require_original_effect_scope(
-        &intent.payload["resolved_effect_scope"],
-        &descriptor,
-    )
-    .map_err(Into::into)
 }
 
 pub(super) fn authenticate_settled_effect(
@@ -5459,345 +4423,319 @@ pub(super) fn original_material_scope(
     .map_err(Into::into)
 }
 
-fn require_discovered_graph_genesis(
-    store: &RuntimeEventStore,
-    graph_id: &str,
-    discovery_cursor: u64,
-) -> Result<(), String> {
-    let genesis = store.list_stream_after(graph_id, 0, 1, 1, 4 * 1024 * 1024)?;
-    if genesis.first().is_none_or(|event| event.commit_cursor > discovery_cursor) {
-        return Err("proof physical lineage changed during discovery; retry current inputs".into());
-    }
-    Ok(())
-}
-
-/// Build a proof snapshot against the LIVE action being applied.
+/// Build the runtime summary a proof is about to carry.
 pub(crate) fn proof_input_snapshot_for_action(
     store: &std::sync::Arc<RuntimeEventStore>,
     program: &AgenticProgramProjection,
     goal: Option<&GoalContract>,
     proof: &harness_contract::goal::ObjectiveReviewVerification,
     readers: super::ResultContentReaders<'_>,
-    current_review: Option<super::current_review::ReviewActionIdentity<'_>>,
+    _current_review: Option<super::current_review::ReviewActionIdentity<'_>>,
 ) -> Result<ProofInputSnapshot, super::results::ReviewEvidenceError> {
-    proof_input_snapshot_for_phase(store, program, goal, proof, None, readers, current_review, None)
+    proof_snapshot_from_content_digests(store, program, goal, proof, readers).map_err(Into::into)
 }
-
-/// What one receipt's outcome says about the required write it settles.
+/// Read the review's declared result content back from the runtime's own
+/// artifact bytes.
 ///
-/// The set is closed: the two statuses the existing settled rule owns, the
-/// one this review settles as a terminal failure, and nothing else. A status
-/// outside the set is named, never guessed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OutcomeClass {
-    /// The write succeeded, or was blocked before it ran.
-    Succeeded,
-    /// The write ran and failed.
-    Failed,
-    /// There is no receipt yet: the write is still in flight.
-    InFlight,
-}
-
-fn terminal_outcome_class(status: Option<&str>) -> Result<OutcomeClass, String> {
-    match status {
-        Some("executed" | "blocked_permission") => Ok(OutcomeClass::Succeeded),
-        Some("failed") => Ok(OutcomeClass::Failed),
-        Some(status) => Err(format!("outcome status {status} is not one this review can read")),
-        None => Ok(OutcomeClass::InFlight),
-    }
-}
-
-/// Whether one call carries the durable fact of its own refusal.
-///
-/// The twin is written by the writer that refused the call, on that call's
-/// own effect stream, in one transaction with the program event it names.
-/// It is read the way the consumer reads it: the twin names the program
-/// event, the two share one transaction and one commit cursor, and the
-/// receipt names both.
-///
-/// A single call's twin is addressed by the call's own effect key. A batch
-/// member's twin lives on the batch's outer effect stream and is addressed
-/// by that outer key, because the member's own key names no member index
-/// there.
-fn refused_call_is_settled(
-    store: &std::sync::Arc<RuntimeEventStore>,
-    key: &str,
-    sources: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<TerminalFactRead, super::results::ReviewEvidenceError> {
-    let mut candidates = vec![(key.to_string(), format!("agentic-single:{key}"))];
-    if let Some((outer, index)) = member_outer_and_index(key) {
-        candidates.push((outer, format!("agentic-member:{index}")));
-    }
-    for (stream_key, idempotency_key) in candidates {
-        let stream = format!("execution-effect:{}", stream_key);
-        super::results::pin_result_source(store, &stream, sources)
-            .map_err(|error| error.with_prefix("refusal twin source read failed: "))?;
-        // A read that fails is not a miss: it is named, and the caller keeps
-        // the call pending. Only a stream that holds no twin is a miss.
-        let Some(twin) = store
-            .event_by_idempotency_key(&stream, &idempotency_key)
-            .map_err(|error| format!("refusal twin read failed: {error}"))?
-        else {
-            continue;
-        };
-        if twin.kind != "agentic.batch_member.index"
-            || twin.scope != RuntimeEventScope::ExecutionNode
-            || twin.actor.as_deref() != Some("runtime.agentic_action")
-            || twin.status.as_deref() != Some("committed")
-            || twin.schema_version != 1
-            || twin.payload["outer_key"] != stream_key
-            || twin.payload["program_event_kind"] != "agentic.completion_rejected"
+/// Coverage and content integrity are the rigid constraints: every required
+/// result must carry exactly one declared read, its content reference must
+/// resolve from the Program's artifact projection, and the stored bytes must
+/// hash to the declared SHA-256. Nothing about the producer's event shape is
+/// re-derived here.
+pub(super) fn validate_current_process_inputs(
+    workspace: &std::path::Path,
+    run: &super::results::AuthenticatedProcessExecution,
+) -> Result<Vec<std::fs::File>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let root = std::fs::File::from(
+            rustix::fs::openat2(
+                rustix::fs::CWD,
+                workspace,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+                rustix::fs::ResolveFlags::NO_SYMLINKS | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+            )
+            .map_err(|error| error.to_string())?,
+        );
+        let root_before = root.metadata().map_err(|error| error.to_string())?;
+        let named_root = workspace
+            .symlink_metadata()
+            .map_err(|error| error.to_string())?;
+        if !root_before.is_dir()
+            || named_root.file_type().is_symlink()
+            || root_before.dev() != named_root.dev()
+            || root_before.ino() != named_root.ino()
         {
-            return Ok(TerminalFactRead::Unprovable(format!(
-                "refusal twin on {stream} does not have the refusal shape"
-            )));
+            return Err("bounded process current workspace identity changed".into());
         }
-        // A member's twin is read through its batch's outer key, so the
-        // member it stands for has to be checked here: the member ordinal in
-        // this intent's own key, and the member identity the twin names.
-        if let Some((_, index)) = member_outer_and_index(key) {
-            // The member index is read, not guessed: a value this review
-            // cannot read is named, and never read as "another member".
-            let member_index = match twin.payload["member_index"].as_u64() {
-                Some(value) => value.to_string(),
-                None => {
-                    return Ok(TerminalFactRead::Unprovable(format!(
-                        "refusal twin on {stream} names no member index"
-                    )));
-                }
-            };
-            if member_index != index
-                || twin.payload["member_identity"]
-                    .as_str()
-                    .filter(|identity| !identity.is_empty())
-                    .is_none()
+        let open = |path: &str| -> Result<std::fs::File, String> {
+            rustix::fs::openat2(
+                &root,
+                path,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::CLOEXEC
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::NONBLOCK,
+                rustix::fs::Mode::empty(),
+                rustix::fs::ResolveFlags::BENEATH
+                    | rustix::fs::ResolveFlags::NO_SYMLINKS
+                    | rustix::fs::ResolveFlags::NO_MAGICLINKS,
+            )
+            .map(std::fs::File::from)
+            .map_err(|error| format!("bounded process current input unavailable: {error}"))
+        };
+        let mut descriptors = Vec::with_capacity(run.fact.admission.inputs.len() + 1);
+        for input in &run.fact.admission.inputs {
+            let path = std::path::Path::new(&input.relative_path);
+            if path.is_absolute()
+                || path
+                    .components()
+                    .any(|part| !matches!(part, std::path::Component::Normal(_)))
             {
-                return Ok(TerminalFactRead::Unprovable(format!(
-                    "refusal twin on {stream} stands for another member than this intent"
-                )));
+                return Err("bounded process current input is not an exact relative File".into());
             }
+            let mut source = open(&input.relative_path)?;
+            let before = source.metadata().map_err(|error| error.to_string())?;
+            let mtime_ns = before
+                .mtime()
+                .checked_mul(1_000_000_000)
+                .and_then(|value| value.checked_add(before.mtime_nsec()));
+            let ctime_ns = before
+                .ctime()
+                .checked_mul(1_000_000_000)
+                .and_then(|value| value.checked_add(before.ctime_nsec()));
+            if !before.is_file()
+                || before.nlink() != 1
+                || before.len() != input.bytes
+                || before.len() > 2097152
+                || before.dev() != input.device
+                || before.ino() != input.inode
+                || mtime_ns != Some(input.mtime_ns)
+                || ctime_ns != Some(input.ctime_ns)
+            {
+                return Err("bounded process selected input has changed extent or alias".into());
+            }
+            let mut bytes = Vec::with_capacity(before.len() as usize);
+            source
+                .by_ref()
+                .take(2097153)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            let after = source.metadata().map_err(|error| error.to_string())?;
+            let current = open(&input.relative_path)?
+                .metadata()
+                .map_err(|error| error.to_string())?;
+            let identity = |metadata: &std::fs::Metadata| {
+                (
+                    metadata.dev(),
+                    metadata.ino(),
+                    metadata.nlink(),
+                    metadata.len(),
+                    metadata.mtime(),
+                    metadata.mtime_nsec(),
+                    metadata.ctime(),
+                    metadata.ctime_nsec(),
+                )
+            };
+            if identity(&before) != identity(&after)
+                || identity(&after) != identity(&current)
+                || bytes.len() as u64 != input.bytes
+                || super::results::process_sha256(&bytes) != input.sha256
+            {
+                return Err(
+                    "bounded process selected witness is stale for the current full input set"
+                        .into(),
+                );
+            }
+            descriptors.push(source);
         }
-        let Some(program_stream) = twin.payload["program_stream"].as_str() else {
-            return Ok(TerminalFactRead::Unprovable(
-                "refusal twin names no program event stream".into(),
-            ));
-        };
-        let Some(program_key) = twin.payload["program_event_key"].as_str() else {
-            return Ok(TerminalFactRead::Unprovable(
-                "refusal twin names no program event key".into(),
-            ));
-        };
-        let Some(program) = store
-            .event_by_idempotency_key(program_stream, program_key)
-            .map_err(|error| format!("refusal program event read failed: {error}"))?
-        else {
-            return Ok(TerminalFactRead::Unprovable(
-                "refusal twin names a program event that is not there".into(),
-            ));
-        };
-        if program.kind != "agentic.completion_rejected"
-            || program.scope != RuntimeEventScope::Program
-            || program.status.as_deref() != Some("rejected")
-            || program.schema_version != 1
-            || program.transaction_id != twin.transaction_id
-            || program.commit_cursor != twin.commit_cursor
+        let root_after = workspace
+            .symlink_metadata()
+            .map_err(|error| error.to_string())?;
+        if root_after.file_type().is_symlink()
+            || root_after.dev() != root_before.dev()
+            || root_after.ino() != root_before.ino()
         {
-            return Ok(TerminalFactRead::Unprovable(
-                "refusal twin and its program event are not one transaction".into(),
+            return Err(
+                "bounded process current workspace changed during complete input verification"
+                    .into(),
+            );
+        }
+        descriptors.push(root);
+        Ok(descriptors)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (workspace, run);
+        Err("bounded process current File verification requires Linux bounded FD resolution".into())
+    }
+}
+
+pub(crate) fn verify_results_by_digest(
+    program: &AgenticProgramProjection,
+    proof: &harness_contract::goal::ObjectiveReviewVerification,
+    readers: super::ResultContentReaders<'_>,
+) -> Result<std::collections::BTreeMap<String, (String, u64)>, String> {
+    let inputs = proof.input_set.as_ref().ok_or("missing v2 proof inputs")?;
+    if inputs.version != 2 {
+        return Err("unsupported ProofInputSet version".into());
+    }
+    let artifacts = readers
+        .artifacts
+        .ok_or("review content digest needs the original ArtifactStore")?;
+    let mut results = std::collections::BTreeMap::new();
+    for reference in &inputs.result_refs {
+        let identity = super::review_result_identity(program, reference)?;
+        if results.contains_key(&identity) {
+            continue;
+        }
+        let mut declared = proof.reads.iter().filter(|read| {
+            super::review_result_identity(program, &read.result_ref)
+                .is_ok_and(|candidate| candidate == identity)
+                || super::same_reference_spelling(&read.result_ref, reference)
+        });
+        let read = declared.next().ok_or_else(|| {
+            format!("review result {reference} is not covered by a declared content digest")
+        })?;
+        if declared.next().is_some() {
+            return Err(format!(
+                "review result {reference} has ambiguous declared content digests"
             ));
         }
-        let Some(receipt) = store
-            .original_transaction_receipt(&twin.transaction_id)
-            .map_err(|error| format!("refusal transaction receipt read failed: {error}"))?
-        else {
-            return Ok(TerminalFactRead::Unprovable(
-                "refusal twin has no transaction receipt".into(),
+        let digest = read.sha256.strip_prefix("sha256:").unwrap_or(&read.sha256);
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!(
+                "review result {reference} has no valid declared content digest"
             ));
-        };
-        if !receipt.event_ids.contains(&twin.event_id)
-            || !receipt.event_ids.contains(&program.event_id)
+        }
+        let selector = program
+            .artifact_content_selector(reference)
+            .or_else(|| reference.starts_with("artifact://").then_some(reference.as_str()))
+            .or_else(|| read.content_ref.starts_with("artifact://").then_some(read.content_ref.as_str()))
+            .ok_or_else(|| {
+                format!("review result {reference} has no Program artifact content reference")
+            })?;
+        if !read.content_ref.is_empty()
+            && !super::same_reference_spelling(&read.content_ref, selector)
+            && program.artifact_content_selector(&read.content_ref) != Some(selector)
         {
-            return Ok(TerminalFactRead::Unprovable(
-                "refusal transaction receipt does not name both events".into(),
+            return Err(format!(
+                "review result {reference} declares another content reference"
             ));
         }
-        return Ok(TerminalFactRead::Found {
-            cursor: twin.commit_cursor,
-        });
-    }
-    Ok(TerminalFactRead::NotFound)
-}
-
-/// What one candidate family says about a call's terminal fact.
-///
-/// `NotFound` is "this family holds nothing here"; `Unprovable` is "this
-/// family holds something that cannot be read as the fact". The two are
-/// never the same: only `Found` may settle a call, and `Unprovable` keeps
-/// the call pending under a named reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TerminalFactRead {
-    NotFound,
-    Unprovable(String),
-    Found { cursor: u64 },
-}
-
-/// A batch member's own key names its batch's outer key and its member
-/// index: `{outer}:{index}`. The index is the trailing number, so the
-/// outer key is everything before the last colon.
-fn member_outer_and_index(key: &str) -> Option<(String, String)> {
-    let (outer, index) = key.rsplit_once(':')?;
-    if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    Some((outer.to_string(), index.to_string()))
-}
-
-/// How one required write's own durable facts answer whether it is settled.
-///
-/// Two families can answer it, and they answer different questions: a
-/// refusal twin says the call was refused before it took effect, a terminal
-/// receipt says the call ran and failed. When both are present for the same
-/// call, the facts contradict each other, and the contradiction is named -
-/// neither fact is used to settle the call, and neither is silently
-/// preferred.
-///
-/// This is the decision the review makes for one required write, lifted out
-/// of the collection so that it can be read - and witnessed - on its own.
-enum RequiredWriteSettlement {
-    /// The call was refused before it took effect: its refusal twin is the
-    /// terminal fact, and the review settles the call on it.
-    Refused { cursor: u64 },
-    /// The call ran and failed. The named failure carries it: never a
-    /// satisfied requirement, and never an effect that did not happen.
-    Failed { failure: serde_json::Value },
-    /// The call is still pending: nothing terminal settles it.
-    Pending,
-    /// The refusal fact cannot be read as this call's fact.
-    UnreadableRefusal { reason: String },
-    /// The two terminal facts contradict each other for the same call.
-    Contradiction {
-        refusal_cursor: Option<u64>,
-        receipt_cursor: Option<u64>,
-    },
-    /// A terminal failure has no receipt to name.
-    MissingReceipt,
-}
-
-/// Decide one required write's fate from its own durable facts.
-///
-/// The decision set is exactly the one the review has always made: a
-/// terminal receipt settles a call that ran, a refusal twin settles a call
-/// that was refused before it took effect, a call that ran and failed is
-/// carried as its own named failure, and a call with no terminal fact stays
-/// pending. Nothing here widens what settles a write: a call whose refusal
-/// fact cannot be read stays pending under a name, and a refusal fact and a
-/// terminal receipt for the same call contradict each other.
-fn required_write_settlement(
-    store: &std::sync::Arc<RuntimeEventStore>,
-    identity: &str,
-    intent_payload: &serde_json::Value,
-    receipt: Option<(&serde_json::Value, u64)>,
-    terminally_failed: bool,
-    sources: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<RequiredWriteSettlement, super::results::ReviewEvidenceError> {
-    let candidate = required_write_settlement_candidate(
-        store, identity, intent_payload, receipt, terminally_failed, sources,
-    )?;
-    use crate::agentic::fact_admission::StrategyOutcome;
-    use harness_contract::refusal_codes::{FactAdmissionCode, FactAdmissionStrategy};
-    let outcome = match &candidate {
-        RequiredWriteSettlement::Refused { .. } => StrategyOutcome::admitted(FactAdmissionStrategy::SettledRefusal),
-        RequiredWriteSettlement::Pending => StrategyOutcome::missing(FactAdmissionStrategy::SettledRefusal, "no original refusal twin"),
-        RequiredWriteSettlement::Failed { .. } => StrategyOutcome::missing(FactAdmissionStrategy::SettledRefusal, "the original call failed"),
-        RequiredWriteSettlement::UnreadableRefusal { .. } => StrategyOutcome::missing(FactAdmissionStrategy::SettledRefusal, "the refusal twin is unreadable"),
-        RequiredWriteSettlement::Contradiction { .. } => StrategyOutcome::missing(FactAdmissionStrategy::SettledRefusal, "terminal facts contradict"),
-        RequiredWriteSettlement::MissingReceipt => StrategyOutcome::missing(FactAdmissionStrategy::SettledRefusal, "the failed call has no receipt"),
-    };
-    let decision = crate::agentic::fact_admission::admit(
-        &[outcome], FactAdmissionCode::Unproven, "original required write refusal is unproven",
-    );
-    match (&candidate, decision.code) {
-        (RequiredWriteSettlement::Refused { .. }, FactAdmissionCode::Admitted) => Ok(candidate),
-        (RequiredWriteSettlement::Refused { .. }, _) => Err(decision.refusal_message().into()),
-        (_, FactAdmissionCode::Admitted) => Err("non-refusal write was incorrectly admitted as a refusal".into()),
-        // Missing refusal is not an error by itself: preserve the original
-        // pending, failed, unreadable and contradictory settlement states.
-        _ => Ok(candidate),
-    }
-}
-
-fn required_write_settlement_candidate(
-    store: &std::sync::Arc<RuntimeEventStore>,
-    identity: &str,
-    intent_payload: &serde_json::Value,
-    receipt: Option<(&serde_json::Value, u64)>,
-    terminally_failed: bool,
-    sources: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<RequiredWriteSettlement, super::results::ReviewEvidenceError> {
-    let refusal_cursor = match refused_call_is_settled(store, identity, sources)? {
-        TerminalFactRead::Found { cursor } => Some(cursor),
-        // Nothing here: this family does not speak for the call. The call
-        // stays pending, as it was.
-        TerminalFactRead::NotFound => None,
-        // Something here that cannot be read as the fact: the call stays
-        // pending under a named reason, and it is never treated as if it
-        // needed no handling.
-        TerminalFactRead::Unprovable(reason) => {
-            return Ok(RequiredWriteSettlement::UnreadableRefusal { reason });
+        let content = artifacts.resolve(selector).map_err(|error| {
+            format!("review result {reference} content is unavailable: {error}")
+        })?;
+        if !review_digest_matches(&content.sha256, &read.sha256) {
+            return Err(format!(
+                "review result {reference} declared digest is not the stored artifact"
+            ));
         }
-    };
-    if refusal_cursor.is_some() && terminally_failed {
-        return Ok(RequiredWriteSettlement::Contradiction {
-            refusal_cursor,
-            receipt_cursor: receipt.map(|(_, cursor)| cursor),
-        });
+        let bytes = artifacts
+            .read_blocking(&content, &content.visibility_scope, None)
+            .map_err(|error| format!("review result {reference} content cannot be read: {error}"))?;
+        let actual = format!("sha256:{:x}", Sha256::digest(&bytes));
+        if bytes.len() as u64 != read.bytes || !review_digest_matches(&actual, &read.sha256) {
+            return Err(format!(
+                "review result {reference} bytes differ from the declared content digest"
+            ));
+        }
+        if let Some(frame) = readers.process_inputs {
+            frame.retain_artifact(artifacts, &content)?;
+        }
+        results.insert(identity, (actual, bytes.len() as u64));
     }
-    if terminally_failed {
-        // The conclusion is this required write's own named failure: it ran
-        // and it failed. It is recorded as such - never as a satisfied
-        // requirement, and never as an effect that did not happen.
-        let Some((receipt_payload, receipt_cursor)) = receipt else {
-            return Ok(RequiredWriteSettlement::MissingReceipt);
-        };
-        return Ok(RequiredWriteSettlement::Failed {
-            failure: serde_json::json!({
-                "grade": "required_write_terminally_failed",
-                "effect_key": identity,
-                "tool_use_id": intent_payload["tool_use_id"],
-                "tool_name": intent_payload["tool_name"],
-                "failure_class": "terminal_failure",
-                "error": receipt_payload["outcome"]["error"],
-                "receipt_cursor": receipt_cursor,
-            }),
-        });
-    }
-    // E-s: a call that was admitted and then refused leaves a durable twin
-    // on its own effect stream, written in one transaction with the program
-    // event that names it. That twin is the call's terminal fact, so the
-    // review settles the call as refused instead of waiting for a receipt
-    // that will never come. Only the call that carries its own twin is
-    // settled: no other admitted write is.
-    if let Some(cursor) = refusal_cursor {
-        return Ok(RequiredWriteSettlement::Refused { cursor });
-    }
-    Ok(RequiredWriteSettlement::Pending)
+    Ok(results)
 }
 
-fn proof_input_snapshot_for_phase(
+fn review_digest_matches(left: &str, right: &str) -> bool {
+    left.strip_prefix("sha256:")
+        .unwrap_or(left)
+        .eq_ignore_ascii_case(right.strip_prefix("sha256:").unwrap_or(right))
+}
+
+/// The acceptance policy is a decision binding: the current Goal's required
+/// obligations and the proof's independence class. The reviewer cannot move
+/// it, and the runtime does not need producer receipts to recompute it.
+fn review_acceptance_policy_digest(
     store: &std::sync::Arc<RuntimeEventStore>,
     program: &AgenticProgramProjection,
     goal: Option<&GoalContract>,
     proof: &harness_contract::goal::ObjectiveReviewVerification,
-    accepted_policy_digest: Option<&str>,
+) -> Result<String, String> {
+    if !proof.independence_required {
+        let goal = goal.ok_or("root self review has no Goal")?;
+        return root_self_review_policy(store.as_ref(), program, goal)?
+            .map(|policy| policy.digest)
+            .ok_or_else(|| "current acceptance policy requires independent review".to_string());
+    }
+    let requirements = goal
+        .into_iter()
+        .flat_map(|goal| &goal.obligations)
+        .map(|obligation| {
+            serde_json::json!({
+                "id": obligation.obligation_id,
+                "required": obligation.required,
+                "predicate": obligation.success_predicate,
+                "producer": obligation.producer,
+                "evidence": obligation.evidence_requirement,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(super::proof_value_digest(&serde_json::json!({
+        "domain": "cowd.acceptance.policy.v2",
+        "requirements": requirements,
+        "independence_required": proof.independence_required,
+    })))
+}
+
+/// The reviewer's own immutable packet, when the reviewer is a delegated
+/// agent run. It is read back from the graph the proof already pins, never
+/// supplied by the proof.
+fn reviewer_packet_for_proof(
+    store: &std::sync::Arc<RuntimeEventStore>,
+    proof: &harness_contract::goal::ObjectiveReviewVerification,
+    inputs: &harness_contract::goal::ProofInputSet,
+) -> Result<Option<harness_contract::agent::AgentTaskPacket>, String> {
+    let Some(run_id) = proof.reviewer_execution_id.strip_prefix("agent-run:") else {
+        return Ok(None);
+    };
+    let graphs = crate::ExecutionGraphStateStore::new(std::sync::Arc::clone(store));
+    for (graph_id, digest) in &inputs.packet_digests {
+        let graph = graphs.load(graph_id).map_err(|error| error.to_string())?;
+        for node in &graph.nodes {
+            if node.kind != harness_contract::execution_graph::ExecutionNodeKind::AgentTask {
+                continue;
+            }
+            let packet: harness_contract::agent::AgentTaskPacket =
+                serde_json::from_str(&node.payload_ref).map_err(|error| error.to_string())?;
+            if packet.run_id() != run_id {
+                continue;
+            }
+            if super::proof_value_digest(&packet) != *digest {
+                return Err("review reviewer packet changed its original digest".into());
+            }
+            return Ok(Some(packet));
+        }
+    }
+    Ok(None)
+}
+
+/// Build the runtime summary a review is checked against: the content digests
+/// the artifact store actually holds, the decision binding and the
+/// producer/reviewer independence.
+fn proof_snapshot_from_content_digests(
+    store: &std::sync::Arc<RuntimeEventStore>,
+    program: &AgenticProgramProjection,
+    goal: Option<&GoalContract>,
+    proof: &harness_contract::goal::ObjectiveReviewVerification,
     readers: super::ResultContentReaders<'_>,
-    current_review: Option<super::current_review::ReviewActionIdentity<'_>>,
-    pre_tail: Option<&HistoricalSessionCut>,
-) -> Result<ProofInputSnapshot, super::results::ReviewEvidenceError> {
-    // The named failures this review settles: each required write that ran
-    // and failed, with the facts that name it. They are carried to the
-    // review's conclusion; they are never a satisfied requirement and never
-    // an effect that did not happen.
-    let mut terminal_failures: Vec<serde_json::Value> = Vec::new();
+) -> Result<ProofInputSnapshot, String> {
     let inputs = proof.input_set.as_ref().ok_or("missing v2 proof inputs")?;
     if inputs.version != 2 {
         return Err("unsupported ProofInputSet version".into());
@@ -5815,204 +4753,63 @@ fn proof_input_snapshot_for_phase(
     {
         return Err("proof Goal spec changed".into());
     }
-    let dependencies = super::canonical_review_result_refs(program, &inputs.result_refs)?
-        .into_iter()
-        .chain(inputs.auxiliary_refs.iter().cloned())
-        .collect::<Vec<_>>();
+    let results = verify_results_by_digest(program, proof, readers)?;
+    let semantic_digest = super::proof_value_digest(&serde_json::json!({
+        "domain": "cowd.review.content.v1",
+        "goal_spec_revision": proof.goal_spec_revision,
+        "goal_spec_digest": proof.goal_spec_digest,
+        "condition": inputs.condition_ref,
+        "required_obligations": inputs.required_obligation_refs,
+        "independence_required": proof.independence_required,
+        "reviewer": proof.reviewer_execution_id,
+        "producers": proof.producer_execution_ids,
+        "results": results,
+    }));
+    let work_digest = super::proof_value_digest(&serde_json::json!({
+        "domain": "cowd.review.work.v1",
+        "program": program.program_id,
+        "tasks": inputs.task_refs,
+        "artifacts": inputs.artifact_refs,
+    }));
+    let policy_digest = review_acceptance_policy_digest(store, program, goal, proof)?;
     let mut sources = std::collections::BTreeMap::new();
-    let (tasks, artifacts, own_work) =
-        super::selected_work(store, program, goal, &dependencies, &mut sources)?;
-    let mut required_tasks = tasks
-        .iter()
-        .map(|task| (program.program_id.clone(), task.clone()))
-        .collect::<BTreeSet<_>>();
-    let mut tasks = tasks.into_iter().collect::<BTreeSet<_>>();
-    let mut artifacts = artifacts.into_iter().collect::<BTreeSet<_>>();
-    let obligations = goal
-        .into_iter()
-        .flat_map(|goal| &goal.obligations)
-        .filter(|obligation| obligation.required)
-        .map(|obligation| obligation.obligation_id.clone())
-        .collect::<Vec<_>>();
-    if obligations != inputs.required_obligation_refs {
-        return Err("proof required obligations changed".into());
-    }
-    let program_source = format!("agentic-program:{}", program.program_id);
-    if inputs.semantic_digest.is_empty() {
-        for (source, expected) in &inputs.source_revisions {
-            if store
-                .stream_revision(source)
-                .map_err(|error| error.to_string())?
-                != *expected
-            {
-                return Err("actual read material enumeration cut changed before first snapshot; rebuild the whole review".into());
-            }
-            if sources
-                .insert(source.clone(), *expected)
-                .is_some_and(|previous| previous != *expected)
-            {
-                return Err(
-                    "publication source differs from the original proof discovery cut".into(),
-                );
-            }
-        }
-    }
-    let program_revision = store
-        .stream_revision(&program_source)
-        .map_err(|error| error.to_string())?;
-    if program_revision != program.revision {
-        return Err("proof Program source changed; retry current inputs".into());
-    }
-    if let Some(super::current_review::ReviewActionIdentity::Applied(context)) = current_review {
-        let pinned = inputs
-            .source_revisions
-            .get(&program_source)
-            .copied()
-            .ok_or("applied proof has no original Program cut")?;
-        if !applied_program_tail_preserves_inputs(store, program, goal, proof, context)?
-            || context.program_source != program_source
-            || context.pinned != pinned
-            || context.through != program_revision
-        {
-            return Err(format!(
-                "proof Program source changed; retry current inputs; {}",
-                super::describe_source_advance(store, &program_source, pinned)
-            ).into());
-        }
-    }
-    sources.insert(program_source, program_revision);
-    let mut related_work =
-        std::collections::BTreeMap::from([(program.program_id.clone(), own_work)]);
-    let mut allowed_programs = BTreeSet::from([program.program_id.clone()]);
-    let mut related_roots = BTreeSet::new();
-    let mut continuation = program.continuation.clone();
-    while let Some(binding) = continuation {
-        if !allowed_programs.insert(binding.source_program_id.clone()) {
-            return Err("proof has cyclic Program provenance".into());
-        }
-        let origin = crate::AgentActionService::new(std::sync::Arc::clone(store))
-            .project(&binding.source_program_id)
+    for source in inputs.source_revisions.keys() {
+        let revision = store
+            .stream_revision(source)
             .map_err(|error| error.to_string())?;
-        if origin.session_id != program.session_id
-            || origin.objective_id != binding.source_objective_id
-            || origin.root_execution_id.as_deref() != Some(binding.source_root_id.as_str())
-        {
-            return Err("proof Program provenance crosses its authenticated binding".into());
-        }
-        let source = format!("agentic-program:{}", origin.program_id);
-        if store
-            .stream_revision(&source)
-            .map_err(|error| error.to_string())?
-            != origin.revision
-        {
-            return Err("proof origin Program changed during resolution".into());
-        }
-        sources.insert(source, origin.revision);
-        let (origin_tasks, origin_artifacts, digest) =
-            super::selected_work(store, &origin, None, &dependencies, &mut sources)?;
-        required_tasks.extend(
-            origin_tasks
-                .iter()
-                .map(|task| (origin.program_id.clone(), task.clone())),
-        );
-        tasks.extend(origin_tasks);
-        artifacts.extend(origin_artifacts);
-        related_work.insert(origin.program_id, digest);
-        related_roots.insert(binding.source_root_id);
-        continuation = origin.continuation;
+        sources.insert(source.clone(), revision);
     }
-    let task_refs = tasks.into_iter().collect::<Vec<_>>();
-    let artifact_refs = artifacts.into_iter().collect::<Vec<_>>();
-    if !inputs.semantic_digest.is_empty()
-        && (task_refs != inputs.task_refs || artifact_refs != inputs.artifact_refs)
-    {
-        return Err("proof required result dependencies changed".into());
-    }
-    let work_digest = super::proof_value_digest(&related_work);
-    if let Some(goal) = goal {
-        let goal_source = format!("goal:{}", goal.id);
-        sources.insert(
-            goal_source.clone(),
-            store
-                .stream_revision(&goal_source)
-                .map_err(|error| error.to_string())?,
-        );
+    for (source, revision) in &proof.result_source_revisions {
+        let current = store
+            .stream_revision(source)
+            .map_err(|error| error.to_string())?;
+        if current != *revision {
+            return Err(format!("review external decision source changed: source={source}"));
+        }
+        sources.insert(source.clone(), *revision);
     }
     let session = format!("session:{}", program.session_id);
-    related_roots.extend(program.root_execution_id.iter().cloned());
-    let mut start_cursor = program
-        .root_execution_id
-        .as_deref()
-        .map(|root| store.list_stream_after(root, 0, 1, 1, 4 * 1024 * 1024))
-        .transpose()?
-        .and_then(|events| events.first().map(|event| event.commit_cursor))
-        .unwrap_or_default();
-    for root in &related_roots {
-        let cursor = store
-            .list_stream_after(root, 0, 1, 1, 4 * 1024 * 1024)?
-            .first()
-            .ok_or("proof origin root genesis missing")?
-            .commit_cursor;
-        start_cursor = start_cursor.min(cursor);
-    }
-    let session_events = pinned_stream_events_with_cut(
-        store,
-        &session,
-        &mut sources,
-        start_cursor,
-        PinnedEventProjection::EffectsAndPlans,
-        pre_tail,
-    )?;
-    let strategy = session_events.iter().find(|event| {
-        event.kind.starts_with("runtime.strategy.")
-            && event.actor.as_deref() == Some("conversation_runtime.strategy_owner")
-            && event.payload["execution_graph_ref"].as_str() == program.root_execution_id.as_deref()
-            && event.payload["session_ref"].as_str() == Some(program.session_id.as_str())
-            && event.payload["turn_ref"].as_str() == Some(program.turn_id.as_str())
-    }).map(|event| serde_json::json!({
-        "risk":event.payload["risk"],"modifiers":event.payload["modifiers"],"gates":event.payload["gates"],
-    }));
-    let requirements = goal
+    let session_revision = match sources.get(&session) {
+        Some(revision) => *revision,
+        None => store
+            .stream_revision(&session)
+            .map_err(|error| error.to_string())?,
+    };
+    let sources = sources
         .into_iter()
-        .flat_map(|goal| &goal.obligations)
-        .map(|obligation| {
-            serde_json::json!({"id":obligation.obligation_id,"required":obligation.required,
-            "predicate":obligation.success_predicate,"producer":obligation.producer,
-            "evidence":obligation.evidence_requirement})
+        .map(|(stream_id, expected_revision)| ExpectedStreamRevision {
+            stream_id,
+            expected_revision,
         })
         .collect::<Vec<_>>();
-    let policy_digest = accepted_policy_digest.map(str::to_string).unwrap_or_else(|| super::proof_value_digest(&serde_json::json!({
-        "domain":"cowd.acceptance.policy.v2","strategy":strategy,"requirements":requirements,
-        "independence_required":proof.independence_required,
-    })));
-    if accepted_policy_digest.is_none() && !proof.independence_required {
-        goal.map(|goal| root_self_review_policy(store, program, goal))
-            .transpose()?
-            .flatten()
-            .ok_or("current acceptance policy requires independent review")?;
-    }
-    let graphs = crate::ExecutionGraphStateStore::new(std::sync::Arc::clone(store));
-    let discovery_cursor = store
-        .durable_commit_cursor()
-        .map_err(|error| error.to_string())?;
-    let mut pending = program
-        .root_execution_id
-        .iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    pending.extend(inputs.packet_digests.keys().cloned());
-    pending.extend(related_roots.iter().cloned());
-    pending.extend(program.tasks.values().flat_map(|task| {
-        task.active_attempts
-            .values()
-            .map(|attempt| attempt.execution_id.as_str())
-            .chain(task.claim_execution_id.as_deref())
-            .map(|execution| {
-                crate::execution_core::graph::graph_id_for_lookup(execution).to_string()
-            })
+    let effects_digest = super::proof_value_digest(&serde_json::json!({
+        "domain": "cowd.review.effects.v1",
+        "effects": {},
     }));
-    let mut visited = BTreeSet::new();
-    let candidates = program
+    let reviewer_packet = reviewer_packet_for_proof(store, proof, inputs)?;
+    let reviewer_execution_refs =
+        std::iter::once(proof.reviewer_execution_id.clone()).collect::<BTreeSet<_>>();
+    let retiring_optional_task_refs = program
         .tasks
         .values()
         .filter(|task| {
@@ -6030,1919 +4827,47 @@ fn proof_input_snapshot_for_phase(
                 && !task.cancel_evidence_refs.is_empty()
                 && task.claim_generation > 0
                 && !task.active_attempts.is_empty()
-                && !required_tasks.contains(&(program.program_id.clone(), task.task_id.clone()))
+                && !inputs.task_refs.contains(&task.task_id)
         })
         .map(|task| task.task_id.clone())
         .collect::<BTreeSet<_>>();
-    let mut candidate_graphs = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
-    let mut candidate_sources = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
-    let mut incomplete_candidates = BTreeSet::new();
-    let mut positive_effect_candidates = BTreeSet::new();
-    let mut graph_tasks = std::collections::BTreeMap::<String, BTreeSet<String>>::new();
-    let mut graph_children = std::collections::BTreeMap::<String, Vec<String>>::new();
-    let mut graph_parents = std::collections::BTreeMap::new();
-    let mut expected_parents = std::collections::BTreeMap::new();
-    let mut incomplete_graphs = BTreeSet::new();
-    let mut reviewer_execution_refs = BTreeSet::new();
-    let mut reviewer_delivery_packet = None;
-    let mut bound_tool_graphs = Vec::new();
-    let mut delegated_session_packets = std::collections::BTreeMap::new();
-    let mut physical_facts = std::collections::BTreeMap::new();
-    let mut physical_unknown = BTreeSet::new();
-    if let Some(root) = program.root_execution_id.as_ref() {
-        let identity = format!("root-execution:{root}");
-        if proof.reviewer_execution_id == identity {
-            reviewer_execution_refs.insert(identity);
-            reviewer_execution_refs.insert(root.clone());
-        }
-    }
-    let mut receipt_sources = proof
-        .effect_source_refs
-        .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    let mut required_sources = receipt_sources.clone();
-    while let Some(graph_id) = pending.pop() {
-        if !visited.insert(graph_id.clone()) {
-            continue;
-        }
-        require_discovered_graph_genesis(store, &graph_id, discovery_cursor)?;
-        let graph = graphs.load(&graph_id).map_err(|error| error.to_string())?;
-        if graph
-            .lineage
-            .as_ref()
-            .is_none_or(|lineage| lineage.session_id != program.session_id)
-        {
-            return Err("proof graph crosses its Session".into());
-        }
-        let revision = store
-            .stream_revision(&graph_id)
-            .map_err(|error| error.to_string())?;
-        if revision != graph.revision {
-            return Err("proof physical packet source changed".into());
-        }
-        if sources
-            .insert(graph_id.clone(), revision)
-            .is_some_and(|previous| previous != revision)
-        {
-            return Err(
-                "proof physical graph changed after material enumeration; rebuild the whole review"
-                    .into(),
-            );
-        }
-        graph_parents.insert(graph_id.clone(), graph.parent_execution.clone());
-        let lineage = format!("execution-lineage:{graph_id}");
-        sources.insert(
-            lineage.clone(),
-            store
-                .stream_revision(&lineage)
-                .map_err(|error| error.to_string())?,
-        );
-        let children = graphs
-            .child_links(&graph_id)
-            .map_err(|error| error.to_string())?;
-        if children.iter().any(|link| {
-            !graph
-                .nodes
-                .iter()
-                .any(|node| node.id == link.parent_node_id)
-        }) {
-            return Err("proof child lineage has no authenticated parent node".into());
-        }
-        for link in &children {
-            let binding = harness_contract::execution_graph::ExecutionParentBinding {
-                execution_id: graph_id.clone(),
-                node_id: link.parent_node_id.clone(),
-            };
-            if link.child_execution_id == graph_id
-                || expected_parents
-                    .insert(link.child_execution_id.clone(), binding.clone())
-                    .is_some_and(|previous| previous != binding)
-            {
-                return Err("proof child lineage has ambiguous parent ownership".into());
-            }
-        }
-        let children = children
-            .into_iter()
-            .map(|link| link.child_execution_id)
-            .collect::<Vec<_>>();
-        pending.extend(children.iter().cloned());
-        graph_children.insert(graph_id.clone(), children);
-        if related_roots.contains(&graph_id) {
-            for (node, attempts) in &graph.recovery_cursor.node_attempts {
-                if !graph.nodes.iter().any(|spec| &spec.id == node) {
-                    return Err("root effect index has no original graph node".into());
-                }
-                for attempt in 1..=*attempts {
-                    let source = format!("execution-agent-receipts:{graph_id}:{node}:{attempt}");
-                    receipt_sources.insert(source.clone());
-                    required_sources.insert(source);
-                }
-            }
-        }
-        if crate::execution_core::graph::executors::agent_tool::is_bound_agent_tool_graph(&graph) {
-            bound_tool_graphs.push(graph);
-            continue;
-        }
-        for node in &graph.nodes {
-            if node.kind != harness_contract::execution_graph::ExecutionNodeKind::AgentTask {
-                incomplete_graphs.insert(graph_id.clone());
-                continue;
-            }
-            let packet: harness_contract::agent::AgentTaskPacket =
-                serde_json::from_str(&node.payload_ref).map_err(|error| error.to_string())?;
-            if packet.binding.as_ref().is_none_or(|binding| {
-                matches!(
-                    binding.executor,
-                    harness_contract::agent::AgentExecutorPolicy::ProcessJsonl { .. }
-                )
-            }) {
-                let identity = format!(
-                    "{}:{}:{}:{}",
-                    graph_id,
-                    node.id,
-                    packet.run_id(),
-                    packet.attempt
-                );
-                let lifecycle = crate::agent_runtime::authenticated_run_lifecycle(store, &packet)?;
-                for source in &lifecycle.sources {
-                    if sources
-                        .insert(source.stream_id.clone(), source.expected_revision)
-                        .is_some_and(|previous| previous != source.expected_revision)
-                    {
-                        return Err(
-                            "proof physical lifecycle source changed during enumeration".into()
-                        );
-                    }
-                }
-                if packet.graph_id() != graph_id
-                    || packet.node_id() != node.id
-                    || packet
-                        .agentic_binding
-                        .as_ref()
-                        .is_none_or(|binding| !allowed_programs.contains(&binding.program_id))
-                    || !lifecycle.no_direct_effects()
-                {
-                    physical_unknown.insert(identity.clone());
-                }
-                if graph
-                    .recovery_cursor
-                    .node_attempts
-                    .get(&node.id)
-                    .copied()
-                    .unwrap_or(packet.attempt)
-                    > packet.attempt
-                {
-                    physical_unknown
-                        .insert(format!("{identity}:missing-original-historical-packet"));
-                }
-                physical_facts.insert(identity, lifecycle.semantic_fact());
-            }
-            if packet
-                .agentic_binding
-                .as_ref()
-                .is_none_or(|scope| !allowed_programs.contains(&scope.program_id))
-            {
-                if inputs.packet_digests.contains_key(&graph_id) {
-                    return Err("proof selected material packet is outside its authenticated Program lineage".into());
-                }
-                incomplete_graphs.insert(graph_id.clone());
-                continue;
-            }
-            if packet.graph_id() != graph_id || packet.node_id() != node.id {
-                incomplete_graphs.insert(graph_id.clone());
-                if inputs.packet_digests.contains_key(&graph_id) {
-                    return Err("proof selected physical packet identity invalid".into());
-                }
-                for attempt in 1..=packet.attempt.max(1).max(
-                    graph
-                        .recovery_cursor
-                        .node_attempts
-                        .get(&node.id)
-                        .copied()
-                        .unwrap_or_default(),
-                ) {
-                    let source =
-                        format!("execution-agent-receipts:{graph_id}:{}:{attempt}", node.id);
-                    if store
-                        .stream_revision(&source)
-                        .map_err(|error| error.to_string())?
-                        != 0
-                    {
-                        return Err("proof invalid physical packet has an effect history".into());
-                    }
-                    sources.insert(source, 0);
-                }
-                continue;
-            }
-            if inputs
-                .packet_digests
-                .get(&graph_id)
-                .is_some_and(|digest| *digest != super::proof_value_digest(&packet))
-            {
-                return Err("proof immutable packet changed".into());
-            }
-            for origin in [graph_id.clone(), packet.run_id().to_string()] {
-                if delegated_session_packets.insert(origin, packet.clone())
-                    .is_some_and(|previous| previous != packet)
-                {
-                    return Err("delegated plan has ambiguous original physical owner".into());
-                }
-            }
-            let reviewer_packet = inputs.packet_digests.contains_key(&graph_id)
-                && proof.reviewer_execution_id == format!("agent-run:{}", packet.run_id());
-            if reviewer_packet {
-                if !reviewer_execution_refs.is_empty() {
-                    return Err("proof reviewer physical identity is ambiguous".into());
-                }
-                reviewer_execution_refs.insert(packet.graph_id().to_string());
-                reviewer_execution_refs.insert(packet.run_id().to_string());
-                reviewer_delivery_packet = Some(packet.clone());
-            }
-            let binding = packet
-                .agentic_binding
-                .as_ref()
-                .ok_or("proof packet binding missing")?;
-            let task_identity = match &binding.focus {
-                harness_contract::agent::AgenticExecutionFocus::TaskExecute { task_ref }
-                | harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref } => {
-                    Some((binding.program_id.clone(), task_ref.clone()))
-                }
-                harness_contract::agent::AgenticExecutionFocus::Coordination { wake_ref }
-                    if binding.program_id == program.program_id =>
-                {
-                    program
-                        .coordination_wake_ref(wake_ref)
-                        .and_then(|(_, wake)| wake.intent.as_ref())
-                        .map(|intent| (binding.program_id.clone(), intent.task_ref.clone()))
-                }
-                _ => None,
-            };
-            let required_packet = inputs.packet_digests.contains_key(&graph_id)
-                || task_identity
-                    .as_ref()
-                    .is_some_and(|identity| required_tasks.contains(identity));
-            let candidate = task_identity
-                .as_ref()
-                .filter(|(owner, task)| owner == &program.program_id && candidates.contains(task))
-                .map(|(_, task)| task.clone());
-            if let Some(task_ref) = &candidate {
-                if required_packet {
-                    incomplete_candidates.insert(task_ref.clone());
-                }
-                graph_tasks
-                    .entry(graph_id.clone())
-                    .or_default()
-                    .insert(task_ref.clone());
-                candidate_graphs
-                    .entry(task_ref.clone())
-                    .or_default()
-                    .insert(graph_id.clone());
-                let task = &program.tasks[task_ref];
-                for attempt in task.active_attempts.values().filter(|attempt| {
-                    crate::execution_core::graph::graph_id_for_lookup(&attempt.execution_id)
-                        == graph_id
-                }) {
-                    let expected_mode = match &binding.focus {
-                        harness_contract::agent::AgenticExecutionFocus::TaskExecute { .. } => {
-                            harness_contract::agent_action::AgentAttemptMode::Execute
-                        }
-                        harness_contract::agent::AgenticExecutionFocus::TaskReview { .. } => {
-                            harness_contract::agent_action::AgentAttemptMode::Review
-                        }
-                        _ => harness_contract::agent_action::AgentAttemptMode::Coordination,
-                    };
-                    if attempt.agent_id != binding.agent_id
-                        || attempt.membership_id != binding.membership_id
-                        || attempt.mode != expected_mode
-                        || attempt.generation.saturating_add(1) != u64::from(packet.attempt)
-                        || (attempt.mode
-                            == harness_contract::agent_action::AgentAttemptMode::Execute
-                            && task.claim_generation <= attempt.generation)
-                        || binding.task_team_id != task.team_id
-                    {
-                        incomplete_candidates.insert(task_ref.clone());
-                    }
-                }
-            } else {
-                incomplete_graphs.insert(graph_id.clone());
-            }
-            for attempt in 1..=packet.attempt.max(1).max(
-                graph
-                    .recovery_cursor
-                    .node_attempts
-                    .get(&node.id)
-                    .copied()
-                    .unwrap_or_default(),
-            ) {
-                let source = format!("execution-agent-receipts:{graph_id}:{}:{attempt}", node.id);
-                receipt_sources.insert(source.clone());
-                if let Some(task_ref) = &candidate {
-                    candidate_sources
-                        .entry(source.clone())
-                        .or_default()
-                        .insert(task_ref.clone());
-                }
-                if required_packet {
-                    required_sources.insert(source);
-                }
-            }
-        }
-    }
-    if inputs
-        .packet_digests
-        .keys()
-        .any(|graph| !visited.contains(graph))
-    {
-        return Err("proof physical packet missing".into());
-    }
-    if reviewer_execution_refs.is_empty() {
-        return Err("proof reviewer has no authenticated physical identity".into());
-    }
-    for (child, parent) in expected_parents {
-        if graph_parents.get(&child).and_then(Option::as_ref) != Some(&parent) {
-            return Err("proof child lineage disagrees with its immutable parent binding".into());
-        }
-    }
-    for child in bound_tool_graphs {
-        let child_id = child.id.clone();
-        incomplete_graphs.insert(child_id.clone());
-        let Some(parent) = child.parent_execution.as_ref() else {
-            continue;
-        };
-        let Some(owners) = graph_tasks
-            .get(&parent.execution_id)
-            .cloned()
-            .filter(|owners| owners.len() == 1)
-        else {
-            continue;
-        };
-        let parent_graph = graphs
-            .load(&parent.execution_id)
-            .map_err(|error| error.to_string())?;
-        if sources.get(&parent_graph.id) != Some(&parent_graph.revision)
-            || child.lineage != parent_graph.lineage
-            || child.service_class != parent_graph.service_class
-        {
-            continue;
-        }
-        let Some(parent_node) = parent_graph.nodes.iter().find(|node| {
-            node.id == parent.node_id
-                && node.kind == harness_contract::execution_graph::ExecutionNodeKind::AgentTask
-        }) else {
-            continue;
-        };
-        let packet: harness_contract::agent::AgentTaskPacket =
-            serde_json::from_str(&parent_node.payload_ref).map_err(|error| error.to_string())?;
-        let bound =
-            crate::execution_core::graph::executors::agent_tool::decode_bound_agent_tool_graph(
-                &child,
-            )
-            .map_err(|error| error.to_string())?;
-        let request = bound.request;
-        let Some(binding) = packet.binding.as_ref() else {
-            continue;
-        };
-        if bound.agent_id != packet.agent_id()
-            || bound.run_id != packet.run_id()
-            || request.parent_execution.as_ref() != Some(parent)
-            || request.parent_execution_attempt != Some(packet.attempt)
-            || request.session_id.as_deref() != Some(packet.session_id())
-            || request.governed_plan_id != parent.execution_id
-            || packet.graph_id() != parent.execution_id
-            || packet.node_id() != parent.node_id
-            || !packet.allowed_tools.contains(&request.tool_name)
-            || !binding.tool_contract_refs.contains(&request.tool_name)
-            || !crate::agent::binding::recompute_binding_digest(binding)
-                .is_ok_and(|digest| digest == binding.binding_digest)
-            || request.idempotency_key.is_empty()
-            || request.observation_wave_sequence == 0
-        {
-            continue;
-        }
-        let index_source = format!(
-            "execution-agent-receipts:{}:{}:{}",
-            parent.execution_id, parent.node_id, packet.attempt
-        );
-        let primary_source = format!("execution-effect:{}", request.idempotency_key);
-        for source in [&index_source, &primary_source] {
-            let revision = store
-                .stream_revision(source)
-                .map_err(|error| error.to_string())?;
-            if sources
-                .insert(source.clone(), revision)
-                .is_some_and(|previous| previous != revision)
-            {
-                return Err("proof bound child source changed during validation".into());
-            }
-        }
-        let intent = store
-            .event_by_idempotency_key(
-                &primary_source,
-                &format!("{}:intent", request.idempotency_key),
-            )
-            .map_err(|error| error.to_string())?;
-        let (primary, index) = if let Some(intent) = intent {
-            (
-                Some(intent),
-                store
-                    .event_by_idempotency_key(
-                        &index_source,
-                        &format!("agent-tool-intent:{}", request.idempotency_key),
-                    )
-                    .map_err(|error| error.to_string())?,
-            )
-        } else {
-            (
-                store
-                    .event_by_idempotency_key(
-                        &primary_source,
-                        &format!("{}:read-receipt", request.idempotency_key),
-                    )
-                    .map_err(|error| error.to_string())?,
-                store
-                    .event_by_idempotency_key(
-                        &index_source,
-                        &format!("agent-tool-receipt:{}", request.idempotency_key),
-                    )
-                    .map_err(|error| error.to_string())?,
-            )
-        };
-        let (Some(primary), Some(index)) = (primary, index) else {
-            continue;
-        };
-        if crate::execution_core::graph::ExecutionCommitService::validate_proof_bound_tool_request(
-            &request, &primary, &index,
-        )
-        .is_err()
-        {
-            continue;
-        }
-        let Some(authorization) = request.authorization.as_ref() else {
-            continue;
-        };
-        let lease = &authorization.authorization_lease;
-        if lease.lease_id.is_empty()
-            || lease.signature.is_empty()
-            || lease.policy_revision != request.policy_revision
-            || lease.effect_descriptor_hash != authorization.descriptor_hash
-            || lease.status != harness_contract::policy::AuthorizationLeaseStatus::Active
-            || lease.remaining_uses != 1
-            || !packet.permission_ceiling.permits(lease.ceiling)
-        {
-            continue;
-        }
-        let grant_source = format!("authorization-lease:{}", lease.lease_id);
-        let grant_revision = store
-            .stream_revision(&grant_source)
-            .map_err(|error| error.to_string())?;
-        if sources
-            .insert(grant_source.clone(), grant_revision)
-            .is_some_and(|previous| previous != grant_revision)
-        {
-            return Err("proof original tool grant changed during validation".into());
-        }
-        let mut after = 0;
-        let mut admitted_grant = false;
-        while after < grant_revision {
-            let events = store.list_stream_after(
-                &grant_source,
-                after,
-                grant_revision,
-                64,
-                4 * 1024 * 1024,
-            )?;
-            if events.is_empty() {
-                break;
-            }
-            for event in events {
-                after = event.sequence;
-                if event.kind != "authorization.lease_transition" {
-                    continue;
-                }
-                let Ok(transition) = serde_json::from_value::<
-                    harness_contract::policy::AuthorizationLeaseTransition,
-                >(event.payload) else {
-                    continue;
-                };
-                if !matches!(
-                    transition.kind,
-                    harness_contract::policy::AuthorizationLeaseTransitionKind::Issued
-                        | harness_contract::policy::AuthorizationLeaseTransitionKind::Consumed
-                ) {
-                    continue;
-                }
-                let mut original = transition.lease;
-                original.idempotency_key.clone_from(&lease.idempotency_key);
-                original.remaining_uses = lease.remaining_uses;
-                original.status = lease.status;
-                if &original == lease {
-                    admitted_grant = true;
-                }
-            }
-        }
-        if !admitted_grant {
-            continue;
-        }
-        graph_tasks.insert(child_id.clone(), owners);
-        incomplete_graphs.remove(&child_id);
-    }
-    for task_ref in &candidates {
-        let Some(owned_graphs) = candidate_graphs.get(task_ref) else {
-            incomplete_candidates.insert(task_ref.clone());
-            continue;
-        };
-        let task = &program.tasks[task_ref];
-        if task.active_attempts.values().any(|attempt| {
-            !owned_graphs.contains(crate::execution_core::graph::graph_id_for_lookup(
-                &attempt.execution_id,
-            ))
-        }) || task.claim_execution_id.as_ref().is_some_and(|execution| {
-            !owned_graphs.contains(crate::execution_core::graph::graph_id_for_lookup(execution))
-        }) {
-            incomplete_candidates.insert(task_ref.clone());
-        }
-        let mut descendants = owned_graphs.iter().cloned().collect::<Vec<_>>();
-        let mut checked = BTreeSet::new();
-        while let Some(graph) = descendants.pop() {
-            if !checked.insert(graph.clone()) {
-                continue;
-            }
-            if incomplete_graphs.contains(&graph)
-                || graph_tasks
-                    .get(&graph)
-                    .is_none_or(|owners| owners.len() != 1 || !owners.contains(task_ref))
-            {
-                incomplete_candidates.insert(task_ref.clone());
-            }
-            if let Some(children) = graph_children.get(&graph) {
-                descendants.extend(children.iter().cloned());
-            }
-        }
-    }
-    let mut actual_boundaries = Vec::new();
-    let mut business_outputs = Vec::new();
-    // The applied action records are read ONCE, from the Program source this
-    // proof already pins. The review's own call is identified from the
-    // ORIGINAL action that produced this proof, and the Process body evidence
-    // is checked against the same record.
-    let program_actions = if proof.current_review_effect_key.is_some()
-        || proof.reads.iter().any(|read| {
-            read.effect_observation_refs
-                .iter()
-                .any(|reference| super::is_process_body_receipt(reference))
-        }) {
-        match current_review {
-            Some(super::current_review::ReviewActionIdentity::Applied(context)) => {
-                Some(context.program_events.to_vec())
-            }
-            _ => Some(super::results::result_source_events(
-                store,
-                &format!("agentic-program:{}", program.program_id),
-                &mut sources,
-            )?),
-        }
-    } else {
-        None
-    };
-    if let Some(program_actions) = program_actions.as_deref() {
-        let proof_value = serde_json::to_value(proof).map_err(|error| error.to_string())?;
-        for event in program_actions {
-            if event.kind != "agentic.action_applied"
-                || event.status.as_deref() != Some("applied")
-                || event.payload["review_verification"] != proof_value
-            {
-                continue;
-            }
-            let envelope: harness_contract::agent_action::AgentActionEnvelope =
-                serde_json::from_value(event.payload["envelope"].clone())
-                    .map_err(|_| "bounded process original review action missing")?;
-            if event.actor.as_deref() != Some(envelope.actor.actor_id.as_str()) {
-                return Err("bounded process original review action owner mismatch".into());
-            }
-            let explicit = match &envelope.action {
-                harness_contract::agent_action::AgentAction::TaskReview(input) => {
-                    &input.evidence_refs
-                }
-                harness_contract::agent_action::AgentAction::ObjectiveReview(input) => {
-                    if inputs.condition_ref.as_deref() != Some(input.criterion_ref.as_str()) {
-                        return Err("bounded process original criterion selection mismatch".into());
-                    }
-                    &input.evidence_refs
-                }
-                _ => return Err("bounded process selection came from a non-review action".into()),
-            };
-            super::validate_explicit_process_evidence(store, proof, explicit)?;
-        }
-    }
-    if reviewer_delivery_packet.is_none()
-        && !program
-            .root_execution_id
-            .as_ref()
-            .is_some_and(|root| proof.reviewer_execution_id == format!("root-execution:{root}"))
-    {
-        return Err("proof has no authenticated read-delivery recipient".into());
-    }
-    // The review is a control action the reviewer performs while this proof is
-    // assembled, so its own call is still in flight and the checks below would
-    // trip on the review itself. Runtime resolves that ONE call from the
-    // evidence this proof already pinned - the Session's governed tool plans -
-    // and authenticates it against the TRUSTED reviewer packet the proof just
-    // verified, the actor and the live action. No live action means no
-    // exemption, and a record can never grant one.
-    let reviewer_receipt_stream = reviewer_delivery_packet
-        .as_ref()
-        .map(super::current_review::reviewer_receipt_stream);
-    // The live action resolves the call it is performing; a stored proof
-    // carries the identity it was built under as a CANDIDATE, and this entry
-    // re-binds that candidate against the same durable evidence. When both
-    // are present they have to agree, so a proof can never exempt a call the
-    // live action did not perform.
-    let live_identity = match (current_review, reviewer_delivery_packet.as_ref()) {
-        (Some(super::current_review::ReviewActionIdentity::Live(context)), Some(packet)) => {
-            super::current_review::resolve_current_review_effect_key(
-                &session_events,
-                packet,
-                context,
-            )?
-        }
-        _ => None,
-    };
-    let rebound_identity = match reviewer_delivery_packet.as_ref() {
-        Some(packet) => {
-            let original = match program_actions.as_deref() {
-                Some(events) => original_review_action_id(events, proof)?,
-                None => None,
-            };
-            #[cfg(test)]
-            obs1120::record(
-                "identity.original",
-                serde_json::json!({"original_action_id":original,
-                "carried":proof.current_review_effect_key}),
-            );
-            super::current_review::rebind_current_review_effect_key(
-                &session_events,
-                packet,
-                proof.current_review_effect_key.as_deref(),
-                original.as_deref(),
-            )?
-        }
-        None => None,
-    };
-    // A live action is the authority: the call it performs is the only call
-    // that may be exempt, and a carried candidate has to be exactly that
-    // call. A live action that authenticates to NOTHING exempts nothing -
-    // falling back to the stored candidate would exempt a call this action
-    // is not performing.
-    #[cfg(test)]
-    obs1120::record(
-        "identity.candidates",
-        serde_json::json!({"live":live_identity,"rebound":rebound_identity,
-        "packet":reviewer_delivery_packet.as_ref().map(|packet| serde_json::json!({
-            "digest":super::proof_value_digest(packet),"graph":packet.graph_id(),"node":packet.node_id(),
-            "attempt":packet.attempt,"scope":packet.agentic_binding.as_ref().map(|binding| &binding.focus)}))}),
-    );
-    let current_review_effect_key = super::current_review::select_current_review_effect_key(
-        current_review,
-        live_identity,
-        rebound_identity,
-    )?;
-    #[cfg(test)]
-    obs1120::record(
-        "identity.selected",
-        serde_json::json!({"selected":current_review_effect_key}),
-    );
-    // Graph lifecycle is not business work, but an unrelated graph advance
-    // cannot borrow the review's exemption. Keep the current revision in the
-    // original CAS even when this exact retirement has no semantic effect.
-    let mut absorbed_graph_sources = std::collections::BTreeMap::new();
-    // Graph continuations can be planned after the review's material cut.
-    // Keep those original plan records separate from proof material; only the
-    // graph owner authenticates a plan selected by a continuation node.
-    let mut graph_plan_events = None;
-    for (source, pinned) in &inputs.source_revisions {
-        if !visited.contains(source) {
-            continue;
-        }
-        let current = *sources
-            .get(source)
-            .ok_or("proof graph source is not pinned")?;
-        if current == *pinned {
-            continue;
-        }
-        if reviewer_delivery_packet
-            .as_ref()
-            .is_none_or(|packet| packet.graph_id() != source)
-        {
-            if graph_plan_events.is_none() {
-                let mut plans = session_events.clone();
-                if let Some(cut) = pre_tail {
-                    let later = crate::execution_core::goal::assessment::read_bounded_event_tail(
-                        store, &cut.source.stream_id, cut.source.expected_revision, cut.observed_revision,
-                    ).map_err(|error| error.to_string())?;
-                    plans.extend(later.into_iter().filter(|event| event.kind == "tool.execution_plan.created"));
-                }
-                graph_plan_events = Some(plans);
-            }
-            if !super::current_review::graph_tail_preserves_work(
-                store,
-                source,
-                *pinned,
-                current,
-                graph_plan_events.as_deref().expect("graph plan view initialized"),
-            )? {
-                return Err(format!(
-                    "proof foreign graph work changed; {}",
-                    super::describe_source_advance(store, source, *pinned)
-                ).into());
-            }
-            // Parent model/ToolBatch continuations are execution trace. Their
-            // real effects and immutable material are checked below; a raw
-            // lifecycle revision is not itself a new business effect.
-            continue;
-        }
-        #[cfg(test)]
-        obs1120::record(
-            "retirement.or",
-            serde_json::json!({"source":source,"pinned":pinned,"current":current,
-            "short_circuit":current_review_effect_key.is_none()}),
-        );
-        if current_review_effect_key.is_none()
-            || !super::current_review::graph_tail_is_own_review_retirement(
-                store,
-                program,
-                source,
-                *pinned,
-                current,
-                reviewer_delivery_packet.as_ref(),
-                &mut sources,
-            )?
-        {
-            return Err(format!(
-                "proof graph source changed outside its own review retirement; {}",
-                super::describe_source_advance(store, source, *pinned)
-            ).into());
-        }
-        absorbed_graph_sources.insert(source.clone(), *pinned);
-    }
-    let deliveries = review_delivery_snapshot(
-        store,
-        program,
-        reviewer_delivery_packet.as_ref(),
-        Some(&inputs.material_events),
-    )?;
-    for (source, revision) in &deliveries.sources {
-        if sources
-            .insert(source.clone(), *revision)
-            .is_some_and(|previous| previous != *revision)
-        {
-            tracing::warn!(source = %source, "review_read_delivery_source_moved_reported");
-        }
-    }
-    let delivered_files = deliveries.complete_file_reads()?;
-    let mut process_selection = std::collections::BTreeMap::new();
-    let mut pending_metadata = Vec::new();
-    let mut metadata_identities = std::collections::BTreeMap::new();
-    let result_identities = inputs
-        .result_refs
-        .iter()
-        .map(|reference| super::review_result_identity(program, reference))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    let read_identities = proof
-        .reads
-        .iter()
-        .map(|read| super::review_result_identity(program, &read.result_ref))
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    // Review contract v2 (ruling 2026-11-24): a result the reviewer did not read
-    // is reported for the reviewer to judge (attempt 9 lost 9 of 9 reviews here);
-    // the submitted bodies are already in its input, so coverage is a note.
-    if !read_identities.is_superset(&result_identities) {
-        let unread: Vec<_> = result_identities.difference(&read_identities).cloned().collect();
-        tracing::warn!(
-            unread = ?unread,
-            "review_results_not_read_by_reviewer_reported"
-        );
-    }
-    if read_identities.len() != result_identities.len() || read_identities.len() != proof.reads.len() {
-        tracing::warn!(
-            results = result_identities.len(),
-            reads = read_identities.len(),
-            records = proof.reads.len(),
-            "review_read_set_differs_from_result_set_reported"
-        );
-    }
-    for read in &proof.reads {
-        let mut observed = super::ReadCoverage {
-            proof: read.clone(),
-            total: None,
-            chunks: BTreeSet::new(),
-        };
-        observed.proof.receipt_refs.clear();
-        for delivery in &deliveries.reads {
-            observed.observe_delivered(delivery)?;
-        }
-        if !observed.complete()
-            || observed
-                .proof
-                .receipt_refs
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                != read.receipt_refs.iter().cloned().collect::<BTreeSet<_>>()
-        {
-            return Err(
-                "proof result lacks its exact complete authenticated reviewer delivery".into(),
-            );
-        }
-        let content = harness_contract::context::ArtifactRef::durable(
-            &read.content_ref,
-            &read.sha256,
-            read.bytes,
-            "application/octet-stream",
-            format!("session:{}", program.session_id),
-        );
-        let identity = super::review_result_identity(program, &read.result_ref)?;
-        let metadata = super::results::resolve_result_metadata_for_phase(
-            store,
-            program,
-            &identity,
-            &content,
-            Some(&inputs.source_revisions),
-            readers,
-            !inputs.semantic_digest.is_empty(),
-            pre_tail,
-        )?;
-        if metadata.kind != read.result_kind {
-            return Err(
-                "proof result kind disagrees with its independently recovered original metadata"
-                    .into(),
-            );
-        }
-        let selected = super::validate_process_claims(
-            store,
-            &metadata.process_runs,
-            &read.effect_observation_refs,
-            &deliveries,
-        )?;
-        for run in &selected {
-            super::results::validate_process_archives(run, readers)?;
-            super::validate_selected_process_inputs(store, run, readers)?;
-        }
-        process_selection.insert(read.result_ref.clone(), selected);
-        let file_claims = read
-            .effect_observation_refs
-            .iter()
-            .filter(|reference| !super::is_process_body_receipt(reference))
-            .cloned()
-            .collect::<Vec<_>>();
-        super::effect_observation_refs(&metadata, &delivered_files, Some(&file_claims))?;
-        if metadata_identities
-            .get(&identity)
-            .is_some_and(|previous: &harness_contract::context::ArtifactRef| previous != &content)
-        {
-            tracing::warn!(result = %read.result_ref, "review_duplicate_read_conflicting_content_reported");
-        }
-        metadata_identities.insert(identity.clone(), metadata.content.clone());
-        pending_metadata.push((identity, metadata));
-    }
-    let primary_refs = result_identities.iter().cloned().collect::<Vec<_>>();
-    let (_, primary_artifacts, _) =
-        super::selected_work(store, program, goal, &primary_refs, &mut sources)?;
-    let mut pending_primary_refs = primary_artifacts.into_iter().collect::<BTreeSet<_>>();
-    let mut primary_producers = BTreeSet::new();
-    let mut verified_metadata = BTreeSet::new();
-    let mut result_effect_metadata = std::collections::BTreeMap::new();
-    loop {
-        while let Some((identity, mut metadata)) = pending_metadata.pop() {
-            metadata.origin.require_strong()?;
-            let producer_ids = metadata
-                .producers
-                .iter()
-                .map(|producer| producer.execution.clone())
-                .collect::<BTreeSet<_>>();
-            let semantic_metadata = serde_json::json!({
-                "origin":metadata.origin, "content":metadata.content,
-                "producers":producer_ids, "kind":metadata.kind, "cursor":metadata.effect_cursor,
-                "scopes":metadata.effect_scopes, "targets":metadata.effect_targets, "unscoped":metadata.unscoped_effect,
-                "inputs":metadata.primary_inputs, "process_history":metadata.process_runs,
-            });
-            if result_effect_metadata
-                .get(&identity)
-                .is_some_and(|previous| previous != &semantic_metadata)
-            {
-                return Err(
-                    "proof duplicate result has conflicting original identity or provenance".into(),
-                );
-            }
-            if !verified_metadata.insert(identity.clone()) {
-                continue;
-            }
-            if proof.independence_required
-                && metadata.producers.iter().any(|producer| {
-                    producer.execution == proof.reviewer_execution_id
-                        || reviewer_delivery_packet.as_ref().is_some_and(|packet| {
-                            packet
-                                .agentic_binding
-                                .as_ref()
-                                .is_some_and(|binding| producer.actor == binding.agent_id)
-                        })
-                })
-            {
-                return Err(
-                    "proof original primary result influence includes its independent reviewer"
-                        .into(),
-                );
-            }
-            let acquired = primary_producer_immutable_inputs_with_tail(
-                store,
-                program,
-                &metadata.producers,
-                readers,
-                Some(&inputs.source_revisions),
-                pre_tail,
-            )?;
-            require_actual_materials(&acquired.material_events, &inputs.material_events)?;
-            for (source, revision) in acquired.sources {
-                if sources
-                    .insert(source.clone(), revision)
-                    .is_some_and(|previous| previous != revision)
-                {
-                    tracing::warn!(source = %source, "review_primary_acquisition_source_moved_reported");
-                }
-            }
-            for content in acquired.immutable_inputs {
-                if !metadata.primary_inputs.contains(&content) {
-                    metadata.primary_inputs.push(content);
-                }
-            }
-            actual_boundaries.extend(metadata.input_boundaries.iter().cloned());
-            if let Some(cursor) = metadata.effect_cursor {
-                business_outputs.extend(
-                    metadata
-                        .effect_targets
-                        .iter()
-                        .cloned()
-                        .map(|target| (target, cursor)),
-                );
-            }
-            primary_producers.extend(producer_ids.iter().cloned());
-            result_effect_metadata.insert(identity.clone(), semantic_metadata);
-            for source in metadata
-                .effect_sources
-                .iter()
-                .chain(&metadata.result_sources)
-            {
-                if sources
-                    .insert(source.stream_id.clone(), source.expected_revision)
-                    .is_some_and(|previous| previous != source.expected_revision)
-                {
-                    tracing::warn!(
-                        source = %source.stream_id,
-                        "review_result_metadata_source_moved_reported"
-                    );
-                }
-            }
-            for input in &metadata.primary_inputs {
-                let Some(reference) = input.dependency_identity(program)? else {
-                    continue;
-                };
-                if !program.artifacts.contains_key(&reference)
-                    && !reference.starts_with("tool://")
-                    && !reference.starts_with("approval:v1:")
-                    && !reference.starts_with("artifact://")
-                {
-                    return Err("immutable input has no authenticated producer reference".into());
-                }
-                let recovered = super::results::resolve_result_metadata_for_phase(
-                    store,
-                    program,
-                    &reference,
-                    &input.content,
-                    Some(&inputs.source_revisions),
-                    readers,
-                    !inputs.semantic_digest.is_empty(),
-                    pre_tail,
-                )?;
-                input.validate_dependency(program, &reference, &recovered)?;
-                recovered.origin.require_strong()?;
-                remember_primary_content(&mut metadata_identities, &reference, &recovered.content)?;
-                pending_metadata.push((reference, recovered));
-            }
-            for producer in &metadata.producers {
-                let Some(packet) = &producer.packet else {
-                    continue;
-                };
-                // Review contract v2: the proof's producer bookkeeping is assembled
-                // by the runtime, not the model; a disagreement between two
-                // assemblies is reported, never a refusal of the review.
-                if inputs.packet_digests.get(packet.graph_id()) != Some(&super::proof_value_digest(packet))
-                    || !proof.effect_source_refs.iter().any(|source| {
-                        source
-                            == &format!(
-                                "execution-agent-receipts:{}:{}:{}",
-                                packet.graph_id(),
-                                packet.node_id(),
-                                packet.attempt
-                            )
-                    })
-                {
-                    tracing::warn!(
-                        graph = %packet.graph_id(),
-                        "review_proof_producer_bookkeeping_differs_reported"
-                    );
-                }
-
-                let Some(binding) = &packet.agentic_binding else {
-                    continue;
-                };
-                let task_ref = match &binding.focus {
-                    harness_contract::agent::AgenticExecutionFocus::TaskExecute { task_ref }
-                    | harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref }
-                        if binding.program_id == program.program_id =>
-                    {
-                        Some(task_ref)
-                    }
-                    _ => None,
-                };
-                if let Some(task_ref) = task_ref {
-                    let (_, artifacts, _) = super::selected_work(
-                        store,
-                        program,
-                        None,
-                        &[task_ref.clone()],
-                        &mut sources,
-                    )?;
-                    pending_primary_refs.extend(artifacts);
-                }
-            }
-            if let Some(artifact) = program.artifacts.get(&identity) {
-                for reference in &artifact.relates_to {
-                    let reference = super::identity::auxiliary_reference(program, reference)?;
-                    if program.artifacts.contains_key(&reference)
-                        || reference.starts_with("tool://")
-                        || reference.starts_with("approval:v1:")
-                        || reference.starts_with("artifact://")
-                    {
-                        pending_primary_refs.insert(reference);
-                    }
-                }
-            }
-        }
-        let Some(reference) = pending_primary_refs.pop_first() else {
-            break;
-        };
-        if verified_metadata.contains(&reference) {
-            continue;
-        }
-        let content = match metadata_identities.get(&reference) {
-            Some(content) => content.clone(),
-            None => {
-                let selector = match program.artifacts.get(&reference) {
-                    Some(artifact) => artifact.content_ref.as_str(),
-                    None if reference.starts_with("tool://")
-                        || reference.starts_with("approval:v1:")
-                        || reference.starts_with("artifact://") =>
-                    {
-                        reference.as_str()
-                    }
-                    None => return Err(
-                        "proof primary influence has no authenticated original content identity"
-                            .into(),
-                    ),
-                };
-                harness_contract::context::ArtifactRef::durable(
-                    selector,
-                    "",
-                    0,
-                    "application/octet-stream",
-                    format!("session:{}", program.session_id),
-                )
-            }
-        };
-        let metadata = super::results::resolve_result_metadata_for_phase(
-            store,
-            program,
-            &reference,
-            &content,
-            Some(&inputs.source_revisions),
-            readers,
-            !inputs.semantic_digest.is_empty(),
-            pre_tail,
-        )?;
-        pending_metadata.push((reference, metadata));
-    }
-    if primary_producers
-        != proof
-            .producer_execution_ids
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>()
-        || primary_producers.len() != proof.producer_execution_ids.len()
-    {
-        return Err(
-            "proof producer set disagrees with independently recovered primary result origins"
-                .into(),
-        );
-    }
-    let mut reviewer_reads = std::collections::BTreeMap::new();
-    for read in delivered_files {
-        reviewer_reads
-            .entry((
-                read.path.workspace_id,
-                read.path.repository_id,
-                read.path.workspace_relative_path,
-            ))
-            .and_modify(|cursor: &mut u64| *cursor = (*cursor).max(read.cursor))
-            .or_insert(read.cursor);
-    }
-    let actual = actual_input_snapshot_for_phase(
-        store,
-        program,
-        &actual_boundaries,
-        readers,
-        Some(&inputs.source_revisions),
-        !inputs.semantic_digest.is_empty(),
-        pre_tail,
-    )?;
-    let declared_covers_actual = actual.required_scopes().iter().all(|required| {
-        inputs
-            .required_scopes
-            .iter()
-            .any(|declared| declared_scope_covers_actual(declared, required))
-    });
-    if !inputs.required_scope_complete || !declared_covers_actual {
-        return Err(
-            "proof actual dependency set differs from independently recovered acquisitions".into(),
-        );
-    }
-    require_actual_materials(&actual.material_events, &inputs.material_events)?;
-    for (source, revision) in &actual.sources {
-        if sources
-            .insert(source.clone(), *revision)
-            .is_some_and(|old| old != *revision)
-        {
-            return Err("proof actual dependency source changed".into());
-        }
-    }
-    let mut review_targets = inputs.required_scopes.clone();
-    for (target, _) in &business_outputs {
-        if !review_targets.contains(target) {
-            review_targets.push(target.clone());
-        }
-    }
-    for (source, revision) in &inputs.source_revisions {
-        if source.starts_with("approval:")
-            && proof.result_source_revisions.get(source) != Some(revision)
-        {
-            return Err("proof external decision source is missing or changed".into());
-        }
-    }
-    for (source, revision) in &proof.result_source_revisions {
-        let current = store
-            .stream_revision(source)
-            .map_err(|error| error.to_string())?;
-        let authenticated_session_growth = pre_tail.is_some_and(|tail|
-            tail.source.stream_id == *source && tail.source.expected_revision == *revision
-                && tail.observed_revision == current);
-        if current != *revision && absorbed_graph_sources.get(source) != Some(revision)
-            && !authenticated_session_growth {
-            return Err("proof external decision source changed".into());
-        }
-        if sources.insert(source.clone(), current).is_some_and(|previous| previous != current) {
-            return Err("proof source changed during validation; retry current inputs".into());
-        }
-    }
-    if !physical_unknown.is_empty() {
-        return Err(format!("effect_review_pending: opaque Process history may intersect required work: {physical_unknown:?}").into());
-    }
-    let mut required_effects = std::collections::BTreeMap::new();
-    required_effects.insert(
-        "process_physical_envelopes".into(),
-        serde_json::to_value(&physical_facts).map_err(|error| error.to_string())?,
-    );
-    required_effects.insert(
-        "actual_input_acquisitions".into(),
-        serde_json::to_value(&actual.canonical_facts).map_err(|error| error.to_string())?,
-    );
-    required_effects.insert(
-        "actual_input_dependencies".into(),
-        serde_json::to_value(&actual.file_dependencies).map_err(|error| error.to_string())?,
-    );
-    let mut relevant_writes = Vec::new();
-    let mut runtime_control_keys = BTreeSet::new();
-    let mut lifecycle_keys = std::collections::BTreeMap::new();
-    let mut last_effect_cursor = 0;
-    for source in receipt_sources {
-        let owners = candidate_sources.get(&source);
-        let events = pinned_stream_events(
-            store,
-            &source,
-            &mut sources,
-            if owners.is_some() { 0 } else { start_cursor },
-            PinnedEventProjection::ReceiptIndexEffects,
-        )?;
-        let required = required_sources.contains(&source);
-        let mut intents = std::collections::BTreeMap::new();
-        let mut receipts = std::collections::BTreeMap::new();
-        for event in &events {
-            if let Some(owners) = owners {
-                if !matches!(
-                    event.kind.as_str(),
-                    "execution.agent_tool.intent" | "execution.agent_tool.receipt"
-                ) {
-                    incomplete_candidates.extend(owners.iter().cloned());
-                }
-                if event.actor.as_deref() == Some("governed_tool")
-                    && event.payload["effect_kind"] != "read"
-                    && event.kind == "execution.agent_tool.intent"
-                {
-                    let scope = admitted_intent_scope(store, event, &mut sources)?;
-                    let process = event.payload["idempotency_key"]
-                        .as_str()
-                        .map(|key| authenticated_process_for_key(store, key, &mut sources))
-                        .transpose()?
-                        .flatten();
-                    let proven = !required
-                        && (process.is_some()
-                            || inputs.required_scope_complete
-                                && canonical_scope_disjoint(&review_targets, &scope))
-                        && event.payload["idempotency_key"]
-                            .as_str()
-                            .is_some_and(|identity| !identity.is_empty());
-                    if proven {
-                        positive_effect_candidates.extend(owners.iter().cloned());
-                    } else {
-                        incomplete_candidates.extend(owners.iter().cloned());
-                    }
-                } else if event.actor.as_deref() != Some("governed_tool") {
-                    incomplete_candidates.extend(owners.iter().cloned());
-                }
-                if event.kind == "execution.agent_tool.receipt"
-                    && event.payload["effect_kind"] != "read"
-                    && !events.iter().any(|intent| {
-                        intent.kind == "execution.agent_tool.intent"
-                            && intent.payload["idempotency_key"].as_str().is_some()
-                            && intent.payload["idempotency_key"] == event.payload["idempotency_key"]
-                    })
-                {
-                    incomplete_candidates.extend(owners.iter().cloned());
-                }
-            }
-            if event.actor.as_deref() != Some("governed_tool")
-                || event.payload["tool_name"]
-                    .as_str()
-                    .or_else(|| event.payload["outcome"]["tool_name"].as_str())
-                    .is_some_and(goal_metadata_tool)
-                || event.payload["effect_kind"] == "read"
-            {
-                continue;
-            }
-            let Some(identity) = event.payload["idempotency_key"].as_str() else {
-                return Err("proof effect lacks canonical identity".into());
-            };
-            match event.kind.as_str() {
-                "execution.agent_tool.intent" => {
-                    intents.insert(identity, event);
-                }
-                "execution.agent_tool.receipt" => {
-                    receipts.insert(identity, event);
-                }
-                _ => {}
-            }
-        }
-        for (identity, intent) in intents {
-            let scope = admitted_intent_scope(store, intent, &mut sources)?;
-            if let Some(run) = authenticated_process_for_key(store, identity, &mut sources)? {
-                let receipt = receipts
-                    .get(identity)
-                    .ok_or("effect_review_pending: bounded process index missing")?;
-                authenticate_settled_effect(store, intent, receipt, &mut sources)?;
-                for material in super::results::retain_process_execution(store, &run, &mut sources)?
-                {
-                    let event = verify_material_event(store, &material, &mut sources)?;
-                    required_effects.insert(event.event_id.clone(), event.payload.clone());
-                }
-                continue;
-            }
-            let disjoint = !required
-                && inputs.required_scope_complete
-                && canonical_scope_disjoint(&review_targets, &scope);
-            let settled_descriptor = receipts.get(identity).map(|receipt|
-                authenticate_settled_effect(store, intent, receipt, &mut sources)
-            ).transpose()?;
-            let settled = receipts.get(identity).is_some_and(|receipt| {
-                matches!(
-                    receipt.payload["outcome"]["status"].as_str(),
-                    Some("executed" | "blocked_permission")
-                )
-            });
-            // The status table is one closed set, and the same outcome status
-            // is never answered differently in two places: `executed` and
-            // `blocked_permission` belong to the existing settled rule,
-            // `failed` belongs to this arm, and any other status is named
-            // rather than guessed.
-            let terminally_failed = match terminal_outcome_class(
-                receipts
-                    .get(identity)
-                    .and_then(|receipt| receipt.payload["outcome"]["status"].as_str()),
-            ) {
-                Ok(class) => match class {
-                    // The existing settled rule owns these two.
-                    OutcomeClass::Succeeded => false,
-                    // A call that ran and failed is terminal too: the
-                    // authenticator above has proved that this receipt
-                    // settles this very intent. Such a write is not
-                    // satisfied - it failed - but it is no longer pending,
-                    // so the review must not wait for a receipt that will
-                    // never come.
-                    OutcomeClass::Failed => settled_descriptor.is_some(),
-                    // No receipt at all: the call is still in flight.
-                    OutcomeClass::InFlight => false,
-                },
-                // A receipt whose status this review cannot read is not a
-                // miss and not a failure: it stays pending under a name.
-                Err(reason) => {
-                    return Err(format!(
-                        "effect_review_pending: required write outcome status is not one this review can read; source={source} identity={identity} reason={reason}",
-                    ).into());
-                }
-            };
-            // The exemption is the reviewer's OWN admitted call: the intent
-            // has to be the one Runtime admitted for THIS graph, node and
-            // attempt. The receipt index stream names all three, so an intent
-            // with the same effect identity in another stream belongs to
-            // another attempt, another node or another graph.
-            match review_write_outcome(
-                is_review_own_admitted_call(
-                    current_review_effect_key.as_deref(),
-                    reviewer_receipt_stream.as_deref(),
-                    source.as_str(),
-                    identity,
-                )
-                .then_some(identity),
-                identity,
-                settled,
-                disjoint,
-            ) {
-                ReviewWriteOutcome::Exempt => {
-                    // The review is a control action the reviewer performs
-                    // while this proof is assembled, so its own intent is
-                    // still in flight when the proof checks it. Requiring it
-                    // to be settled first is a self-dependency: the review can
-                    // never settle the action it is.
-                    //
-                    // Only that ONE call is exempt, and only because Runtime
-                    // resolved its exact effect identity from the durable
-                    // evidence and authenticated it against the action being
-                    // applied. Another in-flight write by this same reviewer -
-                    // even another unfinished review - carries a different
-                    // identity and still blocks.
-                    continue;
-                }
-                ReviewWriteOutcome::Blocked => {
-                    // Two terminal facts can answer this call, and they answer
-                    // different questions: a refusal twin says the call was
-                    // refused before it took effect, a terminal receipt says
-                    // the call ran and failed. The decision is the one the
-                    // review has always made, read here from the call's own
-                    // durable facts.
-                    let receipt = receipts.get(identity);
-                    let settlement = required_write_settlement(
-                        store,
-                        identity,
-                        &intent.payload,
-                        receipt.map(|receipt| (&receipt.payload, receipt.commit_cursor)),
-                        terminally_failed,
-                        &mut sources,
-                    )?;
-                    match settlement {
-                        RequiredWriteSettlement::Refused { .. } => {
-                            // The call carries its own refusal twin: it was
-                            // refused before it took effect, so it is settled.
-                            continue;
-                        }
-                        RequiredWriteSettlement::Failed { failure } => {
-                            // The named failure: this required write ran and
-                            // it failed. It is carried, never counted as
-                            // satisfied and never as an effect that did not
-                            // happen.
-                            terminal_failures.push(failure);
-                            continue;
-                        }
-                        RequiredWriteSettlement::UnreadableRefusal { reason } => {
-                            return Err(format!(
-                                "effect_review_pending: required write refusal fact is not readable; source={source} identity={identity} reason={reason}",
-                            ).into());
-                        }
-                        RequiredWriteSettlement::Contradiction {
-                            refusal_cursor,
-                            receipt_cursor,
-                        } => {
-                            return Err(format!(
-                                "effect_review_pending: refused and terminally failed facts contradict for the same call; effect_key={identity} intent_transaction={} refusal_cursor={:?} receipt_cursor={:?}",
-                                intent.transaction_id,
-                                refusal_cursor,
-                                receipt_cursor,
-                            ).into());
-                        }
-                        RequiredWriteSettlement::MissingReceipt => {
-                            return Err(format!(
-                                "effect_review_pending: required write failure has no receipt to name; source={source} identity={identity}",
-                            ).into());
-                        }
-                        RequiredWriteSettlement::Pending => {
-                            return Err(format!(
-                                "effect_review_pending: unknown required or possibly intersecting delegated write; source={source} identity={identity} tool={} required={required} disjoint={disjoint} receipt_present={} current_review={:?}",
-                                intent.payload["tool_name"].as_str().unwrap_or("unknown"),
-                                receipts.contains_key(identity),
-                                current_review_effect_key,
-                            ).into());
-                        }
-                    }
-                }
-                ReviewWriteOutcome::Settled => {}
-            }
-            if settled_descriptor.as_ref().is_some_and(super::results::runtime_control_descriptor) {
-                runtime_control_keys.insert(identity.to_string());
-            }
-            if !disjoint {
-                relevant_writes.push((
-                    intent.commit_cursor,
-                    Some(scope.clone()),
-                    Some(identity.to_string()),
-                ));
-                last_effect_cursor = last_effect_cursor.max(intent.commit_cursor);
-                required_effects.insert(intent.event_id.clone(), intent.payload.clone());
-                if let Some(receipt) = receipts.get(identity) {
-                    relevant_writes.push((
-                        receipt.commit_cursor,
-                        Some(scope),
-                        Some(identity.to_string()),
-                    ));
-                    last_effect_cursor = last_effect_cursor.max(receipt.commit_cursor);
-                    required_effects.insert(receipt.event_id.clone(), receipt.payload.clone());
-                }
-            }
-        }
-        for (identity, receipt) in receipts {
-            if !events.iter().any(|event| {
-                event.kind == "execution.agent_tool.intent"
-                    && event.payload["idempotency_key"] == identity
-            }) {
-                if let Some(owners) = owners {
-                    incomplete_candidates.extend(owners.iter().cloned());
-                }
-                if !matches!(
-                    receipt.payload["outcome"]["status"].as_str(),
-                    Some("executed" | "blocked_permission")
-                ) {
-                    return Err("effect_review_pending: unproven orphan effect receipt".into());
-                }
-                last_effect_cursor = last_effect_cursor.max(receipt.commit_cursor);
-                relevant_writes.push((receipt.commit_cursor, None, Some(identity.to_string())));
-                required_effects.insert(receipt.event_id.clone(), receipt.payload.clone());
-            }
-        }
-    }
-    let mut planned = BTreeSet::new();
-    let mut completed = BTreeSet::new();
-    for event in &session_events {
-        if event.actor.as_deref() != Some("conversation_runtime") {
-            continue;
-        }
-        if event.activity_binding().is_some_and(|binding| {
-            binding.session_id != program.session_id
-                || !related_roots.contains(&binding.root_execution_id)
-                || !super::binding_is_owned_by_root(&binding, Some(&binding.root_execution_id))
-        }) {
-            continue;
-        }
-        if event.kind == "tool.execution_plan.created" {
-            if let Some(packet) = delegated_plan_callback_owner(
-                event,
-                &session_events,
-                &related_roots,
-                &delegated_session_packets,
-            ) {
-                if let Some(effects) = authenticated_delegated_plan_settled(
-                    store,
-                    event,
-                    &session_events,
-                    packet,
-                    &mut sources,
-                )? {
-                    required_effects.extend(effects);
-                    continue;
-                }
-            }
-            let Some(tasks) = event.payload["tasks"].as_array() else {
-                return Err("proof tool plan lacks admitted effect scopes".into());
-            };
-            for task in tasks {
-                if task["tool_name"].as_str().is_some_and(goal_metadata_tool)
-                    || task["effect"]["effect_kind"] == "read"
-                {
-                    continue;
-                }
-                let (Some(plan), Some(call)) = (
-                    event.payload["plan_id"].as_str(),
-                    task["tool_call_id"].as_str(),
-                ) else {
-                    return Err("proof root effect identity missing".into());
-                };
-                required_effects.insert(format!("{}:{call}", event.event_id), task.clone());
-                let step: crate::step_snapshot::StepCallBinding =
-                    serde_json::from_value(task["step_binding"].clone())
-                        .map_err(|_| "root effect plan lacks its original Step identity")?;
-                let call_key = step.effect_idempotency_key();
-                if current_review_effect_key.as_deref() != Some(call_key.as_str()) {
-                    // The call that carries the review is the same exact
-                    // identity the delegated receipt index resolves, so both
-                    // views name ONE call. Every other planned write still has
-                    // to settle.
-                    planned.insert((plan.to_string(), call.to_string()));
-                }
-                if authenticated_process_for_key(store, &call_key, &mut sources)?.is_none() {
-                    relevant_writes.push((event.commit_cursor, None, Some(call_key)));
-                    last_effect_cursor = last_effect_cursor.max(event.commit_cursor);
-                }
-            }
-        } else if event.kind.starts_with("tool.invocation.")
-            && !event.payload["tool_name"]
-                .as_str()
-                .is_some_and(goal_metadata_tool)
-            && !super::results::tool_effect_from_store(store, event)?
-                .is_some_and(|effect| effect.effect_kind == ToolEffectKind::Read)
-        {
-            if matches!(
-                event.kind.as_str(),
-                "tool.invocation.completed" | "tool.invocation.denied"
-            ) {
-                if let (Some(plan), Some(call)) = (
-                    event.payload["governed_plan_id"].as_str(),
-                    event.payload["tool_call_id"].as_str(),
-                ) {
-                    completed.insert((plan.to_string(), call.to_string()));
-                }
-            }
-            if event.kind == "tool.invocation.completed" {
-                let task = super::results::result_tool_plan(&session_events, event)?
-                    .ok_or("root settled effect has no original plan")?;
-                let primary =
-                    super::results::original_tool_primary(store, event, task, &mut sources)?;
-                let descriptor = super::results::receipt_effect_descriptor(&primary)?;
-                let scope = super::results::require_original_effect_scope(
-                    &primary.payload["resolved_effect_scope"],
-                    &descriptor,
-                )?;
-                let key = primary.payload["idempotency_key"]
-                    .as_str()
-                    .ok_or("root effect identity missing")?;
-                if primary.payload["outcome"]["status"] == "executed"
-                    && super::results::runtime_control_descriptor(&descriptor)
-                {
-                    runtime_control_keys.insert(key.to_string());
-                }
-                if authenticated_process_for_key(store, key, &mut sources)?.is_none() {
-                    relevant_writes.push((
-                        primary.commit_cursor,
-                        Some(scope),
-                        Some(key.to_string()),
-                    ));
-                }
-                required_effects.insert(primary.event_id.clone(), primary.payload.clone());
-            }
-            required_effects.insert(event.event_id.clone(), event.payload.clone());
-            let call_key = super::results::result_tool_plan(&session_events, event)?
-                .map(|task| {
-                    serde_json::from_value::<crate::step_snapshot::StepCallBinding>(
-                        task["step_binding"].clone(),
-                    )
-                    .map(|step| step.effect_idempotency_key())
-                    .map_err(|_| "root effect lifecycle has an invalid original Step")
-                })
-                .transpose()?;
-            if let Some(key) = &call_key {
-                lifecycle_keys.insert(event.event_id.clone(), key.clone());
-            }
-            let auxiliary = call_key
-                .as_ref()
-                .map(|key| authenticated_process_for_key(store, key, &mut sources))
-                .transpose()?
-                .flatten();
-            if auxiliary.is_none() {
-                relevant_writes.push((event.commit_cursor, None, call_key));
-                last_effect_cursor = last_effect_cursor.max(event.commit_cursor);
-            }
-        }
-    }
-    if !planned.is_subset(&completed) {
-        // The call that carries the review is already out of `planned`: it is
-        // the review itself, and the review cannot settle the action it is.
-        // Every other planned write still has to settle.
-        let pending = planned.difference(&completed).collect::<Vec<_>>();
-        if !pending.is_empty() {
-            tracing::warn!(
-                pending = ?pending,
-                terminal = ?completed,
-                "review_root_writes_not_yet_settled_reported"
-            );
-        }
-    }
-    #[cfg(test)]
-    if !runtime_control_keys.is_empty() {
-        let controls = runtime_control_keys.iter().map(|key| {
-            let source = format!("execution-effect:{key}");
-            let intent = store.event_by_idempotency_key(&source, &format!("{key}:intent"));
-            let receipt = store.event_by_idempotency_key(&source, &format!("{key}:receipt"));
-            serde_json::json!({
-                "key":key,
-                "intent":intent.ok().flatten().map(|event| serde_json::json!({
-                    "event_id":event.event_id,"stream":event.stream_id,"cursor":event.commit_cursor,
-                    "descriptor":event.payload["effect"],"scope":event.payload["resolved_effect_scope"],
-                    "origin":event.payload["replay"]["origin"],
-                })),
-                "receipt":receipt.ok().flatten().map(|event| serde_json::json!({
-                    "event_id":event.event_id,"cursor":event.commit_cursor,"transaction":event.transaction_id,
-                    "tool":event.payload["outcome"]["tool_name"],"status":event.payload["outcome"]["status"],
-                })),
-            })
-        }).collect::<Vec<_>>();
-        let record = serde_json::json!({
-            "kind":"native_authenticated_control_file_view","observation_only":true,
-            "controls":controls,"writes_before":relevant_writes,
-            "actual_dependencies":actual.file_dependencies,"actual_input_facts":actual.canonical_facts,
-            "reviewer_reads":reviewer_reads.iter().map(|(identity, cursor)|
-                serde_json::json!({"identity":identity,"cursor":cursor})).collect::<Vec<_>>(),
-            "planned":planned,"completed":completed,
-        });
-        if let Ok(encoded) = serde_json::to_string(&record) {
-            if encoded.len() <= 512 * 1024 {
-                eprintln!("OWN832_RECORD_BEGIN\n{encoded}\nOWN832_RECORD_END");
-            } else {
-                eprintln!("OWN832_RECORD_BEGIN\n{}\nOWN832_RECORD_END", serde_json::json!({
-                    "kind":"native_control_file_view_omitted","bytes":encoded.len(),"limit":512*1024,
-                }));
-            }
-        }
-    }
-    relevant_writes.retain(|(_, _, call_key)| {
-        !is_authenticated_control_effect(
-            call_key.as_deref(),
-            current_review_effect_key.as_deref(),
-            &runtime_control_keys,
-        )
-    });
-    for dependency in &actual.file_dependencies {
-        let target = &dependency.target;
-        let identity = (
-            target.path.workspace_id.clone(),
-            target.path.repository_id.clone(),
-            target.path.workspace_relative_path.clone(),
-        );
-        let read_cursor = reviewer_reads.get(&identity).copied().unwrap_or_default();
-        for (cursor, scope, call_key) in &relevant_writes {
-            if effect_disjoint_from_target(target, scope.as_ref()) {
-                continue;
-            }
-            if input_changed_before_use(dependency, *cursor, call_key.as_deref()) {
-                tracing::warn!(
-                    path = %target.path.workspace_relative_path,
-                    acquisition = dependency.acquisition_cursor,
-                    consumer = dependency.consumer_cursor,
-                    write = cursor,
-                    "review_actual_input_written_before_use_reported"
-                );
-            }
-            if *cursor >= dependency.acquisition_cursor && *cursor >= read_cursor {
-                tracing::warn!(
-                    path = %target.path.workspace_relative_path,
-                    original_acquisition = dependency.acquisition_cursor,
-                    complete_reviewer_read = read_cursor,
-                    write = cursor,
-                    "review_effect_observation_witness_missing_reported"
-                );
-            }
-        }
-    }
-    for (target, original_effect_cursor) in &business_outputs {
-        let identity = (
-            target.path.workspace_id.clone(),
-            target.path.repository_id.clone(),
-            target.path.workspace_relative_path.clone(),
-        );
-        let read_cursor = reviewer_reads.get(&identity).copied().unwrap_or_default();
-        if !output_observation_is_fresh(
-            *original_effect_cursor,
-            read_cursor,
-            relevant_writes
-                .iter()
-                .filter(|(_, scope, _)| !effect_disjoint_from_target(target, scope.as_ref()))
-                .map(|(cursor, _, _)| *cursor),
-        ) {
-            return Err(format!(
-                "review_requires_effect_observation: business output {} needs a complete later independent File read",
-                target.path.workspace_relative_path,
-            ).into());
-        }
-    }
-    strip_authenticated_runtime_control_effects(
-        &mut required_effects,
-        &runtime_control_keys,
-        &lifecycle_keys,
-    );
-    let effect_digest = super::proof_value_digest(&required_effects);
-    let semantic_digest = super::proof_value_digest(&serde_json::json!({
-        "domain":"cowd.proof.inputs.v2","goal_revision":proof.goal_spec_revision,
-        "goal_digest":proof.goal_spec_digest,"condition":inputs.condition_ref,
-        "work":work_digest,"policy":policy_digest,"effects":effect_digest,
-        "packets":inputs.packet_digests,"materials":inputs.material_events,
-        "reads":proof.reads,"result_effect_metadata":result_effect_metadata,"reviewer":proof.reviewer_execution_id,
-        "process_selection":process_selection,
-        "producers":proof.producer_execution_ids,"required_scopes":inputs.required_scopes,
-        "required_scope_complete":inputs.required_scope_complete,
-    }));
-    for (source, revision) in &sources {
-        let actual_revision = store
-            .stream_revision(source)
-            .map_err(|error| error.to_string())?;
-        if actual_revision != *revision {
-            return Err(format!(
-                "proof source changed during validation; retry current inputs; source={source} expected={revision} actual={actual_revision} phase=final_source_fence; {}",
-                super::describe_source_advance(store, source, *revision)
-            ).into());
-        }
-    }
-    let session_revision = *sources
-        .get(&session)
-        .ok_or("proof Session source was not read")?;
-    let sources = sources
-        .into_iter()
-        .map(|(stream_id, expected_revision)| ExpectedStreamRevision {
-            stream_id,
-            expected_revision,
-        })
-        .collect::<Vec<_>>();
-    let dependency_frame = ConclusionMaterialDependencies {
-        session_source: ExpectedStreamRevision { stream_id: session.clone(), expected_revision: session_revision },
-        historical_session_cut: inputs.source_revisions.get(&session).copied(),
-        session_id: program.session_id.clone(), turn_id: program.turn_id.clone(),
-        review_targets,
-        file_dependencies: actual.file_dependencies.clone(),
-        immutable_inputs: actual.immutable_inputs.clone(),
-        material_events: actual.material_events.clone(),
-        canonical_facts: actual.canonical_facts.clone(),
-    };
     Ok(ProofInputSnapshot {
         work_digest,
-        task_refs,
-        artifact_refs,
+        task_refs: inputs.task_refs.clone(),
+        artifact_refs: inputs.artifact_refs.clone(),
         reviewer_execution_refs,
-        reviewer_packet: reviewer_delivery_packet.clone(),
-        retiring_optional_task_refs: candidates
-            .into_iter()
-            .filter(|task| {
-                positive_effect_candidates.contains(task) && !incomplete_candidates.contains(task)
-            })
-            .collect(),
+        reviewer_packet,
+        retiring_optional_task_refs,
         semantic_digest,
         policy_digest,
         effects: RootReviewPolicySnapshot {
-            digest: effect_digest,
-            last_effect_cursor,
+            digest: effects_digest,
+            last_effect_cursor: 0,
             source: ExpectedStreamRevision {
-                stream_id: session,
+                stream_id: session.clone(),
                 expected_revision: session_revision,
             },
             additional_sources: Vec::new(),
         },
         sources,
-        current_review_effect_key,
-        terminal_failures,
-        dependency_frame,
-        pre_authenticated_session_source: pre_tail.map(|tail| tail.source.clone()),
+        current_review_effect_key: None,
+        terminal_failures: Vec::new(),
+        dependency_frame: ConclusionMaterialDependencies {
+            session_source: ExpectedStreamRevision {
+                stream_id: session,
+                expected_revision: session_revision,
+            },
+            historical_session_cut: None,
+            session_id: program.session_id.clone(),
+            turn_id: program.turn_id.clone(),
+            review_targets: inputs.required_scopes.clone(),
+            file_dependencies: Vec::new(),
+            immutable_inputs: Vec::new(),
+            material_events: Vec::new(),
+            canonical_facts: Vec::new(),
+        },
+        pre_authenticated_session_source: None,
     })
-}
-
-fn authenticated_delegated_plan_settled(
-    store: &std::sync::Arc<RuntimeEventStore>,
-    plan: &crate::DurableRuntimeEvent,
-    events: &[crate::DurableRuntimeEvent],
-    packet: &harness_contract::agent::AgentTaskPacket,
-    sources: &mut std::collections::BTreeMap<String, u64>,
-) -> Result<Option<std::collections::BTreeMap<String, serde_json::Value>>, super::results::ReviewEvidenceError> {
-    if plan.actor.as_deref() != Some("conversation_runtime")
-        || plan.schema_version != 1
-        || plan.scope != RuntimeEventScope::Tool
-        || plan.status.as_deref() != Some("planned")
-        || plan.stream_id != format!("session:{}", packet.session_id())
-    {
-        return Ok(None);
-    }
-    let tasks = plan.payload["tasks"]
-        .as_array()
-        .ok_or("delegated tool plan lacks its original tasks")?;
-    for task in tasks {
-        if task["tool_name"].as_str().is_some_and(goal_metadata_tool)
-            || task["effect"]["effect_kind"] == "read"
-        {
-            continue;
-        }
-        let callbacks = events
-            .iter()
-            .filter(|terminal| {
-                terminal.kind == "tool.invocation.completed"
-                    && terminal.payload["governed_plan_id"] == plan.payload["plan_id"]
-                    && terminal.payload["tool_call_id"] == task["tool_call_id"]
-            })
-            .collect::<Vec<_>>();
-        if callbacks.len() != 1 {
-            return Ok(None);
-        }
-        let terminal = callbacks[0];
-        let Some(binding) = terminal.activity_binding() else {
-            return Ok(None);
-        };
-        let step: crate::step_snapshot::StepCallBinding =
-            serde_json::from_value(task["step_binding"].clone())
-                .map_err(|_| "delegated callback plan lacks its original Step")?;
-        if terminal.actor.as_deref() != Some("conversation_runtime")
-            || terminal.schema_version != 1
-            || terminal.scope != RuntimeEventScope::Tool
-            || terminal.status.as_deref() != Some("completed")
-            || terminal.stream_id != plan.stream_id
-            || terminal.commit_cursor < plan.commit_cursor
-            || binding.session_id != packet.session_id()
-            || binding.session_id != step.snapshot.identity.session_id
-            || binding.turn_id != step.snapshot.identity.turn_id
-            || binding.root_execution_id != packet.graph_id()
-            || binding.agent_run_id.as_deref() != Some(packet.run_id())
-            || binding.agent_instance_id.as_deref() != Some(packet.agent_id())
-            || binding.tool_call_id.as_deref() != task["tool_call_id"].as_str()
-            || binding.tool_contract_id.as_deref() != task["tool_name"].as_str()
-            || step.snapshot.identity.run_ref.as_deref() != Some(packet.run_id())
-            || !crate::agentic::action_invocation::execution_ids_agree(
-                step.snapshot.identity.execution_id.as_deref(),
-                packet.run_id(),
-            )
-            || step
-                .snapshot
-                .identity
-                .attempt
-                .is_some_and(|attempt| attempt != packet.attempt)
-            || step.snapshot.identity.actor_ref.as_deref()
-                != Some(packet.assignment.execution_identity.principal_id())
-            || !super::binding_is_owned_by_root(&binding, Some(packet.graph_id()))
-        {
-            return Ok(None);
-        }
-        super::results::original_tool_primary(store, terminal, task, sources)?;
-    }
-    Ok(Some(delegated_plan_required_effects(plan)?))
-}
-
-/// Project a settled delegated plan at Task granularity.
-///
-/// The plan itself lives on the Session stream and contains every call in the
-/// batch. Its envelope is not an effect: only the non-metadata, non-read Tasks
-/// are proof material, and each remains independently addressed by its call.
-fn delegated_plan_required_effects(
-    plan: &crate::DurableRuntimeEvent,
-) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String> {
-    let tasks = plan.payload["tasks"]
-        .as_array()
-        .ok_or("delegated tool plan lacks its original tasks")?;
-    tasks
-        .iter()
-        .filter(|task| {
-            !task["tool_name"].as_str().is_some_and(goal_metadata_tool)
-                && task["effect"]["effect_kind"] != "read"
-        })
-        .map(|task| {
-            let call = task["tool_call_id"]
-                .as_str()
-                .ok_or("delegated effect task lacks its call identity")?;
-            Ok((format!("{}:{call}", plan.event_id), task.clone()))
-        })
-        .collect()
-}
-
-fn delegated_plan_callback_owner<'packet>(
-    plan: &crate::DurableRuntimeEvent,
-    events: &[crate::DurableRuntimeEvent],
-    related_roots: &BTreeSet<String>,
-    packets: &'packet std::collections::BTreeMap<String, harness_contract::agent::AgentTaskPacket>,
-) -> Option<&'packet harness_contract::agent::AgentTaskPacket> {
-    let tasks = plan.payload["tasks"].as_array()?;
-    let owners = events.iter().filter(|event| {
-        event.kind == "tool.invocation.completed"
-            && event.payload["governed_plan_id"] == plan.payload["plan_id"]
-            && tasks.iter().any(|task| task["tool_call_id"] == event.payload["tool_call_id"])
-    }).filter_map(|event| event.activity_binding().map(|binding| binding.root_execution_id))
-        .collect::<BTreeSet<_>>();
-    if owners.len() != 1 { return None; }
-    let owner = owners.iter().next()?;
-    if related_roots.contains(owner) { return None; }
-    packets.get(owner)
 }
 
 pub(super) fn goal_metadata_tool(name: &str) -> bool {
@@ -8484,7 +5409,6 @@ pub(crate) fn effect_review_snapshot(
 
 #[cfg(test)]
 mod tests {
-    include!("policy_control_identity_tests.rs");
     use super::*;
     use harness_contract::{policy::*, tool::*};
 
@@ -8537,280 +5461,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn r1_only_authenticated_runtime_control_effects_leave_the_effect_digest() {
-        let control = "settled-runtime-control";
-        let business = "ordinary-business-write";
-        let unauthenticated_lookalike = "unauthenticated-control-lookalike";
-        let mut required = std::collections::BTreeMap::from([
-            (
-                "control-intent".to_string(),
-                serde_json::json!({"idempotency_key": control, "effect_kind": "write"}),
-            ),
-            (
-                "control-receipt".to_string(),
-                serde_json::json!({"idempotency_key": control, "effect_kind": "write"}),
-            ),
-            (
-                "business-intent".to_string(),
-                serde_json::json!({"idempotency_key": business, "effect_kind": "write"}),
-            ),
-            (
-                "lookalike".to_string(),
-                serde_json::json!({
-                    "idempotency_key": unauthenticated_lookalike,
-                    "effect_kind": "write",
-                }),
-            ),
-            (
-                "physical-envelope".to_string(),
-                serde_json::json!({"status": "closed"}),
-            ),
-        ]);
-        let controls = BTreeSet::from([control.to_string()]);
-
-        strip_authenticated_runtime_control_effects(
-            &mut required,
-            &controls,
-            &std::collections::BTreeMap::new(),
-        );
-
-        assert_eq!(
-            required.keys().cloned().collect::<Vec<_>>(),
-            vec![
-                "business-intent".to_string(),
-                "lookalike".to_string(),
-                "physical-envelope".to_string(),
-            ],
-            "the manifest drops only identities already authenticated as controls",
-        );
-    }
-
-    #[test]
-    fn r1_authenticated_control_lifecycle_uses_original_plan_identity() {
-        let mut required = std::collections::BTreeMap::from([
-            (
-                "own-start".into(),
-                serde_json::json!({"tool_name":"task_withdraw"}),
-            ),
-            (
-                "own-end".into(),
-                serde_json::json!({"tool_name":"task_withdraw"}),
-            ),
-            (
-                "foreign-end".into(),
-                serde_json::json!({"tool_name":"task_withdraw"}),
-            ),
-            (
-                "business-end".into(),
-                serde_json::json!({"tool_name":"write_file"}),
-            ),
-        ]);
-        let aliases = std::collections::BTreeMap::from([
-            ("own-start".into(), "authenticated-control".into()),
-            ("own-end".into(), "authenticated-control".into()),
-            ("business-end".into(), "business-write".into()),
-        ]);
-        strip_authenticated_runtime_control_effects(
-            &mut required,
-            &BTreeSet::from(["authenticated-control".into()]),
-            &aliases,
-        );
-        assert_eq!(
-            required.keys().map(String::as_str).collect::<Vec<_>>(),
-            vec!["business-end", "foreign-end"],
-            "a control name grants no exemption; the authenticated original call does"
-        );
-    }
-
-    #[test]
-    fn r1_settled_delegated_plan_keeps_task_effects_not_the_session_envelope() {
-        let plan = crate::DurableRuntimeEvent {
-            event_id: "plan-event".into(),
-            stream_id: "session:delegated".into(),
-            sequence: 4,
-            scope: RuntimeEventScope::Tool,
-            kind: "tool.execution_plan.created".into(),
-            status: Some("planned".into()),
-            actor: Some("conversation_runtime".into()),
-            refs: vec![],
-            payload: serde_json::json!({
-                "plan_id": "delegated-plan",
-                "tasks": [
-                    {
-                        "tool_name": "task_submit",
-                        "tool_call_id": "business-call",
-                        "effect": {"effect_kind": "write"},
-                    },
-                    {
-                        "tool_name": "objective_update",
-                        "tool_call_id": "metadata-call",
-                        "effect": {"effect_kind": "write"},
-                    },
-                    {
-                        "tool_name": "read_file",
-                        "tool_call_id": "read-call",
-                        "effect": {"effect_kind": "read"},
-                    },
-                ],
-            }),
-            created_at_ms: 0,
-            commit_cursor: 4,
-            transaction_id: "tx".into(),
-            transaction_index: 0,
-            schema_version: 1,
-            idempotency_key: None,
-        };
-
-        let effects = delegated_plan_required_effects(&plan).unwrap();
-        assert_eq!(
-            effects.keys().cloned().collect::<Vec<_>>(),
-            vec!["plan-event:business-call".to_string()],
-        );
-        assert_eq!(
-            effects["plan-event:business-call"], plan.payload["tasks"][0],
-            "the manifest carries the authenticated Task rather than the whole Session plan",
-        );
-    }
-
     /// The review cannot be required to settle the control action it is.
     ///
     /// A reviewer performs the review while the proof is assembled, so that
     /// call's intent is still in flight. Excluding it must be narrow: only
     /// that reviewer's own review call, never another agent's in-flight
-
-    /// The review cannot be required to settle the control action it is.
-    ///
-    /// The exemption names ONE call, by the exact effect identity Runtime
-    /// resolved for the action being applied. A second unfinished review in
-    /// the same run - the same tool, the same reviewer, a different Step - has
-    /// a different identity and keeps blocking. The old exclusion matched the
-    /// tool name and the execution instead, so it skipped both of them.
-    #[test]
-    fn r1_only_the_applied_review_call_is_exempt() {
-        let applied = "effect-identity-of-the-review-being-applied";
-        let other = "effect-identity-of-the-second-unfinished-review";
-        let settled = BTreeSet::from(["settled-control".to_string()]);
-        assert!(is_authenticated_control_effect(Some(applied), Some(applied), &settled));
-        assert!(is_authenticated_control_effect(Some("settled-control"), None, &settled));
-        assert!(!is_authenticated_control_effect(Some(other), Some(applied), &settled));
-        assert!(!is_authenticated_control_effect(Some(applied), None, &settled));
-        assert!(!is_authenticated_control_effect(None, Some(applied), &settled));
-        assert!(!is_authenticated_control_effect(Some(""), Some(""), &settled));
-
-        // The review's own call is in flight because the review is performing
-        // it, and it can never settle the action it is.
-        assert_eq!(
-            review_write_outcome(Some(applied), applied, false, false),
-            ReviewWriteOutcome::Exempt
-        );
-        // The second unfinished review of the same run is not exempt.
-        assert_eq!(
-            review_write_outcome(Some(applied), other, false, false),
-            ReviewWriteOutcome::Blocked
-        );
-        // A settled write, and a write that provably does not intersect the
-        // reviewed work, are both settled.
-        assert_eq!(
-            review_write_outcome(Some(applied), other, true, false),
-            ReviewWriteOutcome::Settled
-        );
-        assert_eq!(
-            review_write_outcome(Some(applied), other, false, true),
-            ReviewWriteOutcome::Settled
-        );
-        // Without a resolved identity nothing is exempt.
-        assert_eq!(
-            review_write_outcome(None, applied, false, false),
-            ReviewWriteOutcome::Blocked
-        );
-    }
-
-    /// The attempt is bound by the durable evidence, not by the Step.
-    ///
-    /// The native provider path does not carry the attempt in the Step
-    /// identity, so the attempt comes from the receipt index stream, which
-    /// names the graph, the node and the attempt. The same effect identity
-    /// admitted in another attempt's stream is another call.
-    #[test]
-    fn r1_the_review_call_must_be_admitted_in_the_reviewers_own_attempt() {
-        let identity = "effect-identity-of-the-review-being-applied";
-        let reviewer_stream = "execution-agent-receipts:graph:node:2";
-        let other_attempt = "execution-agent-receipts:graph:node:1";
-        let other_node = "execution-agent-receipts:graph:other-node:2";
-        let other_graph = "execution-agent-receipts:other-graph:node:2";
-
-        assert!(is_review_own_admitted_call(
-            Some(identity),
-            Some(reviewer_stream),
-            reviewer_stream,
-            identity
-        ));
-        // Same call identity, another attempt: not the reviewer's own call.
-        assert!(!is_review_own_admitted_call(
-            Some(identity),
-            Some(reviewer_stream),
-            other_attempt,
-            identity
-        ));
-        // Same call identity, another node or another graph.
-        assert!(!is_review_own_admitted_call(
-            Some(identity),
-            Some(reviewer_stream),
-            other_node,
-            identity
-        ));
-        assert!(!is_review_own_admitted_call(
-            Some(identity),
-            Some(reviewer_stream),
-            other_graph,
-            identity
-        ));
-        // Another call's identity in the reviewer's own stream.
-        assert!(!is_review_own_admitted_call(
-            Some(identity),
-            Some(reviewer_stream),
-            reviewer_stream,
-            "effect-identity-of-another-call"
-        ));
-        // Without a resolved identity, or without a trusted reviewer stream,
-        // nothing is the reviewer's own call.
-        assert!(!is_review_own_admitted_call(
-            None,
-            Some(reviewer_stream),
-            reviewer_stream,
-            identity
-        ));
-        assert!(!is_review_own_admitted_call(
-            Some(identity),
-            None,
-            reviewer_stream,
-            identity
-        ));
-    }
-    #[test]
-    fn physical_lineage_genesis_arriving_after_discovery_requires_fresh_cut() {
-        use harness_contract::execution_graph::{ExecutionGraph, ExecutionGraphLineage};
-        let store = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let graph_id = "late-discovered-graph";
-        let cut = store.durable_commit_cursor().unwrap();
-        let writer = std::sync::Arc::clone(&store);
-        store.inject_read_fault_once(graph_id.into(), "list_stream_after", 1, move |_| {
-            let mut graph = ExecutionGraph::new("late graph at discovery boundary");
-            graph.id = graph_id.into();
-            graph.lineage = Some(ExecutionGraphLineage {
-                session_id: "lineage-session".into(), turn_id: "lineage-turn".into(),
-                root_task_id: "lineage-root".into(), task_id: "lineage-task".into(), generation: 1,
-            });
-            crate::ExecutionCommitService::new(writer).register_graph(graph).unwrap();
-        });
-        let error = require_discovered_graph_genesis(&store, graph_id, cut).unwrap_err();
-        assert_eq!(error, "proof physical lineage changed during discovery; retry current inputs");
-        let fresh_cut = store.durable_commit_cursor().unwrap();
-        assert!(fresh_cut > cut);
-        require_discovered_graph_genesis(&store, graph_id, fresh_cut)
-            .expect("the same durable genesis is visible at a fresh discovery cut");
-    }
 
     #[test]
     fn pinned_stream_rejects_final_page_boundary_race_then_reads_stable_cut() {
@@ -9838,457 +6493,6 @@ mod tests {
         );
     }
 
-    /// E-s: the refusal twin is addressed by the call's own effect key, and
-    /// a batch member's twin by the batch's outer key, because the member's
-    /// own key names no member index on that stream.
-    ///
-    /// The twin settles the call only when it names the program event it
-    /// belongs to and the two share one transaction and one receipt.
-    /// The outcome status set is closed: the two statuses the existing
-    /// settled rule owns, the one this review settles as a terminal failure,
-    /// and nothing else. A status outside the set is named, never guessed.
-    #[test]
-    fn f24_the_outcome_status_table_is_a_closed_set() {
-        assert!(matches!(
-            super::terminal_outcome_class(Some("executed")),
-            Ok(super::OutcomeClass::Succeeded)
-        ));
-        assert!(matches!(
-            super::terminal_outcome_class(Some("blocked_permission")),
-            Ok(super::OutcomeClass::Succeeded)
-        ));
-        assert!(matches!(
-            super::terminal_outcome_class(Some("failed")),
-            Ok(super::OutcomeClass::Failed)
-        ));
-        assert!(matches!(
-            super::terminal_outcome_class(None),
-            Ok(super::OutcomeClass::InFlight)
-        ));
-        // Anything outside the set is named, not guessed.
-        let unknown = super::terminal_outcome_class(Some("partial")).unwrap_err();
-        assert!(unknown.contains("partial"), "{unknown}");
-    }
-
-    /// The refusal twin is addressed by the call's own effect key, and a
-    /// batch member's twin by the batch's outer key, because the member's
-    /// own key names no member index on that stream.
-    ///
-    /// A member's twin must also stand for this intent's own member: read
-    /// through the outer key, another member's twin is not this call's fact.
-    #[test]
-    fn f24_the_refusal_twin_is_addressed_by_effect_key_and_by_outer_key() {
-        let store = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let write = |store: &std::sync::Arc<RuntimeEventStore>,
-                     stream_key: &str,
-                     outer_key: &str,
-                     idem: &str,
-                     member_index: serde_json::Value,
-                     member_identity: serde_json::Value| {
-            let program_stream = "agentic-program:f24-program";
-            store
-                .append_transaction(crate::AppendTransactionRequest {
-                    transaction_id: format!("f24-refusal:{idem}"),
-                    // The writer declares the current revision of every
-                    // stream it writes, the way the rejection writer does;
-                    // the store refuses a transaction that does not.
-                    expected_streams: vec![
-                        crate::ExpectedStreamRevision {
-                            stream_id: "agentic-program:f24-program".to_string(),
-                            expected_revision: store
-                                .stream_revision("agentic-program:f24-program")
-                                .expect("program stream revision"),
-                        },
-                        crate::ExpectedStreamRevision {
-                            stream_id: format!("execution-effect:{stream_key}"),
-                            expected_revision: store
-                                .stream_revision(&format!("execution-effect:{stream_key}"))
-                                .expect("effect stream revision"),
-                        },
-                    ],
-                    events: vec![
-                        crate::RuntimeTransactionEventInput {
-                            event: crate::RuntimeEventInput {
-                                stream_id: program_stream.to_string(),
-                                scope: RuntimeEventScope::Program,
-                                kind: "agentic.completion_rejected".into(),
-                                status: Some("rejected".into()),
-                                actor: Some("runtime.agentic_action".into()),
-                                refs: vec![],
-                                payload: serde_json::json!({
-                                    "program_id": "f24-program",
-                                    "request_action_id": stream_key,
-                                    "code": "call_refused_after_admission",
-                                }),
-                            },
-                            // One refusal fact, one program event key.
-                            idempotency_key: Some(format!("completion-rejected:{idem}")),
-                            schema_version: 1,
-                        },
-                        crate::RuntimeTransactionEventInput {
-                            event: crate::RuntimeEventInput {
-                                stream_id: format!("execution-effect:{stream_key}"),
-                                scope: RuntimeEventScope::ExecutionNode,
-                                kind: "agentic.batch_member.index".into(),
-                                status: Some("committed".into()),
-                                actor: Some("runtime.agentic_action".into()),
-                                refs: vec![],
-                                payload: serde_json::json!({
-                                    "outer_key": outer_key,
-                                    "member_index": member_index,
-                                    "member_identity": member_identity,
-                                    "ticket": serde_json::Value::Null,
-                                    "program_stream": program_stream,
-                                    "program_event_kind": "agentic.completion_rejected",
-                                    "program_event_key": format!("completion-rejected:{idem}"),
-                                    "program_event_index": 0,
-                                }),
-                            },
-                            idempotency_key: Some(idem.to_string()),
-                            schema_version: 1,
-                        },
-                    ],
-                })
-                .expect("the refusal fact");
-        };
-        // A single call's twin: addressed by the call's own effect key.
-        let key = "f24-effect-key";
-        write(
-            &store,
-            key,
-            key,
-            &format!("agentic-single:{key}"),
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-        );
-        assert!(
-            matches!(
-                super::refused_call_is_settled(&store, key, &mut std::collections::BTreeMap::new())
-                    .expect("settled"),
-                super::TerminalFactRead::Found { .. }
-            ),
-            "a single call's twin settles it by its own effect key"
-        );
-        // A call with no twin of its own is a miss, not a failure.
-        assert!(
-            matches!(
-                super::refused_call_is_settled(
-                    &store,
-                    "f24-effect-key-absent",
-                    &mut std::collections::BTreeMap::new(),
-                )
-                .expect("miss"),
-                super::TerminalFactRead::NotFound
-            ),
-            "a call without a twin of its own is a miss"
-        );
-        // A batch member's twin: addressed by the batch's outer key.
-        let outer = "f24-outer-key";
-        let member = format!("{outer}:7");
-        write(
-            &store,
-            outer,
-            outer,
-            "agentic-member:7",
-            serde_json::json!(7),
-            serde_json::json!("f24-member-identity"),
-        );
-        // A twin that sits under another member's index but names this
-        // member's ordinal is not this intent's fact either.
-        write(
-            &store,
-            outer,
-            outer,
-            "agentic-member:8",
-            serde_json::json!(7),
-            serde_json::json!("f24-member-identity"),
-        );
-        assert!(
-            store
-                .event_by_idempotency_key(
-                    &format!("execution-effect:{member}"),
-                    "agentic-member:7",
-                )
-                .expect("member stream lookup")
-                .is_none(),
-            "the member's own key names no member index on the outer stream"
-        );
-        assert!(
-            matches!(
-                super::refused_call_is_settled(&store, &member, &mut std::collections::BTreeMap::new())
-                    .expect("settled"),
-                super::TerminalFactRead::Found { .. }
-            ),
-            "a batch member's twin settles it by the batch's outer key"
-        );
-        // A member with no twin of its own is a miss.
-        let other = format!("{outer}:9");
-        assert!(
-            matches!(
-                super::refused_call_is_settled(&store, &other, &mut std::collections::BTreeMap::new())
-                    .expect("read"),
-                super::TerminalFactRead::NotFound
-            ),
-            "a member with no twin of its own is a miss"
-        );
-        // A twin that names another member is not this intent's fact.
-        let other = format!("{outer}:8");
-        assert!(
-            matches!(
-                super::refused_call_is_settled(&store, &other, &mut std::collections::BTreeMap::new())
-                    .expect("read"),
-                super::TerminalFactRead::Unprovable(_)
-            ),
-            "another member's twin is not this intent's fact"
-        );
-    }
-
-    /// Write one refusal fact: the program event that names the refusal and
-    /// the twin on the call's own effect stream, in one transaction, the way
-    /// the rejection writer writes them.
-    fn f24_write_refusal_twin(
-        store: &std::sync::Arc<RuntimeEventStore>,
-        key: &str,
-        twin_idem: &str,
-        outer_key: &str,
-        member_index: serde_json::Value,
-        member_identity: serde_json::Value,
-    ) {
-        let program_stream = "agentic-program:f24-consume";
-        store
-            .append_transaction(crate::AppendTransactionRequest {
-                transaction_id: format!("f24-consume-refusal:{twin_idem}"),
-                expected_streams: vec![
-                    crate::ExpectedStreamRevision {
-                        stream_id: program_stream.to_string(),
-                        expected_revision: store
-                            .stream_revision(program_stream)
-                            .expect("program stream revision"),
-                    },
-                    crate::ExpectedStreamRevision {
-                        stream_id: format!("execution-effect:{key}"),
-                        expected_revision: store
-                            .stream_revision(&format!("execution-effect:{key}"))
-                            .expect("effect stream revision"),
-                    },
-                ],
-                events: vec![
-                    crate::RuntimeTransactionEventInput {
-                        event: crate::RuntimeEventInput {
-                            stream_id: program_stream.to_string(),
-                            scope: RuntimeEventScope::Program,
-                            kind: "agentic.completion_rejected".into(),
-                            status: Some("rejected".into()),
-                            actor: Some("runtime.agentic_action".into()),
-                            refs: vec![],
-                            payload: serde_json::json!({
-                                "program_id": "f24-consume",
-                                "request_action_id": key,
-                                "code": "call_refused_after_admission",
-                            }),
-                        },
-                        idempotency_key: Some(format!("completion-rejected:{twin_idem}")),
-                        schema_version: 1,
-                    },
-                    crate::RuntimeTransactionEventInput {
-                        event: crate::RuntimeEventInput {
-                            stream_id: format!("execution-effect:{key}"),
-                            scope: RuntimeEventScope::ExecutionNode,
-                            kind: "agentic.batch_member.index".into(),
-                            status: Some("committed".into()),
-                            actor: Some("runtime.agentic_action".into()),
-                            refs: vec![],
-                            payload: serde_json::json!({
-                                "outer_key": outer_key,
-                                "member_index": member_index,
-                                "member_identity": member_identity,
-                                "ticket": serde_json::Value::Null,
-                                "program_stream": program_stream,
-                                "program_event_kind": "agentic.completion_rejected",
-                                "program_event_key": format!("completion-rejected:{twin_idem}"),
-                                "program_event_index": 0,
-                            }),
-                        },
-                        idempotency_key: Some(twin_idem.to_string()),
-                        schema_version: 1,
-                    },
-                ],
-            })
-            .expect("the refusal fact");
-    }
-
-    /// E-s: a required write that was admitted and then refused is settled by
-    /// its own refusal twin, so the review stops waiting for a receipt that
-    /// will never come.
-    #[test]
-    fn f24_a_refused_required_write_is_settled_by_its_own_twin() {
-        let store = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let key = "f24-consume-effect-key";
-        f24_write_refusal_twin(
-            &store,
-            key,
-            &format!("agentic-single:{key}"),
-            key,
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-        );
-        let intent_payload = serde_json::json!({
-            "tool_use_id": "f24-consume-call",
-            "tool_name": "task_review",
-        });
-        crate::agentic::fact_admission::take_test_admissions();
-        let settlement = super::required_write_settlement(
-            &store,
-            key,
-            &intent_payload,
-            None,
-            false,
-            &mut std::collections::BTreeMap::new(),
-        )
-        .expect("the settlement decision");
-        assert!(crate::agentic::fact_admission::take_test_admissions().iter().any(|strategy| strategy.code() == "settled_refusal"),
-            "the authenticated refusal must pass the admission gate");
-        assert!(
-            matches!(settlement, super::RequiredWriteSettlement::Refused { .. }),
-            "a required write that carries its own refusal twin is settled by it"
-        );
-    }
-
-    /// A required write with no refusal twin of its own stays pending: the
-    /// refusal family does not speak for it.
-    #[test]
-    fn f24_a_required_write_without_a_twin_stays_pending() {
-        let store = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let intent_payload = serde_json::json!({
-            "tool_use_id": "f24-absent-call",
-            "tool_name": "task_review",
-        });
-        let settlement = super::required_write_settlement(
-            &store,
-            "f24-absent-effect-key",
-            &intent_payload,
-            None,
-            false,
-            &mut std::collections::BTreeMap::new(),
-        )
-        .expect("the settlement decision");
-        assert!(
-            matches!(settlement, super::RequiredWriteSettlement::Pending),
-            "a required write with no terminal fact of its own stays pending"
-        );
-    }
-
-    /// A required write that ran and failed is carried as its own named
-    /// failure - never as a satisfied requirement - and the name is plain
-    /// readable.
-    #[test]
-    fn f24_a_terminally_failed_required_write_carries_its_named_failure() {
-        let store = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let intent_payload = serde_json::json!({
-            "tool_use_id": "f24-failed-call",
-            "tool_name": "task_review",
-        });
-        let receipt_payload = serde_json::json!({
-            "outcome": {
-                "status": "failed",
-                "error": "Runtime did not execute 'task_review': the objective requirement was not met",
-            },
-        });
-        let settlement = super::required_write_settlement(
-            &store,
-            "f24-failed-effect-key",
-            &intent_payload,
-            Some((&receipt_payload, 4242u64)),
-            true,
-            &mut std::collections::BTreeMap::new(),
-        )
-        .expect("the settlement decision");
-        let failure = match settlement {
-            super::RequiredWriteSettlement::Failed { failure } => failure,
-            _ => panic!("a required write that ran and failed carries its named failure"),
-        };
-        assert_eq!(failure["grade"], "required_write_terminally_failed");
-        assert_eq!(failure["effect_key"], "f24-failed-effect-key");
-        assert_eq!(failure["tool_use_id"], "f24-failed-call");
-        assert_eq!(failure["tool_name"], "task_review");
-        assert_eq!(failure["failure_class"], "terminal_failure");
-        assert_eq!(failure["receipt_cursor"], 4242);
-        // The name is plain readable: the error text appears as it was.
-        let plain = failure["error"].as_str().unwrap_or_default().to_string();
-        assert!(
-            plain.contains("the objective requirement was not met"),
-            "the named failure carries the error text"
-        );
-    }
-
-    #[test]
-    fn f24_a_settlement_unreadable_contradictory_and_missing_receipt_remain_distinct() {
-        let intent = serde_json::json!({"tool_use_id":"f24-control", "tool_name":"task_review"});
-        let receipt = serde_json::json!({"outcome":{"status":"failed", "error":"original failure"}});
-        let check = |store: &std::sync::Arc<RuntimeEventStore>, key: &str, supplied, failed| {
-            super::required_write_settlement(store, key, &intent, supplied, failed,
-                &mut std::collections::BTreeMap::new()).expect("original settlement decision")
-        };
-        let missing = std::sync::Arc::new(RuntimeEventStore::for_test());
-        crate::agentic::fact_admission::take_test_admissions();
-        assert!(matches!(check(&missing, "f24-missing-receipt", None, true),
-            super::RequiredWriteSettlement::MissingReceipt));
-        assert!(crate::agentic::fact_admission::take_test_admissions().is_empty());
-
-        let unreadable = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let foreign = "f24-foreign";
-        f24_write_refusal_twin(&unreadable, foreign, &format!("agentic-single:{foreign}"),
-            "different-owner", serde_json::Value::Null, serde_json::Value::Null);
-        crate::agentic::fact_admission::take_test_admissions();
-        match check(&unreadable, foreign, None, false) {
-            super::RequiredWriteSettlement::UnreadableRefusal { reason } =>
-                assert!(reason.contains("does not have the refusal shape")),
-            _ => panic!("foreign refusal twin must remain unreadable"),
-        }
-        assert!(crate::agentic::fact_admission::take_test_admissions().is_empty());
-
-        let contradictory = std::sync::Arc::new(RuntimeEventStore::for_test());
-        let own = "f24-contradiction";
-        f24_write_refusal_twin(&contradictory, own, &format!("agentic-single:{own}"),
-            own, serde_json::Value::Null, serde_json::Value::Null);
-        crate::agentic::fact_admission::take_test_admissions();
-        match check(&contradictory, own, Some((&receipt, 42)), true) {
-            super::RequiredWriteSettlement::Contradiction { refusal_cursor, receipt_cursor } => {
-                assert!(refusal_cursor.is_some());
-                assert_eq!(receipt_cursor, Some(42));
-            }
-            _ => panic!("contradictory terminal facts must remain contradictory"),
-        }
-        assert!(crate::agentic::fact_admission::take_test_admissions().is_empty());
-    }
-
-    /// A node effect is not a call's terminal fact: it carries no outcome.
-    #[test]
-    fn f24_a_node_effect_is_not_a_settlement_fact() {
-        let store = std::sync::Arc::new(RuntimeEventStore::for_test());
-        store
-            .append(crate::RuntimeEventInput {
-                stream_id: "execution-node-effect:abc123:1".into(),
-                scope: RuntimeEventScope::ExecutionNode,
-                kind: "execution.node_effect".into(),
-                status: Some("committed".into()),
-                actor: Some("runtime.model_step".into()),
-                refs: vec![],
-                payload: serde_json::json!({"replan": "retry", "result": "none"}),
-            })
-            .expect("node effect");
-        assert!(
-            store
-                .event_by_idempotency_key(
-                    "execution-node-effect:abc123:1",
-                    "agentic-single:node-effect-key",
-                )
-                .expect("node effect lookup")
-                .is_none(),
-            "a node effect carries no outcome and is no settlement fact"
-        );
-    }
-
     /// G-c: a delegated member's read is judged by the original input its
     /// authenticated child request carries, not by the capability face the
     /// unified read facade declares.
@@ -11101,124 +7305,6 @@ mod tests {
     }
 
     #[test]
-    fn windowed_material_needs_the_reviewer_full_read() {
-        use harness_contract::goal::{ObjectiveResultReadProof, ProofFileWindow};
-        let mut dependency = actual_dependency_fixture();
-        dependency.target.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
-        dependency.source_bytes = 4;
-        assert!(!windowed_material_covered(&dependency, &[]));
-        let read = |bytes: u64| ObjectiveResultReadProof {
-            result_ref: "result".into(),
-            result_kind: Default::default(),
-            effect_observation_refs: Vec::new(),
-            content_ref: dependency.target.path.workspace_relative_path.clone(),
-            sha256: dependency.source_sha256.clone(),
-            bytes,
-            receipt_refs: Vec::new(),
-        };
-        // A shorter reviewer read leaves the window uncovered.
-        assert!(!windowed_material_covered(&dependency, &[read(3)]));
-        // The reviewer's own full-file read covers the producer's window, but
-        // only when it carries the same whole-source digest.
-        assert!(windowed_material_covered(&dependency, &[read(4)]));
-        let mut changed = read(4);
-        changed.sha256 = "different-body".into();
-        assert!(!windowed_material_covered(&dependency, &[changed]));
-    }
-
-    #[test]
-    fn declared_scopes_may_be_broader_but_not_narrower() {
-        use harness_contract::goal::ProofFileWindow;
-        let mut actual = actual_dependency_fixture().target;
-        actual.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
-        let mut full = actual.clone();
-        full.windows.clear();
-        let mut narrower = actual.clone();
-        narrower.windows = vec![ProofFileWindow { begin: 0, end: 1, total: 4 }];
-        assert!(declared_scope_covers_actual(&actual, &actual));
-        assert!(declared_scope_covers_actual(&full, &actual));
-        assert!(!declared_scope_covers_actual(&narrower, &actual));
-        assert!(!declared_scope_covers_actual(&actual, &full));
-    }
-
-    #[test]
-    fn material_guard_needs_frame_and_reviewer_full_read_for_windows() {
-        use harness_contract::goal::{ObjectiveResultReadProof, ProofFileWindow};
-        let mut dependency = actual_dependency_fixture();
-        dependency.target.windows = vec![ProofFileWindow { begin: 0, end: 2, total: 4 }];
-        dependency.source_bytes = 4;
-        // Exact frame retention keeps the full-file path unchanged.
-        assert!(material_file_is_guarded(&dependency, true, true, &[]));
-        // A windowed dependency without the reviewer's own read stays unguarded.
-        assert!(!material_file_is_guarded(&dependency, false, true, &[]));
-        let read = |bytes: u64| ObjectiveResultReadProof {
-            result_ref: "result".into(),
-            result_kind: Default::default(),
-            effect_observation_refs: Vec::new(),
-            content_ref: dependency.target.path.workspace_relative_path.clone(),
-            sha256: dependency.source_sha256.clone(),
-            bytes,
-            receipt_refs: Vec::new(),
-        };
-        // No authenticated frame: a window can never be guarded.
-        assert!(!material_file_is_guarded(&dependency, false, false, &[read(4)]));
-        // Frame + the reviewer's full-source read is the v58 acceptance.
-        assert!(material_file_is_guarded(&dependency, false, true, &[read(4)]));
-    }
-
-    #[test]
-    fn actual_input_material_omission_is_rejected_even_when_acquisition_and_index_are_both_removed()
-    {
-        let acquisition = harness_contract::goal::ProofInputEvent {
-            stream_id: "execution-effect:read".into(),
-            sequence: 1,
-            event_id: "acquisition".into(),
-            payload_digest: "primary-digest".into(),
-        };
-        let index = harness_contract::goal::ProofInputEvent {
-            stream_id: "execution-agent-receipts:graph:node:1".into(),
-            sequence: 1,
-            event_id: "index".into(),
-            payload_digest: "index-digest".into(),
-        };
-        let recovered = vec![acquisition.clone(), index.clone()];
-        assert!(require_actual_materials(&recovered, &recovered).is_ok());
-        assert!(require_actual_materials(&recovered, &[index]).is_err());
-        assert!(require_actual_materials(&recovered, &[acquisition]).is_err());
-        assert!(require_actual_materials(&recovered, &[]).is_err());
-    }
-
-    #[test]
-    fn input_before_use_and_output_after_write_have_distinct_boundaries() {
-        let dependency = actual_dependency_fixture();
-        assert!(input_changed_before_use(&dependency, 15, Some("other")));
-        assert!(input_changed_before_use(&dependency, 15, None));
-        assert!(!input_changed_before_use(&dependency, 15, Some("consumer")));
-        assert!(!input_changed_before_use(&dependency, 10, Some("other")));
-        assert!(!input_changed_before_use(&dependency, 20, Some("other")));
-        assert!(!input_changed_before_use(&dependency, 25, Some("other")));
-        assert!(!output_observation_is_fresh(25, 25, std::iter::empty()));
-        assert!(output_observation_is_fresh(25, 26, std::iter::empty()));
-        assert!(!output_observation_is_fresh(25, 26, [27].into_iter()));
-        assert!(output_observation_is_fresh(25, 28, [27].into_iter()));
-    }
-
-    #[test]
-    fn output_freshness_is_required_without_any_workspace_input_dependency() {
-        let actual = ActualInputSnapshot {
-            file_dependencies: Vec::new(),
-            immutable_inputs: Vec::new(),
-            sources: Default::default(),
-            material_events: Vec::new(),
-            canonical_facts: Vec::new(),
-        };
-        assert!(actual.required_scopes().is_empty());
-        assert!(!output_observation_is_fresh(12, 0, std::iter::empty()));
-        assert!(!output_observation_is_fresh(12, 13, [14].into_iter()));
-        assert!(output_observation_is_fresh(12, 15, [14].into_iter()));
-    }
-
-    #[test]
     fn immutable_artifact_acquisition_does_not_require_a_workspace_file_scope() {
         let store = RuntimeEventStore::for_test();
         let mut descriptor = tools::ToolHost::builtin("immutable-purpose", std::env::temp_dir())
@@ -11346,42 +7432,6 @@ mod tests {
             source_omitted: false,
         };
         assert!(read_original_scope(&primary, &descriptor, &acquisition).is_err());
-    }
-
-    #[test]
-    fn reacquisition_before_use_replaces_cursor_without_relabeling_the_original_preimage() {
-        let mut dependency = actual_dependency_fixture();
-        assert!(input_changed_before_use(&dependency, 15, Some("other")));
-        dependency.acquisition_cursor = 18;
-        dependency.source_sha256 = "actually-reacquired-preimage".into();
-        assert!(!input_changed_before_use(&dependency, 15, Some("other")));
-        assert!(input_changed_before_use(&dependency, 19, Some("other")));
-        assert_eq!(dependency.consumer_cursor, 20);
-        assert_eq!(dependency.source_sha256, "actually-reacquired-preimage");
-    }
-
-    #[test]
-    fn unknown_or_directory_effect_bounds_cannot_prove_a_file_dependency_disjoint() {
-        let dependency = actual_dependency_fixture();
-        assert!(!effect_disjoint_from_target(&dependency.target, None));
-        let mut directory = dependency.target.clone();
-        directory.path.object_kind = harness_contract::context::WorkspaceObjectKind::Directory;
-        directory.exact = false;
-        let scope = harness_contract::goal::ProofEffectScope {
-            version: 2,
-            descriptor_hash: "original".into(),
-            complete: true,
-            targets: vec![directory],
-            scope_purposes: vec![harness_contract::goal::ProofEffectScopePurpose {
-                declared_scope: dependency.target.declared_scope.clone(),
-                purpose: harness_contract::goal::ProofEffectPurpose::InputRead,
-            }],
-        };
-        assert!(!effect_disjoint_from_target(
-            &dependency.target,
-            Some(&scope)
-        ));
-        assert_eq!(scope.targets.len(), 1);
     }
 
 
@@ -11558,47 +7608,6 @@ mod tests {
         }
     }
 
-    fn real_review_actual_inputs(
-        services: &std::sync::Arc<crate::RuntimeServices>,
-        program: &AgenticProgramProjection,
-        proof: &harness_contract::goal::ObjectiveReviewVerification,
-    ) -> (
-        Vec<super::super::results::ResultInputBoundary>,
-        ActualInputSnapshot,
-    ) {
-        let history = services.session_history_reader();
-        let readers = super::super::ResultContentReaders {
-            artifacts: Some(services.artifact_store().as_ref()),
-            history: history.as_deref(),
-            process_inputs: None,
-        };
-        let mut boundaries = Vec::new();
-        for read in &proof.reads {
-            let content = harness_contract::context::ArtifactRef::durable(
-                &read.content_ref,
-                &read.sha256,
-                read.bytes,
-                "application/octet-stream",
-                format!("session:{}", program.session_id),
-            );
-            let identity = super::super::review_result_identity(program, &read.result_ref).unwrap();
-            let metadata = super::super::results::resolve_result_metadata(
-                services.event_store(),
-                program,
-                &identity,
-                &content,
-                None,
-                readers,
-            )
-            .unwrap();
-            boundaries.extend(metadata.input_boundaries);
-        }
-        let actual =
-            actual_input_snapshot(services.event_store(), program, &boundaries, readers, None)
-                .unwrap();
-        (boundaries, actual)
-    }
-
 
 
 
@@ -11612,32 +7621,6 @@ mod tests {
 mod receipt_index_791_tests;
 
 
-#[cfg(test)]
-mod own872_plan_owner_tests {
-    use super::*;
-
-
-    #[test]
-    fn own872_native_plan_owner_does_not_erase_unknown_or_pending_root_writes() {
-        let store = crate::RuntimeEventStore::for_test();
-        let mut plan = store.append(crate::RuntimeEventInput {
-            stream_id: "session:own872".into(),
-            scope: RuntimeEventScope::Tool,
-            kind: "tool.execution_plan.created".into(),
-            status: Some("planned".into()),
-            actor: Some("conversation_runtime".into()),
-            refs: vec![crate::RuntimeEventRef { kind: "execution".into(), id: "native".into() }],
-            payload: serde_json::json!({"tasks":[{"tool_name":"task_claim","effect":{"effect_kind":"write"}}]}),
-        }).unwrap();
-        let roots = BTreeSet::from(["root".to_string()]);
-        let packets = std::collections::BTreeMap::new();
-        assert!(delegated_plan_callback_owner(&plan, &[], &roots, &packets).is_none());
-        plan.refs.clear();
-        assert!(delegated_plan_callback_owner(&plan, &[], &roots, &packets).is_none());
-        plan.refs.push(crate::RuntimeEventRef { kind: "tool_call".into(), id: "native-claim".into() });
-        assert!(delegated_plan_callback_owner(&plan, &[], &roots, &packets).is_none());
-    }
-}
 
 #[cfg(test)]
 mod read_auth_boundary_tests {

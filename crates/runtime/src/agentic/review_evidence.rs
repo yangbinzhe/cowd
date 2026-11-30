@@ -1,6 +1,4 @@
 mod coverage;
-mod file_windows;
-pub(crate) mod handle;
 mod current_review;
 mod identity;
 pub(crate) use identity::review_result_identity;
@@ -78,18 +76,6 @@ fn verify_producer_metadata_cuts<'sources>(
             source.expected_revision,
             observed,
         ) {
-            // run94: the reviewer's own claim (and the supervisor's dispatch)
-            // advanced the Program journal after the cut was pinned, and this
-            // fence refused every objective_review. Review-neutral bookkeeping is
-            // not the producer moving; an artifact, submit or verdict still is.
-            if results::neutral_program_tail(
-                store,
-                &source.stream_id,
-                source.expected_revision,
-                observed,
-            ) {
-                continue;
-            }
             return Err(
                 "producer metadata changed during result resolution; retry current results".into(),
             );
@@ -502,52 +488,6 @@ pub(crate) fn bound_artifact_identities(
         }
         _ => Ok(Vec::new()),
     }
-}
-
-/// Bounded diagnostic only: this never changes source acceptance or proof cuts.
-pub(crate) fn describe_source_advance(
-    store: &crate::RuntimeEventStore,
-    source: &str,
-    after: u64,
-) -> String {
-    const MAX_ADVANCED_EVENTS: usize = 8;
-    let head = match store.stream_revision(source) {
-        Ok(head) => head,
-        Err(_) => return "writer_advance=unknown head_read_failed".into(),
-    };
-    let events = match store.list_stream_after(
-        source,
-        after,
-        head.max(after),
-        MAX_ADVANCED_EVENTS,
-        256 * 1024,
-    ) {
-        Ok(events) => events,
-        Err(_) => return format!("writer_advance=unknown head={head} event_read_failed"),
-    };
-    #[cfg(test)]
-    for event in &events {
-        if matches!(
-            event.kind.as_str(),
-            "execution_graph.command_applied" | "execution_graph.recovered"
-        ) {
-            crate::agentic::execution::reviewed_goal_fixture::diagnostic_1120::record(
-                "source_advance.original_event",
-                serde_json::json!({"source":source,"after":after,"head":head,"record":event}),
-            );
-        }
-    }
-    let writers = events
-        .iter()
-        .map(|event| {
-            format!(
-                "#{}:{}:{}",
-                event.sequence, event.kind, event.transaction_id
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("advanced={} head={head} [{writers}]", events.len())
 }
 
 #[cfg(test)]
@@ -1122,46 +1062,6 @@ pub(crate) fn unverified_review(
     }
 }
 
-fn retain_producer_material_cuts(
-    material: &BTreeMap<String, u64>,
-    snapshot: &[crate::ExpectedStreamRevision],
-) -> Result<BTreeMap<String, u64>, String> {
-    retain_producer_material_cuts_with(material, snapshot, |_, _, _| false)
-}
-
-/// The same fence with a caller-supplied tolerance for review-neutral growth.
-///
-/// The reviewer's own claim and the supervisor's dispatch advance the Program
-/// journal while a review assembles (run103: revision 43 -> 44 rejected every
-/// objective_review). Growth that only carries review-neutral actions is not the
-/// producer moving; anything else still refuses.
-fn retain_producer_material_cuts_with(
-    material: &BTreeMap<String, u64>,
-    snapshot: &[crate::ExpectedStreamRevision],
-    tolerate: impl Fn(&str, u64, u64) -> bool,
-) -> Result<BTreeMap<String, u64>, String> {
-    let mut sources = BTreeMap::new();
-    for source in snapshot {
-        if sources.insert(source.stream_id.clone(), source.expected_revision)
-            .is_some_and(|previous| previous != source.expected_revision)
-        {
-            return Err("producer snapshot has conflicting source cuts".into());
-        }
-    }
-    for (source, revision) in material {
-        if let Some(snapshot_revision) = sources.get(source) {
-            if snapshot_revision != revision
-                && !tolerate(source, *revision.min(snapshot_revision), *revision.max(snapshot_revision))
-            {
-                return Err("producer material source cut changed during closure".into());
-            }
-        } else {
-            return Err("producer material source cut changed during closure".into());
-        }
-    }
-    Ok(sources)
-}
-
 struct ReadCoverage {
     proof: ObjectiveResultReadProof,
     total: Option<usize>,
@@ -1535,75 +1435,6 @@ fn complete_process_body_refs(
 fn is_process_body_receipt(reference: &str) -> bool {
     reference.starts_with("tool://runtime-event:")
         || reference.starts_with("tool://execution-agent-receipts:")
-}
-
-fn validate_process_claims(
-    store: &std::sync::Arc<crate::RuntimeEventStore>,
-    runs: &[results::AuthenticatedProcessExecution],
-    claimed: &[String],
-    deliveries: &policy::ReviewDeliverySnapshot,
-) -> Result<Vec<results::AuthenticatedProcessExecution>, results::ReviewEvidenceError> {
-    let claims = claimed
-        .iter()
-        .filter(|reference| is_process_body_receipt(reference))
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if claims.len()
-        != claimed
-            .iter()
-            .filter(|reference| is_process_body_receipt(reference))
-            .count()
-    {
-        return Err("bounded process selection repeats a body receipt".into());
-    }
-    let mut selected = Vec::new();
-    let mut recovered = BTreeSet::new();
-    for run in runs {
-        let candidates = deliveries
-            .reads
-            .iter()
-            .filter(|read| {
-                same_reference_spelling(
-                    &read.material.acquisition.body.source_ref,
-                    &run.fact.body.selector,
-                )
-            })
-            .map(process_body_receipt)
-            .collect::<BTreeSet<_>>();
-        if claims.is_disjoint(&candidates) {
-            continue;
-        }
-        let primary = store
-            .event_by_idempotency_key(
-                &run.primary.stream_id,
-                &format!("{}:receipt", run.fact.admission.binding.call_key),
-            )
-            .map_err(|error| error.to_string())?
-            .ok_or("bounded process selected original terminal missing")?;
-        let original = results::authenticate_bounded_process(store, &primary)?;
-        results::process_has_no_external_effects(&original)?;
-        if !matches!(
-            original.fact.terminal,
-            harness_contract::context::ToolExecutionTerminal::Settled { .. }
-        ) {
-            return Err("bounded process selected witness was not executed".into());
-        }
-        let complete = complete_process_body_refs(&original, deliveries)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        if !complete.is_subset(&claims) {
-            return Err("bounded process selected body omits an original chunk receipt".into());
-        }
-        recovered.extend(complete);
-        selected.push(original);
-    }
-    if recovered != claims {
-        return Err(
-            "bounded process selected receipt is not in this result's authentic producer closure"
-                .into(),
-        );
-    }
-    Ok(selected)
 }
 
 fn select_process_witnesses(
@@ -2691,25 +2522,6 @@ impl RuntimeServices {
                             let previous_cut = material_revisions
                                 .insert(source.stream_id.clone(), source.expected_revision);
                             if previous_cut.is_some_and(|previous| previous != source.expected_revision) {
-                                let previous = previous_cut.expect("mismatch implies a previous cut");
-                                // The reviewer's own claim and the supervisor's
-                                // dispatch advance the Program journal while this
-                                // build resolves one source twice (run97 rejected
-                                // every objective_review here). Review-neutral
-                                // growth is not the input changing.
-                                let (low, high) = if previous < source.expected_revision {
-                                    (previous, source.expected_revision)
-                                } else {
-                                    (source.expected_revision, previous)
-                                };
-                                if results::neutral_program_tail(
-                                    self.event_store(),
-                                    &source.stream_id,
-                                    low,
-                                    high,
-                                ) {
-                                    continue;
-                                }
                                 return Err("primary immutable input source changed during provenance discovery".into());
                             }
                         }
@@ -3692,14 +3504,7 @@ impl RuntimeServices {
         }
         for (source, revision) in actual.sources {
             if let Some(previous) = material_revisions.insert(source.clone(), revision) {
-                if previous != revision
-                    && !results::neutral_program_tail(
-                        self.event_store(),
-                        &source,
-                        previous.min(revision),
-                        previous.max(revision),
-                    )
-                {
+                if previous != revision {
                     return Err(format!(
                         "actual input source moved after material discovery: source {source} \
                          moved from revision {previous} to {revision}"
@@ -3825,7 +3630,9 @@ impl RuntimeServices {
         // are moved into the proof below, so the entries are taken first.
         let required_write_failures = coverage::required_write_failure_entries(&snapshot);
         verification.work_manifest_digest = snapshot.work_digest;
-        verification.effect_manifest_digest = Some(snapshot.effects.digest);
+        // Effects are no longer replayed as a producer manifest: the review is
+        // bound by the content digests it carries and the decision it renders.
+        verification.effect_manifest_digest = None;
         // The identity of the review control call this proof was built
         // under. It travels with the proof as a CANDIDATE: every entry that
         // re-verifies the proof re-binds it against the durable evidence.
@@ -3841,13 +3648,9 @@ impl RuntimeServices {
         inputs.acceptance_policy_digest = snapshot.policy_digest;
         inputs.task_refs = snapshot.task_refs;
         inputs.artifact_refs = snapshot.artifact_refs;
-        inputs.source_revisions = retain_producer_material_cuts_with(
-            &inputs.source_revisions,
-            &snapshot.sources,
-            |source, low, high| {
-                results::neutral_program_tail(self.event_store(), source, low, high)
-            },
-        )?;
+        // The producer's material cuts stay exactly as discovered. The
+        // verification entry no longer rewrites them: result content is
+        // checked by digest, not by replaying producer event lineage.
         self.record_review_stage(&program.program_id, "assembled", stage_started);
         Ok(IndependentReview {
             producers: producers.into_iter().collect(),
@@ -3867,24 +3670,6 @@ impl RuntimeServices {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn producer_closure_retains_each_discovered_material_cut() {
-        let material = BTreeMap::from([("effect:original".to_string(), 3)]);
-        let source = |stream: &str, revision| crate::ExpectedStreamRevision {
-            stream_id: stream.into(), expected_revision: revision,
-        };
-        let stable = retain_producer_material_cuts(
-            &material, &[source("effect:original", 3), source("session:one", 7)],
-        ).unwrap();
-        assert_eq!(stable["effect:original"], 3);
-        assert_eq!(stable["session:one"], 7);
-        assert!(retain_producer_material_cuts(&material, &[source("session:one", 7)]).is_err());
-        assert!(retain_producer_material_cuts(&material, &[source("effect:original", 4)]).is_err());
-        assert!(retain_producer_material_cuts(
-            &material, &[source("effect:original", 3), source("effect:original", 4)],
-        ).is_err());
-    }
 
     /// An intent and a read in the same delegated receipt stream carry the
     /// same logical sequence under the same payload key, so only a genuine

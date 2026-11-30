@@ -3501,27 +3501,6 @@ fn publication_output(
     decoder.end().map_err(|error| error.to_string())?;
     Ok(Some((value, body.origin)))
 }
-/// Whether a Program stream's growth is only review-neutral bookkeeping.
-///
-/// Shared by both closing fences (the result package's cuts and the producer
-/// metadata cuts): a reviewer's own claim and the supervisor's dispatch advance
-/// the Program journal while a review runs, and neither changes the results
-/// under review.
-pub(super) fn neutral_program_tail(
-    store: &crate::RuntimeEventStore,
-    source: &str,
-    from: u64,
-    to: u64,
-) -> bool {
-    if !source.starts_with("agentic-program:") || to <= from {
-        return false;
-    }
-    match store.list_stream_after(source, from, to, 200, 8 * 1024 * 1024) {
-        Ok(tail) => !tail.is_empty() && tail.iter().all(|event| review_neutral_action(&event.kind)),
-        Err(_) => false,
-    }
-}
-
 /// Actions and journal events that never change the results under review.
 ///
 /// A reviewer claims its Task, the supervisor dispatches it, leases renew and
@@ -8085,54 +8064,6 @@ mod tests {
             assert!(!super::result_cut_remains_consistent(source, 4, 5), "{source} judged growth");
             assert!(!super::result_cut_remains_consistent(source, 4, 3), "{source} backwards");
         }
-    }
-
-    /// 030 T7: merging the actual-input phase publishes the later cut - a published
-    /// cut must never sit below a revision this review read - and still refuses a
-    /// cut that shrank or a judged source that moved.
-    #[test]
-    fn t7_the_actual_input_merge_publishes_the_later_cut_only_for_aggregates() {
-        let store = crate::RuntimeEventStore::for_test();
-        let aggregate = "session:merge-t7";
-        let mut cuts = std::collections::BTreeMap::new();
-        cuts.insert(aggregate.to_string(), 2_458);
-        let mut actual = std::collections::BTreeMap::new();
-        actual.insert(aggregate.to_string(), 2_482);
-        super::merge_actual_input_cuts(&store, &mut cuts, &actual, None)
-            .expect("a busy Session's later cut covers both phases' reads");
-        assert_eq!(cuts[aggregate], 2_482);
-        let mut shrunk = std::collections::BTreeMap::new();
-        shrunk.insert(aggregate.to_string(), 2_000);
-        let shrunk_error = super::merge_actual_input_cuts(&store, &mut cuts, &shrunk, None)
-            .expect_err("a cut that moved backwards is a replaced stream");
-        assert!(
-            shrunk_error.starts_with("actual result input source moved during enumeration"),
-            "{shrunk_error}"
-        );
-        assert_eq!(cuts[aggregate], 2_482, "a refused merge rewrites nothing");
-        // Atomicity across entries: the foldable entry sorts first, so a
-        // half-folded map would show its new value even though the merge refused.
-        let foldable = "agentic-graph:merge-t7";
-        let mut pair = std::collections::BTreeMap::new();
-        pair.insert(foldable.to_string(), 6_u64);
-        pair.insert(aggregate.to_string(), 2_482_u64);
-        let mut incoming = std::collections::BTreeMap::new();
-        incoming.insert(foldable.to_string(), 9_u64);
-        incoming.insert(aggregate.to_string(), 2_400_u64);
-        assert!(super::merge_actual_input_cuts(&store, &mut pair, &incoming, None).is_err());
-        assert_eq!(pair[foldable], 6, "a refused merge does not fold the entry before it");
-        assert_eq!(pair[aggregate], 2_482);
-        let judged = "execution-effect:merge-t7";
-        let mut judged_cuts = std::collections::BTreeMap::new();
-        judged_cuts.insert(judged.to_string(), 4);
-        let mut judged_actual = std::collections::BTreeMap::new();
-        judged_actual.insert(judged.to_string(), 5);
-        let judged_error = super::merge_actual_input_cuts(&store, &mut judged_cuts, &judged_actual, None)
-            .expect_err("the object under review moving still refuses");
-        assert!(
-            judged_error.starts_with("actual result input source moved during enumeration"),
-            "{judged_error}"
-        );
     }
 
     /// One execution has two spellings: the canonical graph id and the run-scoped

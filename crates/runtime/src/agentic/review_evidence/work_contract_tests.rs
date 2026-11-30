@@ -108,26 +108,3 @@ fn all_task_purposes_keep_worker_bookkeeping_out_of_both_work_manifests() {
         );
     }
 }
-
-#[test]
-fn source_advance_diagnostic_is_bounded_and_never_renders_payloads() {
-    let store = crate::RuntimeEventStore::for_test();
-    for _ in 0..12 {
-        store
-            .append(crate::RuntimeEventInput {
-                stream_id: "diagnostic-source".into(),
-                scope: crate::RuntimeEventScope::Relation,
-                kind: "fixture.source_writer".into(),
-                status: None,
-                actor: None,
-                refs: vec![],
-                payload: serde_json::json!({"private_body":"do-not-render-this-body"}),
-            })
-            .unwrap();
-    }
-    let diagnostic = describe_source_advance(&store, "diagnostic-source", 0);
-    assert!(diagnostic.contains("advanced=8 head=12"), "{diagnostic}");
-    assert!(diagnostic.contains("fixture.source_writer"));
-    assert!(!diagnostic.contains("#9:"));
-    assert!(!diagnostic.contains("do-not-render-this-body"));
-}
