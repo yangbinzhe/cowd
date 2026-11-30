@@ -4933,8 +4933,10 @@ fn authenticate_effect_receipt(
             "result effect scope/classifier disagrees with its original admitted descriptor".into(),
         );
     }
-    // Chapter 83: when this fence refuses, record WHICH clause disagreed. The
-    // same refusal has cost several live runs without naming the clause.
+    // One identity fence, one refusal. Chapter 83's clause-by-clause diagnostic
+    // enumerated the SAME conditions a second time beside this fence; a second
+    // copy of a guard is exactly the duplication this version removes, and the
+    // fingerprint of the fence below is the condition that disagreed.
     let clause_failure = if event.actor.as_deref() != Some("governed_tool") {
         Some("actor")
     } else if event.scope != crate::RuntimeEventScope::ExecutionNode {
@@ -4974,21 +4976,7 @@ fn authenticate_effect_receipt(
     } else {
         None
     };
-    if let Some(clause) = clause_failure {
-        // The diagnostic sink records only the message, so the values must be
-        // part of it (run117 logged the event with empty fields).
-        tracing::warn!(
-            target: "cowd::review::producer_check",
-            "producer_check clause={} packet_graph={} packet_attempt={} parent_node={} event_kind={} primary_kind={} event_txn={} primary_txn={}",
-            clause,
-            packet.graph_id(),
-            packet.attempt,
-            primary.payload["replay"]["parent_execution"]["node_id"].as_str().unwrap_or("-"),
-            event.kind,
-            primary.kind,
-            event.transaction_id,
-            primary.transaction_id,
-        );
+    if clause_failure.is_some() {
         return Err(
             "result effect receipt does not belong to its original physical producer".into(),
         );
