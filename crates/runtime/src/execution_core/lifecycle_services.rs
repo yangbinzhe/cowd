@@ -263,13 +263,20 @@ impl RuntimeServices {
             // explicitly opts into driving those waits for evaluation copies;
             // explicitly excluded sessions still stay deferred.
             let drive_excluded = std::env::var("COWD_RESUME_DRIVE").is_ok_and(|value| value == "1");
-            if excluded_sessions.contains(&projection.session_id)
-                || (!drive_excluded && actions.recovery_session_is_excluded(&projection.session_id))
+            // Both gates must be bypassed for an evaluation copy: the gateway
+            // startup pass puts every non-live Session into `excluded_sessions`
+            // before this function runs, so bypassing only the second gate left
+            // the wait undriven (RESUME-5/6: zero events written).
+            if !drive_excluded
+                && (excluded_sessions.contains(&projection.session_id)
+                    || actions.recovery_session_is_excluded(&projection.session_id))
             {
+                tracing::info!(program = %program_id, session = %projection.session_id, "startup wait skipped (session excluded)");
                 continue;
             }
             self.reconcile_agentic_completion_request(program_id)
                 .map_err(RuntimeServicesError::Invariant)?;
+            let before = resolved;
             resolved = resolved.saturating_add(
                 crate::execution_core::graph::executors::resolve_agentic_program_wait(
                     program_id,
@@ -281,6 +288,14 @@ impl RuntimeServices {
                 .await
                 .map_err(RuntimeServicesError::Invariant)?,
             );
+            if std::env::var("COWD_RESUME_DRIVE").is_ok_and(|value| value == "1") {
+                tracing::info!(
+                    program = %program_id,
+                    session = %projection.session_id,
+                    resolved = resolved - before,
+                    "startup try drive waiting program"
+                );
+            }
         }
         Ok(resolved)
     }

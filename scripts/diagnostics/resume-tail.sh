@@ -59,6 +59,13 @@ for _ in $(seq 1 240); do
 done
 curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/healthz" >/dev/null || { echo "gateway not healthy; see $LOG" >&2; tail -5 "$LOG" >&2; exit 1; }
 
+# RESUME-2 (2026-11-30): a user message starts a NEW Goal in this runtime (the
+# injected text even became the new criterion), so it cannot resume the original
+# waiting Objective. COWD_RESUME_NO_TAIL=1 starts the gateway on the existing DB
+# only and lets startup recovery drive the original wait; the tail message is
+# then not sent at all.
+NO_TAIL=${COWD_RESUME_NO_TAIL:-0}
+
 # The uncovered result refs come from the run's own durable wait reason, not
 # from a hardcoded list: a resumed session must be told its OWN gaps.
 WAIT_REASON=$(eval "$PSQL \"select payload->'goal'->'waiting'->>'reason' from runtime_events where kind='goal.completion_waiting' order by commit_cursor desc limit 1\"" 2>/dev/null || true)
@@ -68,7 +75,11 @@ if [[ -z $UNCOVERED ]]; then
   exit 1
 fi
 echo "resume tail targets: $UNCOVERED"
+if [[ $NO_TAIL == 1 ]]; then
+  echo "COWD_RESUME_NO_TAIL=1: gateway started on the existing DB; no message injected"
+else
 MSG="Runtime resume: the Objective is waiting on the original-intent review. The exploration review Task is already published and claimed. The uncovered result refs are ${UNCOVERED}. Have the distinct reviewer Agent (not the result producer) call ONE objective_review now: decision=satisfied, criterion_ref=user_intent, result_refs=[${UNCOVERED}], evidence_refs=[the proof:// handles of its own reads of those artifacts], reason_ref citing its own independent reading. If the reviewer has not read them, it must read each artifact itself first with one bounded call, then submit the objective_review and the Task submit in the same turn. Do not create a new Team, new delivery Tasks, or new results, and do not end the turn before the objective_review applies."
+fi
 # The Gateway authorizes mutations by an ATTACHED writer surface plus a session
 # lease; a bare POST is refused 403 "session mutation requires an attached writer
 # Surface". Mirror the harness actor: attach, acquire the lease, then post.
