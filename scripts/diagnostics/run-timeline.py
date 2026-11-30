@@ -17,25 +17,31 @@ def rows(sql):
     return [line.split("\x1f") for line in out.stdout.splitlines() if line.strip()]
 
 
-events = rows("select created_at_ms, kind::text, coalesce(payload->>'tool_name',''), coalesce(payload->>'tool_call_id','') from runtime_events order by commit_cursor")
+events = rows("select created_at_ms, kind::text, coalesce(payload->>'tool_name',''), coalesce(payload->>'tool_call_id',''), coalesce(payload->'identity'->>'goal_ref', payload->>'execution_id', payload->>'graph_id', '-') from runtime_events order by commit_cursor")
 if not events:
     raise SystemExit("no events")
 first, last = int(events[0][0] or 0), int(events[-1][0] or 0)
 print("events=%d span=%.1fs" % (len(events), (last - first) / 1000.0))
 
+# A-8: a model step belongs to the execution that ran it. Summing every step
+# into one bucket hid that most of a run's span is one agent's steps.
 steps = []
+steps_by_graph = defaultdict(list)
 pending = None
-for ts, kind, tool, call in events:
+for ts, kind, tool, call, graph in events:
     t = int(ts or 0)
     if kind == "model.step_bound":
-        pending = t
+        pending = (t, graph)
     elif kind == "model.item_completed" and pending:
-        steps.append((t - pending) / 1000.0)
+        started, owner = pending
+        duration = (t - started) / 1000.0
+        steps.append(duration)
+        steps_by_graph[owner].append(duration)
         pending = None
 
 tool_start = {}
 tools = defaultdict(list)
-for ts, kind, tool, call in events:
+for ts, kind, tool, call, graph in events:
     t = int(ts or 0)
     if kind == "tool.invocation.started":
         tool_start[call] = t
@@ -58,6 +64,8 @@ def summary(label, values):
 
 
 summary("model steps", steps)
+for graph, values in sorted(steps_by_graph.items(), key=lambda kv: -sum(kv[1]))[:6]:
+    print("  step owner %-46s n=%3d sum=%7.1fs" % (graph[:46], len(values), sum(values)))
 print("tool calls:")
 for name, values in sorted(tools.items(), key=lambda kv: -sum(kv[1])):
     print("  %-24s n=%3d sum=%7.1fs max=%7.1fs" % (name, len(values), sum(values), max(values)))
