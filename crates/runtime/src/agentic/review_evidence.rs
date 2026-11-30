@@ -71,11 +71,14 @@ fn verify_producer_metadata_cuts<'sources>(
         let observed = store
             .stream_revision(&source.stream_id)
             .map_err(|error| error.to_string())?;
-        if !results::result_cut_remains_consistent(
-            &source.stream_id,
-            source.expected_revision,
-            observed,
-        ) {
+        // Growth AFTER the review's own cut is not the judged object moving:
+        // a bounded read already captured every event it cites, and the result
+        // contents are digest-bound. Only a head that moved BACKWARDS can
+        // rewrite what the review read, so that alone refuses. (run127: the
+        // reviewer's own artifact commits grew the Program stream while its
+        // review was resolving, and the strict-equality fence refused every
+        // retry with `producer metadata changed during result resolution`.)
+        if observed < source.expected_revision {
             return Err(
                 "producer metadata changed during result resolution; retry current results".into(),
             );
@@ -4122,8 +4125,10 @@ mod tests {
             published[0].expected_revision, 3,
             "the published cut stays published"
         );
-        // A judged source moving is the object under review moving: still refused,
-        // with the sentence unchanged.
+        // Forward growth of a judged source is the same fact: the bounded read
+        // already captured what it cites, and the cited contents are
+        // digest-bound, so a later append cannot rewrite them. Only a head that
+        // moved backwards refuses.
         let judged = "execution-effect:t7-v3-key";
         let mut judged_cuts = std::collections::BTreeMap::new();
         append(&store, judged, crate::RuntimeEventScope::ExecutionNode);
@@ -4133,11 +4138,8 @@ mod tests {
             stream_id: judged.into(),
             expected_revision: judged_cuts[judged],
         }];
-        assert_eq!(
-            super::verify_producer_metadata_cuts(&store, drift.iter())
-                .expect_err("a judged source that moved still refuses"),
-            "producer metadata changed during result resolution; retry current results"
-        );
+        super::verify_producer_metadata_cuts(&store, drift.iter())
+            .expect("forward growth cites nothing new");
         // A published cut above the durable head is a fabricated window or a
         // truncated stream, and refuses on the aggregate class too.
         let beyond = vec![crate::ExpectedStreamRevision {
