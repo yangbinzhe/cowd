@@ -1526,8 +1526,12 @@ where
                 .ok_or_else(|| NodeExecutorError::Poll { node_id: ticket.node_id.clone(), reason: "blocked Program Goal verdict mismatch".into() })?;
             self.state.lock().await.terminal_override = Some((GoalCompletion::Blocked, terminal.reason.clone()));
         }
-        if self.state.lock().await.terminal_override.is_some() {
-            return Ok(precommitted_terminal_outcome(ticket));
+        let precommitted = {
+            let state = self.state.lock().await;
+            state.terminal_override.is_some().then(|| precommitted_terminal_outcome(ticket, &state))
+        };
+        if let Some(outcome) = precommitted {
+            return Ok(outcome);
         }
         {
             // A weak model woken by `all_tasks_accepted` can coordinate forever
@@ -1648,8 +1652,9 @@ where
                                     harness_contract::goal::GoalCompletion::Satisfied,
                                     super::collaboration_synthesis_layer(results, 0),
                                 ));
+                                let outcome = precommitted_terminal_outcome(ticket, &state);
                                 drop(state);
-                                return Ok(precommitted_terminal_outcome(ticket));
+                                return Ok(outcome);
                             }
                         }
                     } else {
@@ -1695,7 +1700,7 @@ where
                 } else {
                     let disclosure = "Execution blocked safely: bounded convergence reached the Agent-first collaboration budget with the required verified-Team minimum still unmet. The objective is only partially satisfied and unresolved work stays in the Program projection; Runtime stopped the turn instead of running unbounded.".to_string();
                     state.terminal_override = Some((GoalCompletion::Partial, disclosure));
-                    return Ok(precommitted_terminal_outcome(ticket));
+                    return Ok(precommitted_terminal_outcome(ticket, &state));
                 }
             }
         }
@@ -5383,7 +5388,7 @@ where
                             // turn failed before any narration). The precommitted
                             // outcome replans the canonical synthesize node,
                             // whose narration is the cached local blocked answer.
-                            return Ok(precommitted_terminal_outcome(ticket));
+                            return Ok(precommitted_terminal_outcome(ticket, &state));
                         }
                         RuntimeInterventionKind::Switch => {
                             let instruction = "Runtime recovery strategy (mandatory): the prior provider path failed repeatedly. Reassess the objective from already committed goal/evidence, avoid repeating the failed transport path, reduce the next step to the smallest independently verifiable action, and state any remaining blocker explicitly.".to_string();
@@ -9291,17 +9296,29 @@ fn seal_override_node_terminal_at(
 /// already produced the canonical terminal result. Keeping this transition
 /// outside the provider stage makes the early-exit invariant explicit and
 /// prevents protocol recovery changes from growing the model executor.
-fn precommitted_terminal_outcome(ticket: &NodeExecutionTicket) -> NodeExecutionOutcome {
+fn precommitted_terminal_outcome(
+    ticket: &NodeExecutionTicket,
+    state: &TurnGraphState,
+) -> NodeExecutionOutcome {
+    let payload = super::PrecommittedTerminalPayload::V1 {
+        original_ticket: ticket.clone(),
+        session_id: state.session_id.clone(),
+        turn_id: state.turn_id.clone(),
+        role: state.execution_role,
+    };
+    let payload_ref = serde_json::to_string(&payload)
+        .expect("canonical precommitted-terminal payload is serializable");
     let mut synthesize = dynamic_node(
         ticket,
         0,
         "precommitted-terminal-synthesize",
         ExecutionNodeKind::Synthesize,
         crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND,
-        "inline_model",
+        &payload_ref,
     );
     synthesize.executor_kind =
         crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND.to_string();
+    synthesize.payload_ref = payload_ref;
     NodeExecutionOutcome::new(completed_result(
         Some(format!("{}:precommitted-terminal", ticket.graph_id)),
         ExecutionUsage::default(),
@@ -10914,7 +10931,10 @@ where
             }
         };
         if precommitted {
-            let mut outcome = precommitted_terminal_outcome(ticket);
+            let mut outcome = {
+                let state = self.state.lock().await;
+                precommitted_terminal_outcome(ticket, &state)
+            };
             let (session_id, turn_id) = {
                 let state = self.state.lock().await;
                 (state.session_id.clone(), state.turn_id.clone())
@@ -13255,7 +13275,10 @@ where
                 // orchestration terminal (already in `terminal_override`)
                 // without a second provider dependency, exactly as the
                 // provider-block branch does for its cached local answer.
-                let mut outcome = precommitted_terminal_outcome(ticket);
+                let mut outcome = {
+                    let state = self.state.lock().await;
+                    precommitted_terminal_outcome(ticket, &state)
+                };
                 stage_tool_batch_publication(
                     &self.runtime,
                     &services,
@@ -14255,6 +14278,7 @@ mod precommitted_tool_publication_tests {
     use super::*;
     use crate::execution_core::graph::{ExecutionNodeBinding, NodeExecutionContext};
     use crate::execution_core::NodeExecutor;
+    use crate::execution_core::graph::executors::SynthesizeBackend;
     use harness_contract::execution_graph::{
         ExecutionGraph, ExecutionGraphLineage, ExecutionNodeSpec,
     };
@@ -14383,6 +14407,104 @@ mod precommitted_tool_publication_tests {
         (root, services, runtime, state, running, ticket)
     }
 
+    struct ExactSynthesizeResolver {
+        expected: NodeExecutionTicket,
+        backend: Arc<super::super::TurnSynthesizeBackend<NoProvider, NoTools>>,
+    }
+
+    impl crate::execution_core::graph::executors::SynthesizeBackendResolver for ExactSynthesizeResolver {
+        fn resolve(&self, ticket: &NodeExecutionTicket) -> Option<Arc<dyn crate::execution_core::graph::executors::SynthesizeBackend>> {
+            (ticket == &self.expected).then(|| self.backend.clone() as Arc<dyn crate::execution_core::graph::executors::SynthesizeBackend>)
+        }
+    }
+
+    struct PrecommittedSynthesizeFixture {
+        _root: tempfile::TempDir,
+        services: Arc<crate::RuntimeServices>,
+        runtime: Arc<tokio::sync::Mutex<Box<crate::ConversationRuntime<NoProvider, NoTools>>>>,
+        state: Arc<tokio::sync::Mutex<TurnGraphState>>,
+        graph: ExecutionGraph,
+        ticket: NodeExecutionTicket,
+    }
+
+    async fn running_precommitted_synthesize(
+        case: &str,
+        call: ModelToolCall,
+        answer: &str,
+    ) -> PrecommittedSynthesizeFixture {
+        let payload = serde_json::json!({
+            "session_id":"payload-session-is-not-authority",
+            "calls":[{"id":call.id,"name":call.name,"input":call.input,"depends_on":[]}],
+            "continue_with_tool_batch":false,
+        });
+        let (root, services, runtime, state, graph, source_ticket) = running_tool_batch(case, payload).await;
+        state.lock().await.pending_transcript.insert(source_ticket.node_id.clone(), vec![tool_result(
+            &call.id, &call.name, r#"{"status":"applied"}"#,
+        )]);
+        state.lock().await.terminal_override = Some((GoalCompletion::Satisfied, answer.to_string()));
+        let mut source_outcome = {
+            let state = state.lock().await;
+            precommitted_terminal_outcome(&source_ticket, &state)
+        };
+        stage_tool_batch_publication(
+            &runtime, &services, &state, &source_ticket, std::slice::from_ref(&call), &[], &mut source_outcome,
+        ).await.unwrap();
+        let graph = services.commit_service()
+            .transition_execution_outcome(&graph, &source_ticket, &source_outcome, &BTreeMap::new())
+            .unwrap().graph;
+        let node = graph.nodes.iter().find(|node| node.id.ends_with(":0:precommitted-terminal-synthesize"))
+            .expect("canonical precommitted synthesize node").clone();
+        assert_eq!(node.kind, ExecutionNodeKind::Synthesize);
+        assert_eq!(node.executor_kind, "synthesize");
+        let ready = services.commit_service()
+            .transition_node(&graph, &node.id, ExecutionNodeStatus::Ready, None, Vec::new())
+            .unwrap().graph;
+        let ticket = services.synthesize_executor().start(NodeExecutionContext {
+            graph: Arc::new(ready.clone()), node: node.clone(), attempt: 1,
+        }).await.unwrap();
+        let binding = ExecutionNodeBinding {
+            executor_kind: ticket.executor_kind.clone(),
+            ticket_idempotency_key: ticket.idempotency_key.clone(),
+            attempt: 1,
+            resource_lease_refs: Vec::new(),
+            scope_lease_ref: None,
+            worktree_lease_ref: None,
+        };
+        let key = binding.lease_closure_key(&ready, &node.id).rsplit(':').next().unwrap().to_string();
+        let mut owner = services.scope_locks().acquire_binding_owner(&key, || {
+            services.commit_service().validate_unadmitted_binding_start(&ready, &node, &ticket).map_err(|error| error.to_string())
+        }).unwrap();
+        let graph = services.commit_service()
+            .bind_and_start_nodes(&ready, BTreeMap::from([(node.id.clone(), binding)]), vec![ticket.clone()])
+            .unwrap().graph;
+        drop(owner);
+        let backend = Arc::new(super::super::TurnSynthesizeBackend {
+            runtime: runtime.clone(), state: state.clone(), services: services.clone(),
+        });
+        services.synthesize_executor().install_resolver(Arc::new(ExactSynthesizeResolver {
+            expected: ticket.clone(), backend,
+        }));
+        PrecommittedSynthesizeFixture { _root: root, services, runtime, state, graph, ticket }
+    }
+
+    async fn assert_delegated_precommitted_synthesize(case: &str, call: ModelToolCall, answer: &str) {
+        let fixture = running_precommitted_synthesize(case, call, answer).await;
+        let outcome = fixture.services.synthesize_executor().poll_or_await(&fixture.ticket).await.unwrap();
+        assert_eq!(outcome.result.status, ExecutionNodeStatus::Completed);
+        assert!(outcome.terminal_presentation.is_none());
+        assert!(outcome.delivery_envelope.is_none());
+        assert!(!outcome.domain_events.iter().any(|event| event.event.kind == "runtime.session.terminal_requested"));
+        assert_eq!(outcome.domain_events.iter().filter(|event| event.event.kind == "execution.host.transcript").count(), 1);
+        let expected = format!("turn-result:{}:{:x}", fixture.graph.id, sha2::Sha256::digest(answer.as_bytes()));
+        assert_eq!(outcome.result.result_ref.as_deref(), Some(expected.as_str()));
+        fixture.services.commit_service()
+            .transition_execution_outcome(&fixture.graph, &fixture.ticket, &outcome, &BTreeMap::new())
+            .unwrap();
+        let document = fixture.services.commit_service().committed_host_transcript(&fixture.ticket).unwrap();
+        assert_eq!(document.messages, vec![host_message_value(&ConversationMessage::assistant(vec![ContentBlock::Text { text: answer.into() }]))]);
+        assert!(document.terminal_completion.is_some());
+        assert!(fixture.services.event_store().list_stream(&format!("session-terminal:{}", case)).unwrap().is_empty());
+    }
     fn tool_result(call: &str, tool: &str, output: &str) -> ConversationMessage {
         ConversationMessage::tool_result(call, tool, output, false)
     }
@@ -14399,7 +14521,10 @@ mod precommitted_tool_publication_tests {
         });
         let (_root, services, runtime, state, graph, ticket) = running_tool_batch(case, payload).await;
         state.lock().await.pending_transcript.insert(ticket.node_id.clone(), messages.clone());
-        let mut outcome = precommitted_terminal_outcome(&ticket);
+        let mut outcome = {
+            let state = state.lock().await;
+            precommitted_terminal_outcome(&ticket, &state)
+        };
         stage_tool_batch_publication(
             &runtime,
             &services,
@@ -14448,6 +14573,68 @@ mod precommitted_tool_publication_tests {
     }
 
     #[tokio::test]
+    async fn delegated_task_submit_precommitted_synthesize_uses_fast_path() {
+        let call = ModelToolCall { id: "submit-synth".into(), name: "task_submit".into(), input: "{}".into(), binding: None, depends_on: Vec::new() };
+        assert_delegated_precommitted_synthesize("submit-synth", call, "Delegated task_submit protocol completed.").await;
+    }
+
+    #[tokio::test]
+    async fn delegated_task_review_precommitted_synthesize_uses_fast_path() {
+        let call = ModelToolCall { id: "review-synth".into(), name: "task_review".into(), input: "{}".into(), binding: None, depends_on: Vec::new() };
+        assert_delegated_precommitted_synthesize("review-synth", call, "Delegated task_review protocol completed.").await;
+    }
+
+    #[tokio::test]
+    async fn canonical_precommitted_marker_requires_all_ownership_fields() {
+        assert!(super::super::decode_precommitted_terminal_payload(
+            r#"{"kind":"cowd_precommitted_terminal_ref_v1"}"#,
+        ).is_err());
+        assert!(super::super::decode_precommitted_terminal_payload(
+            r#"{"session_id":"ordinary","turn_id":"ordinary"}"#,
+        ).unwrap().is_none());
+        assert!(super::super::decode_precommitted_terminal_payload("ordinary-opaque-synthesize")
+            .unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn foreign_or_attempt_mismatched_precommitted_marker_fails_closed() {
+        for mutation in ["session", "turn", "role", "attempt"] {
+            let call = ModelToolCall { id: "marker".into(), name: "task_submit".into(), input: "{}".into(), binding: None, depends_on: Vec::new() };
+            let fixture = running_precommitted_synthesize("marker", call, "original answer").await;
+            let mut payload: serde_json::Value = serde_json::from_str(&fixture.ticket.payload_ref).unwrap();
+            match mutation {
+                "session" => payload["session_id"] = "foreign-session".into(),
+                "turn" => payload["turn_id"] = "foreign-turn".into(),
+                "role" => payload["role"] = "RootTurn".into(),
+                "attempt" => payload["original_ticket"]["attempt"] = 2.into(),
+                _ => unreachable!(),
+            }
+            let mut ticket = fixture.ticket.clone();
+            ticket.payload_ref = payload.to_string();
+            let backend = super::super::TurnSynthesizeBackend {
+                runtime: fixture.runtime.clone(), state: fixture.state.clone(), services: fixture.services.clone(),
+            };
+            assert!(backend.synthesize(&ticket).await.is_err(), "marker mutation {mutation} must fail closed");
+            assert!(fixture.state.lock().await.staged_terminal.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn root_precommitted_marker_remains_on_the_root_path() {
+        let call = ModelToolCall { id: "root-marker".into(), name: "read_file".into(), input: "{}".into(), binding: None, depends_on: Vec::new() };
+        let fixture = running_precommitted_synthesize("root-marker", call, "root answer").await;
+        fixture.state.lock().await.execution_role = TurnExecutionRole::RootTurn;
+        let mut payload = super::super::decode_precommitted_terminal_payload(&fixture.ticket.payload_ref)
+            .unwrap().unwrap();
+        let super::super::PrecommittedTerminalPayload::V1 { role, .. } = &mut payload;
+        *role = TurnExecutionRole::RootTurn;
+        let mut ticket = fixture.ticket.clone();
+        ticket.payload_ref = serde_json::to_string(&payload).unwrap();
+        let state = fixture.state.lock().await;
+        payload.validate(&ticket, &state, fixture.services.as_ref()).unwrap();
+        assert_eq!(payload.role(), TurnExecutionRole::RootTurn);
+    }
+    #[tokio::test]
     async fn agent_action_batch_multiple_task_publish_results_keep_host_publication() {
         let call = ModelToolCall { id: "publish-batch".into(), name: "agent_action_batch".into(), input: r#"{"actions":[{}, {}, {}]}"#.into(), binding: None, depends_on: Vec::new() };
         let output = serde_json::json!({"count":3,"results":(0..3).map(|index| serde_json::json!({
@@ -14467,7 +14654,10 @@ mod precommitted_tool_publication_tests {
         });
         let (_root, services, runtime, state, graph, ticket) = running_tool_batch("no-dispatch", payload).await;
         state.lock().await.pending_transcript.insert(ticket.node_id.clone(), Vec::new());
-        let mut outcome = precommitted_terminal_outcome(&ticket);
+        let mut outcome = {
+            let state = state.lock().await;
+            precommitted_terminal_outcome(&ticket, &state)
+        };
         stage_tool_batch_publication(
             &runtime, &services, &state, &ticket, std::slice::from_ref(&call), &[], &mut outcome,
         ).await.unwrap();
@@ -14561,15 +14751,23 @@ mod host_publication_450_tests {
         assert_eq!(session.materialize_messages(), before);
     }
 
-    #[test]
-    fn r1_450_host_explicit_no_message_obligation_is_not_pending_map_inference() {
+    #[tokio::test]
+    async fn r1_450_host_explicit_no_message_obligation_is_not_pending_map_inference() {
         let mut session = crate::Session::new();
         let session_id = session.session_id.clone();
         let digest = host_message_prefix_digest(&[]).unwrap();
         let ticket = NodeExecutionTicket { graph_id:"host-no-message".into(),node_id:"tools".into(),executor_kind:"tool_batch".into(),
             service_class:Default::default(),attempt:1,idempotency_key:"same-logical-key".into(),
             payload_ref:serde_json::json!({"calls":[{"id":"planned-but-budget-skipped","name":"read_file","input":"{}"}]}).to_string() };
-        let outcome = precommitted_terminal_outcome(&ticket);
+        let state = super::super::prepare_turn_graph_state(
+            "host no message", &SharedPrompter::none(), Default::default(), 0, false,
+            &None, 0, &session.session_id, &"host-no-message-turn".to_string(), &None,
+            0, false, TurnExecutionRole::RootTurn,
+        );
+        let outcome = {
+            let state = state.lock().await;
+            precommitted_terminal_outcome(&ticket, &state)
+        };
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&ticket.payload_ref).unwrap()["calls"]
                 .as_array()

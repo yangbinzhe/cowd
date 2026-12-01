@@ -740,6 +740,49 @@ where
     C: ApiClient + Send + Sync + 'static,
     T: ToolExecutor,
 {
+    /// A delegated precommitted terminal already owns its exact answer in the
+    /// original ToolBatch/Model state. Publish that answer without re-running
+    /// root Goal/Program/member/terminal preparation or creating Session terminal
+    /// authority for a leaf.
+    async fn synthesize_precommitted_delegated(
+        &self,
+        ticket: &NodeExecutionTicket,
+        payload: &super::PrecommittedTerminalPayload,
+    ) -> Result<NodeExecutionOutcome, String> {
+        let answer = {
+            let mut state = self.state.lock().await;
+            payload.validate(ticket, &state, self.services.as_ref())?;
+            if payload.role() != TurnExecutionRole::DelegatedLeaf {
+                return Err("precommitted delegated fast path role mismatch".into());
+            }
+            if state.authenticated_terminal_owner.is_some() {
+                return Err("delegated precommitted terminal cannot own a Session terminal".into());
+            }
+            let (completion, answer) = state.terminal_override.clone()
+                .filter(|(_, answer)| !answer.trim().is_empty())
+                .ok_or("delegated precommitted terminal has no original terminal_override")?;
+            if !is_synthesize_terminal_completion(completion) {
+                return Err("delegated precommitted terminal completion is not final".into());
+            }
+            state.staged_terminal = Some(crate::host::StagedTerminal {
+                node_id: ticket.node_id.clone(),
+                attempt: ticket.attempt,
+                answer: answer.clone(),
+                completion,
+            });
+            answer
+        };
+        let digest = format!("{:x}", Sha256::digest(answer.as_bytes()));
+        let mut outcome = NodeExecutionOutcome::new(completed_result(
+            Some(format!("turn-result:{}:{digest}", ticket.graph_id)),
+            ExecutionUsage::default(),
+        ));
+        // stage_terminal_publication re-reads the exact staged answer/completion
+        // owner installed above; no new terminal authority is created here.
+        self.stage_terminal_publication(ticket, &mut outcome).await?;
+        Ok(outcome)
+    }
+
     async fn stage_terminal_publication(
         &self,
         ticket: &NodeExecutionTicket,
@@ -3775,6 +3818,15 @@ where
         &self,
         ticket: &NodeExecutionTicket,
     ) -> Result<NodeExecutionOutcome, String> {
+        if let Some(payload) = super::decode_precommitted_terminal_payload(&ticket.payload_ref)? {
+            {
+                let state = self.state.lock().await;
+                payload.validate(ticket, &state, self.services.as_ref())?;
+            }
+            if payload.role() == TurnExecutionRole::DelegatedLeaf {
+                return self.synthesize_precommitted_delegated(ticket, &payload).await;
+            }
+        }
         let mut outcome = self.synthesize_original(ticket).await?;
         self.stage_terminal_publication(ticket, &mut outcome)
             .await?;

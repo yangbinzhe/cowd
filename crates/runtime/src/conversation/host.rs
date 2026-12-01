@@ -248,10 +248,91 @@ where
 /// Root turns own user-visible delivery and terminal presentation. Delegated
 /// leaves only return facts/candidates to their Team or parent graph; they may
 /// never invoke the root narrator or publish a root presentation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TurnExecutionRole {
     RootTurn,
     DelegatedLeaf,
+}
+
+/// Canonical payload for a Synthesize node that only publishes an already
+/// committed Host terminal. The original producer ticket and turn role travel
+/// in the Graph payload; no node-id or session-string alias is interpreted as
+/// authority for the fast path.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum PrecommittedTerminalPayload {
+    #[serde(rename = "cowd_precommitted_terminal_ref_v1")]
+    V1 {
+        original_ticket: crate::execution_core::NodeExecutionTicket,
+        session_id: String,
+        turn_id: String,
+        role: TurnExecutionRole,
+    },
+}
+
+impl PrecommittedTerminalPayload {
+    pub(super) fn validate(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        state: &TurnGraphState,
+        services: &crate::RuntimeServices,
+    ) -> Result<(), String> {
+        let Self::V1 { original_ticket, session_id, turn_id, role } = self;
+        if ticket.executor_kind != crate::execution_core::graph::executors::SynthesizeNodeExecutor::KIND
+            || original_ticket.graph_id != ticket.graph_id
+            || original_ticket.node_id == ticket.node_id
+            || original_ticket.attempt == 0
+            || session_id != &state.session_id
+            || turn_id != &state.turn_id
+            || *role != state.execution_role
+            || ticket_session_id(&ticket.payload_ref).as_deref() != Some(session_id.as_str())
+        {
+            return Err("precommitted-terminal payload original ownership mismatch".into());
+        }
+        let graph_state = crate::ExecutionGraphStateStore::new(services.event_store().clone());
+        let graph = graph_state
+            .load(&ticket.graph_id)
+            .map_err(|error| format!("load precommitted-terminal original Graph: {error}"))?;
+        let binding = graph_state
+            .current_binding(&graph, &original_ticket.node_id, original_ticket.attempt)
+            .map_err(|error| format!("load precommitted-terminal original binding: {error}"))?;
+        let (authenticated, _) = graph_state
+            .binding_start_ticket(&graph, &original_ticket.node_id, &binding)
+            .map_err(|error| format!("authenticate precommitted-terminal original ticket: {error}"))?;
+        if authenticated != *original_ticket
+            || graph.node_results.get(&original_ticket.node_id).and_then(|result| result.result_ref.as_deref())
+                != Some(format!("{}:precommitted-terminal", ticket.graph_id).as_str())
+        {
+            return Err("precommitted-terminal payload original ticket/result mismatch".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn role(&self) -> TurnExecutionRole {
+        match self {
+            Self::V1 { role, .. } => *role,
+        }
+    }
+}
+pub(super) fn decode_precommitted_terminal_payload(
+    payload_ref: &str,
+) -> Result<Option<PrecommittedTerminalPayload>, String> {
+    let value: serde_json::Value = match serde_json::from_str(payload_ref) {
+        Ok(value) => value,
+        Err(error) if payload_ref.contains("cowd_precommitted_terminal_ref_v1") => {
+            return Err(format!("canonical precommitted-terminal payload is not valid JSON: {error}"));
+        }
+        Err(_) => return Ok(None),
+    };
+    let Some(kind) = value.get("kind").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    if kind != "cowd_precommitted_terminal_ref_v1" {
+        return Ok(None);
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|error| format!("canonical precommitted-terminal payload is invalid: {error}"))
 }
 
 impl TurnExecutionRole {

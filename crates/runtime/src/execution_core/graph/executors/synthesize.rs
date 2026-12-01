@@ -34,6 +34,7 @@ pub trait SynthesizeBackendResolver: Send + Sync {
 /// The sole publisher of a graph terminal candidate, resolved from its ticket.
 pub struct SynthesizeNodeExecutor {
     resolvers: RwLock<Vec<Arc<dyn SynthesizeBackendResolver>>>,
+    poll_deadline: RwLock<std::time::Duration>,
     #[cfg(any(test, feature = "test-fixtures"))]
     terminal_observers: std::sync::Mutex<
         std::collections::HashMap<
@@ -53,9 +54,16 @@ impl SynthesizeNodeExecutor {
     pub fn new() -> Self {
         Self {
             resolvers: RwLock::new(Vec::new()),
+            // Land a canonical Failed/Abort before the runner's 60s physical
+            // closure budget can leave a started callback Pending.
+            poll_deadline: RwLock::new(std::time::Duration::from_secs(55)),
             #[cfg(any(test, feature = "test-fixtures"))]
             terminal_observers: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn set_poll_deadline_for_test(&self, deadline: std::time::Duration) {
+        *self.poll_deadline.write().unwrap_or_else(std::sync::PoisonError::into_inner) = deadline;
     }
     pub fn install_resolver(&self, resolver: Arc<dyn SynthesizeBackendResolver>) {
         self.resolvers
@@ -150,9 +158,13 @@ impl NodeExecutor for SynthesizeNodeExecutor {
                 executor_kind: Self::KIND.into(),
                 node_id: ticket.node_id.clone(),
             })?;
-        let outcome = match backend.synthesize(ticket).await {
-            Ok(outcome) => outcome,
-            Err(reason) if reason == "terminal_presentation_cancelled" => {
+        let deadline = *self
+            .poll_deadline
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let outcome = match tokio::time::timeout(deadline, backend.synthesize(ticket)).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(reason)) if reason == "terminal_presentation_cancelled" => {
                 return Ok(NodeExecutionOutcome::new(
                     harness_contract::execution_graph::ExecutionNodeResult {
                         status: harness_contract::execution_graph::ExecutionNodeStatus::Cancelled,
@@ -176,10 +188,16 @@ impl NodeExecutor for SynthesizeNodeExecutor {
                     },
                 ));
             }
-            Err(reason) => {
+            Ok(Err(reason)) => {
                 return Err(NodeExecutorError::Poll {
                     node_id: ticket.node_id.clone(),
                     reason,
+                })
+            }
+            Err(_) => {
+                return Err(NodeExecutorError::Poll {
+                    node_id: ticket.node_id.clone(),
+                    reason: format!("Synthesize exceeded its canonical {}ms poll deadline", deadline.as_millis()),
                 })
             }
         };
@@ -721,6 +739,69 @@ mod tests {
         services.shutdown_maintenance().await;
     }
 
+    #[tokio::test]
+    async fn r1_synthesize_poll_deadline_lands_failed_instead_of_leaving_running() {
+        use harness_contract::execution_graph::{
+            ExecutionGraph, ExecutionGraphCommand, ExecutionGraphLineage, ExecutionNodeKind,
+        };
+        let services = crate::RuntimeServices::in_memory().unwrap();
+        services
+            .synthesize_executor()
+            .set_poll_deadline_for_test(std::time::Duration::from_millis(20));
+        let mut graph = ExecutionGraph::new("Synthesize poll deadline");
+        graph.lineage = Some(ExecutionGraphLineage {
+            session_id: "deadline-session".into(),
+            turn_id: "deadline-turn".into(),
+            root_task_id: "deadline-task".into(),
+            task_id: "deadline-task".into(),
+            generation: 1,
+        });
+        let node = ExecutionNodeSpec::new(
+            ExecutionNodeKind::Synthesize,
+            "synthesize",
+            "deadline-original",
+        );
+        let expected = NodeExecutionTicket {
+            graph_id: graph.id.clone(),
+            node_id: node.id.clone(),
+            executor_kind: "synthesize".into(),
+            service_class: graph.service_class,
+            attempt: 1,
+            idempotency_key: node.idempotency_key.clone(),
+            payload_ref: node.payload_ref.clone(),
+        };
+        graph.nodes.push(node);
+        let backend = Arc::new(PendingSynthesisBackend {
+            release: Arc::new(tokio::sync::Notify::new()),
+        });
+        services.synthesize_executor().install_resolver(Arc::new(
+            PendingSynthesisResolver { expected: expected.clone(), backend },
+        ));
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            services.execution_supervisor().submit_and_wait_terminal(
+                graph,
+                ExecutionGraphCommand::Start { expected_revision: 0 },
+            ),
+        ).await.expect("deadline must settle the graph driver");
+        let graph = services.graph_state_store().load(&expected.graph_id).unwrap();
+        assert_eq!(graph.node_statuses[&expected.node_id], ExecutionNodeStatus::Failed);
+        let result = &graph.node_results[&expected.node_id];
+        assert!(result.failure.as_ref().is_some_and(|failure| failure.message.contains("poll deadline")));
+        assert_eq!(
+            services.commit_service().binding_callback_disposition(
+                &graph, &expected.node_id,
+                &services.graph_state_store().current_binding(&graph, &expected.node_id, 1).unwrap(),
+            ).unwrap(),
+            CallbackDisposition::Abort,
+        );
+        assert!(matches!(
+            services.commit_service().inspect_execution_effect(&expected).unwrap(),
+            crate::execution_core::graph::ExecutionEffectState::Completed(outcome)
+                if outcome.result.status == ExecutionNodeStatus::Failed
+        ));
+        services.shutdown_maintenance().await;
+    }
     #[async_trait::async_trait]
     impl SynthesizeBackend for ReadinessBackend {
         async fn synthesize(
