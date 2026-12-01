@@ -77,6 +77,7 @@ BASE="http://127.0.0.1:$PORT"; LOG="$CFG/gateway.log"
   COWD_CONFIG_HOME="$CFG/config" COWD_TEST_POSTGRES_URL="$URL" COWD_API_TOKEN="$TOKEN" \
   COWD_EVAL_HARNESS=1 COWD_EVAL_CORPUS_ID=live-scenarios-v1 COWD_LOG_STDERR=1 \
   COWD_ISOLATED_EVAL_PROVIDER_API_KEY="$COWD_EVAL_API_KEY" XDG_RUNTIME_DIR="$CFG/run" \
+  COWD_AGENT_MODEL_WORKER="$COWD_EVAL_MODEL" COWD_AGENT_MODEL_REVIEWER="$COWD_EVAL_MODEL" \
   COWD_RESUME_DRIVE=1 exec "$BIN" gateway run ) >"$LOG" 2>&1 &
 GW=$!; trap "kill $GW 2>/dev/null || true" EXIT
 for _ in $(seq 1 240); do curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/healthz" >/dev/null 2>&1 && break; sleep 1; done

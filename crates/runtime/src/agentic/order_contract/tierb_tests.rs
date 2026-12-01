@@ -53,6 +53,14 @@ fn only_a_true_review_carrier_refuses_task_submit() {
     assert!(review_carrier_submit_refusal(None, Some(WAITING)).is_none());
 }
 
+#[test]
+fn carrier_marker_survives_a_missing_goal_wait_reason() {
+    let mut carrier = task(TaskPurpose::Exploration);
+    carrier.acceptance_checks.push(REVIEW_CARRIER_ACCEPTANCE_CHECK.to_string());
+    assert!(is_review_carrier(&carrier, None), "the durable acceptance marker identifies the carrier");
+    assert!(!is_review_carrier(&task(TaskPurpose::Exploration), None), "ordinary exploration is not a carrier");
+    assert!(!is_review_carrier(&task(TaskPurpose::Delivery), None), "delivery work is never a carrier");
+}
 /// X3: the closeout contract tells the claimant the same rule the refusal
 /// enforces - both are built from the same text, so they cannot disagree.
 #[test]

@@ -111,12 +111,15 @@ pub(crate) fn is_exploration_task(task: &crate::AgenticTaskProjection) -> bool {
 /// that grants, refuses or instructs on "the carrier" asks this function, so
 /// an exploration Task that is not the carrier never receives the carrier's
 /// duty, review-only submit refusal or self-review exception.
+pub const REVIEW_CARRIER_ACCEPTANCE_CHECK: &str = "task_review called on this carrier with decision=accept";
+
 pub(crate) fn is_review_carrier(
     task: &crate::AgenticTaskProjection,
     goal_waiting_reason: Option<&str>,
 ) -> bool {
     is_exploration_task(task)
-        && goal_waiting_reason.is_some_and(|reason| goal_waits_on_original_intent_review(reason))
+        && (goal_waiting_reason.is_some_and(|reason| goal_waits_on_original_intent_review(reason))
+            || task.acceptance_checks.iter().any(|check| check == REVIEW_CARRIER_ACCEPTANCE_CHECK))
 }
 
 

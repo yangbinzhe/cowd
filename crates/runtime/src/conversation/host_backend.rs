@@ -5939,7 +5939,7 @@ pub(super) fn review_carrier_missing_instruction(result_refs: &[String]) -> crat
         "objective-review-carrier-missing".to_string(),
         crate::ContextSourceKind::Task,
         crate::ContextRole::Instruction,
-        format!("No Objective review carrier Task exists. Publish exactly one review-only Task now with purpose=exploration. Its objective must name every accepted result ref ({refs}) and require the reviewer to read each artifact independently; its acceptance must require task_review(decision=accept) with the reviewer's own read receipts. Do not invoke the Objective-review tool directly, do not create new business work, and do not stop after agent_invite: the carrier Task must be published."),
+        format!("No Objective review carrier Task exists. Publish exactly one review-only Task now with purpose=exploration. Its objective must name every accepted result ref ({refs}) and require the reviewer to read each artifact independently; its acceptance must require task_review(decision=accept) with the reviewer's own read receipts and include the exact acceptance check \"{}\". Do not invoke the Objective-review tool directly, do not create new business work, and do not stop after agent_invite: the carrier Task must be published.", crate::agentic::order_contract::REVIEW_CARRIER_ACCEPTANCE_CHECK),
     );
     item.authority = crate::ContextAuthority::System;
     item.visibility = crate::ContextVisibility::Private;
