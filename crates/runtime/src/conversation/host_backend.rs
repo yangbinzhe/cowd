@@ -2842,6 +2842,7 @@ where
                 runtime.push_next_model_context_item(item);
                 runtime.require_next_model_tool_call();
             }
+            let root = self.state.lock().await.execution_role == TurnExecutionRole::RootTurn;
             let resume_forced_action = self.state.lock().await.resume_action_enforced;
             if let Some(since) = first_wait {
                 runtime.push_next_model_context_item(review_wait_instruction(review_plan.kind, since));
@@ -2854,7 +2855,7 @@ where
                 // alone is not closure. Once the carrier exists, keep the root
                 // on reads/coordination only and let the reviewer act.
                 if let Some(allowlist) = review_wait_action_allowlist(
-                    review_program.as_ref(), &review_plan, resume_forced_action,
+                    review_program.as_ref(), &review_plan, resume_forced_action && !root,
                 ) {
                     if review_plan.kind == ReviewWaitKind::OriginalIntent
                         && review_plan.carrier_missing == Some(true)
@@ -5921,7 +5922,8 @@ pub(super) fn review_wait_plan(
     };
     let reviewer_present = program.is_some_and(|program| program.agents.values().any(|agent| {
         agent.role.to_ascii_lowercase().contains("review")
-            && agent.required_capabilities.iter().any(|capability| capability == "read")
+            && (agent.required_capabilities.is_empty()
+                || agent.required_capabilities.iter().any(|capability| capability == "read"))
             && agent.membership_ids.iter().any(|membership_id| {
                 program.memberships.get(membership_id).is_some_and(|membership| {
                     membership.lifecycle == crate::AgenticMembershipLifecycle::Active
@@ -6014,9 +6016,9 @@ pub(super) fn review_wait_tool_allowlist(
 pub(super) fn review_wait_action_allowlist(
     program: Option<&crate::AgenticProgramProjection>,
     plan: &ReviewWaitPlan,
-    resume_forced_action: bool,
+    preserve_existing_enforcement: bool,
 ) -> Option<Vec<String>> {
-    (!resume_forced_action).then(|| review_wait_tool_allowlist(program, plan))
+    (!preserve_existing_enforcement).then(|| review_wait_tool_allowlist(program, plan))
 }
 pub(super) fn framing_requires_objective_review(framing: &serde_json::Value) -> bool {
     framing["remaining"].as_array().is_some_and(|entries| {

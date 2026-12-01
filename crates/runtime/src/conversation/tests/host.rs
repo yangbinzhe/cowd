@@ -858,7 +858,7 @@ fn review_wait_action_plan_is_contextual_and_never_offers_direct_objective_revie
         let agent = crate::agentic::AgentMemberProjection {
             agent_id: "agent:reviewer".into(), display_name: "Reviewer".into(),
             role: "Objective Review Carrier Agent".into(), mission: "review independently".into(),
-            required_capabilities: vec!["read".into()], invited_by: "root".into(),
+            required_capabilities: Vec::new(), invited_by: "root".into(),
             membership_ids: vec!["membership:agent:reviewer:team".into()],
             definition_ref: None, model_profile_ref: None, expertise_hints: Vec::new(),
             execution_requirements: Vec::new(),
@@ -880,7 +880,13 @@ fn review_wait_action_plan_is_contextual_and_never_offers_direct_objective_revie
     assert_eq!(plan.carrier_missing, Some(true));
     assert!(plan.reviewer_present);
     assert_eq!(review_wait_tool_allowlist(Some(&program), &plan), vec!["task_publish".to_string()]);
-    assert_eq!(review_wait_action_allowlist(Some(&program), &plan, true), None, "resume keeps its own enforcement");
+    assert_eq!(review_wait_action_allowlist(Some(&program), &plan, true), None, "reviewer resume keeps its own enforcement");
+    assert_eq!(review_wait_action_allowlist(Some(&program), &plan, false), Some(vec!["task_publish".to_string()]), "root resume uses the contextual carrier plan");
+    let mut explicit_read = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_team(&mut explicit_read);
+    add_reviewer(&mut explicit_read);
+    explicit_read.agents.get_mut("agent:reviewer").unwrap().required_capabilities = vec!["read".into()];
+    assert!(review_wait_plan(Some(&explicit_read), Some(original), false).reviewer_present);
 
     let mut no_reviewer = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
     add_team(&mut no_reviewer);

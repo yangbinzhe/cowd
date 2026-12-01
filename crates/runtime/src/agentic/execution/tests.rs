@@ -2544,6 +2544,26 @@ async fn x11_flight_busy_settles_a_lapsed_review_attempt_and_leaves_a_live_one_r
     assert_eq!(observation.status, harness_contract::agent_action::AgentActionStatus::Applied, "{observation:?}");
     let projection = actions.project(&program_id).expect("projection");
     let dead_attempt = projection.tasks[&task].active_attempts[dead_execution].clone();
+    let lapsed_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let current = actions.project(&program_id).expect("projection");
+        let current_task = &current.tasks[&task];
+        let current_attempt = &current_task.active_attempts[dead_execution];
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().min(u128::from(u64::MAX)) as u64;
+        if lapsed_review_attempt_lease(current_task, current_attempt, true, now_ms).is_some() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < lapsed_deadline, "dead reviewer did not become lapsed");
+        tokio::task::yield_now().await;
+    }
+    let member_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if !services.agent_runtime().running_agentic_members(&program_id).contains(&dead_reviewer) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < member_deadline, "dead reviewer remained physically running");
+        tokio::task::yield_now().await;
+    }
     let context = AgenticDispatchContext {
         session_id: projection.session_id.clone(),
         turn_id: projection.turn_id.clone(),
@@ -2560,17 +2580,32 @@ async fn x11_flight_busy_settles_a_lapsed_review_attempt_and_leaves_a_live_one_r
     let receipts = services.dispatch_agentic_task(
         &projection, &task, DispatchMode::Review, &context, &trigger,
     ).await.expect("real review dispatch settles and re-dispatches");
-    let projection = actions.project(&program_id).expect("projection");
+    let live_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (live_execution, projection) = loop {
+        let current = actions.project(&program_id).expect("projection");
+        let current_task = &current.tasks[&task];
+        if !current_task.active_attempts.contains_key(dead_execution) {
+            if let Some(execution_id) = current_task.active_attempts.iter().find_map(|(execution_id, _)| {
+                if execution_id == dead_execution { return None; }
+                let graph = services.graph_state_store().load(execution_id).ok()?;
+                graph.node_statuses.values().any(|status| *status == ExecutionNodeStatus::Running)
+                    .then(|| execution_id.clone())
+            }) {
+                break (execution_id, current);
+            }
+        }
+        if tokio::time::Instant::now() >= live_deadline {
+            let declines = store.all_events(10_000).unwrap_or_default().into_iter()
+                .filter(|event| event.kind == "agentic.dispatch.declined")
+                .map(|event| event.payload)
+                .collect::<Vec<_>>();
+            let flights = services.agentic_dispatch_flights().lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            panic!("the dead slot is replaced by one live review dispatch: {receipts:?}; declines={declines:?}; flights={flights:?}")
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    };
     let task_projection = &projection.tasks[&task];
     assert!(!task_projection.active_attempts.contains_key(dead_execution), "the dead reviewer's attempt is settled");
-    let live_execution = receipts.first().map(|receipt| receipt.graph_id.clone()).or_else(|| {
-        task_projection.active_attempts.iter().find_map(|(execution_id, _)| {
-            if execution_id == dead_execution { return None; }
-            let graph = services.graph_state_store().load(execution_id).ok()?;
-            graph.node_statuses.values().any(|status| *status == ExecutionNodeStatus::Running)
-                .then(|| execution_id.clone())
-        })
-    }).unwrap_or_else(|| panic!("the dead slot is replaced by one live review dispatch: {receipts:?}"));
     assert_ne!(live_execution, dead_execution_id, "the replacement review uses a fresh graph identity");
     let live_attempt = task_projection.active_attempts[&live_execution].clone();
     assert_eq!(live_attempt.agent_id, dead_reviewer, "the author must not review their own deliverable");
