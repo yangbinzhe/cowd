@@ -189,28 +189,28 @@ pub mod cowd_event;
 pub mod cross_plane_policy;
 #[path = "agent/definition_registry.rs"]
 pub mod definition_registry;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[path = "agent/test_support/failure_evidence.rs"]
+pub mod failure_evidence;
+#[doc(hidden)]
+#[path = "read_plane.rs"]
+pub mod read_plane;
 #[path = "session/history.rs"]
 mod session_history;
 #[cfg(test)]
 #[path = "agent/test_support.rs"]
 mod test_support;
-#[cfg(any(test, feature = "test-fixtures"))]
-#[path = "agent/test_support/failure_evidence.rs"]
-pub mod failure_evidence;
 pub use agentic::{
-    AgentActionService, AgentActionServiceError, OriginalCommittedMember, OriginalMemberSubmission,
-    AgentMemberProjection, AgenticArtifactProjection,
+    AgentActionService, AgentActionServiceError, AgentMemberProjection, AgenticArtifactProjection,
     AgenticCompletionRequestProjection, AgenticDispatchContext, AgenticDispatchReceipt,
     AgenticMembershipLifecycle, AgenticMembershipProjection, AgenticObjectiveVerdictProjection,
     AgenticProgramProjection, AgenticProgramStatus, AgenticTaskProjection, AgenticTaskRetirement,
     AgenticTaskStatus, AgenticTeamLifecycle, AgenticTeamProjection, AgenticTopicEntryProjection,
-    ProgramResumeBinding,
+    OriginalCommittedMember, OriginalMemberSubmission, ProgramResumeBinding,
 };
 pub use definition_registry::AgentDefinitionDraftReceipt;
 #[path = "tooling/bound_tool_batch.rs"]
 pub(crate) mod bound_tool_batch;
-#[path = "tooling/host_process_closure.rs"]
-pub(crate) mod host_process_closure;
 #[path = "infrastructure/eval_gate.rs"]
 pub mod eval_gate;
 #[path = "context/evidence_planner.rs"]
@@ -229,6 +229,8 @@ pub mod fact_extraction;
 pub mod governed_tool_executor;
 #[path = "tooling/governed_tool_plan.rs"]
 pub mod governed_tool_plan;
+#[path = "tooling/host_process_closure.rs"]
+pub(crate) mod host_process_closure;
 #[path = "session/input_classifier.rs"]
 pub mod input_classifier;
 #[path = "agent/intent_planner.rs"]
@@ -324,7 +326,9 @@ pub mod tool_dispatch;
 pub mod tool_execution_plane;
 #[path = "tooling/tool_host.rs"]
 pub mod tool_host;
-pub use tool_host::{AuthenticatedBatchMember, OriginalMemberSubmitOutcome, OriginalMemberUnboundCommit};
+pub use tool_host::{
+    AuthenticatedBatchMember, OriginalMemberSubmitOutcome, OriginalMemberUnboundCommit,
+};
 #[path = "tooling/tool_invocation.rs"]
 pub mod tool_invocation;
 
@@ -429,9 +433,10 @@ pub use context_tool_exposure::{ToolExposurePlanner, ToolExposurePolicy, ToolExp
 pub use conversation::{
     build_cc_memory_config, image_user_message_from_path, memory_project_id_for_workspace,
     ApiClient, ApiClientStream, ApiRequest, AssistantEvent, AssistantItemKind, AutoCompactionEvent,
-    CancellationToken, ConversationRuntime, MemoryCallback, PendingAgentBatch, PendingAgentBatchValue, ProviderContextInventory, RuntimeError,
-    SessionReadHead, StaticToolExecutor, ToolCallback, ToolError, ToolExecutor,
-    ToolModelDeliveryRequirement, TurnSummary,
+    CancellationToken, ConversationRuntime, MemoryCallback, PendingAgentBatch,
+    PendingAgentBatchValue, ProviderContextInventory, RuntimeError, SessionReadHead,
+    StaticToolExecutor, ToolCallback, ToolError, ToolExecutor, ToolModelDeliveryRequirement,
+    TurnSummary,
 };
 pub use cowd_event::{
     AgentLifecyclePhase, CausalItemIdentity, CausalItemKind, CowdEvent, CowdEventBus,
@@ -459,13 +464,13 @@ pub use execution_core::{
     ExecutionGraphHostReceipt, ExecutionGraphStateStore, ExecutionPatternCatalog,
     ExecutionStartupRecoveryError, ExecutionStartupRecoveryRecord, ExecutionStartupRecoveryReport,
     LegacyOutcomeImportReceipt, OutcomeRecordReceipt, ProcessClosurePublicationAuthority,
-    RuntimeCompileTarget, RuntimeEventReader, RuntimeTimelinePage, RuntimeEvidenceSummary, RuntimeExecutionDecision,
+    RuntimeCompileTarget, RuntimeEventReader, RuntimeEvidenceSummary, RuntimeExecutionDecision,
     RuntimeExecutionHealth, RuntimeExecutionOwnerReport, RuntimeExecutionPatternCandidate,
-    RuntimeExecutionPatternSpec, RuntimeExecutionReportSpec, RuntimeExecutionShutdownReport, RuntimeExecutionShutdownCompletion,
-    RuntimeExecutionSupervisor, RuntimeServices, RuntimeServicesBuilder, RuntimeServicesError,
-    RuntimeWorkAdmissionReceipt, SessionTerminalDeliveryPort, StrategyDecisionEngine,
-    StrategyLease, StrategyResourceHealth, TurnStrategyActualOutcome, TurnStrategyDecisionState,
-    TurnStrategyDecisionStatus,
+    RuntimeExecutionPatternSpec, RuntimeExecutionReportSpec, RuntimeExecutionShutdownCompletion,
+    RuntimeExecutionShutdownReport, RuntimeExecutionSupervisor, RuntimeServices,
+    RuntimeServicesBuilder, RuntimeServicesError, RuntimeTimelinePage, RuntimeWorkAdmissionReceipt,
+    SessionTerminalDeliveryPort, StrategyDecisionEngine, StrategyLease, StrategyResourceHealth,
+    TurnStrategyActualOutcome, TurnStrategyDecisionState, TurnStrategyDecisionStatus,
 };
 pub use git_context::{GitCommitEntry, GitContext};
 pub use harness_contract::agent::AgentLifecycleEvent;
@@ -694,21 +699,20 @@ pub use runtime_event_replay::{
 };
 pub use runtime_event_store::{
     decode_session_terminal_artifact_ref, encode_session_terminal_artifact_ref,
-    AppendTransactionReceipt, AppendTransactionRequest, CheckedAppendReceipt, CheckedAppendRequest,
+    timeline_body_unobserved, AppendTransactionReceipt, AppendTransactionRequest,
+    CheckedAppendReceipt, CheckedAppendRequest, CheckedSourceEvidence, CheckedSourceValidator,
+    CommittedEventBatch, CommittedStreamRevision, DurableRuntimeEvent, ExpectedStreamRevision,
     OriginalMemberDecision, OriginalMemberDecisionInput, OriginalMemberNoncommit,
-    CheckedSourceEvidence, CheckedSourceValidator, CommittedEventBatch, CommittedStreamRevision,
-    DurableRuntimeEvent, ExpectedStreamRevision, PreparedContentRoot, PreparedReconciliationReport,
-    QuiescedContentRoots, RuntimeBoundedEventLookup, RuntimeEventInput, RuntimeEventRecord,
-    RuntimeOriginalSessionClaim, RuntimeTransactionCommitControl, RuntimeTransactionOutcome,
-    timeline_body_unobserved, PositionPageError, TimelineEventRange, TimelineEventRangeRequest,
-    TimelineOversizeDescriptor, RuntimeEventRef, RuntimeEventScope, RuntimeEventStore,
-    RuntimeEventStoreBackend,
-    RuntimeEventStoreError, RuntimeEventStoreResult, RuntimeProjectionCheckpoint,
+    PositionPageError, PreparedContentRoot, PreparedReconciliationReport, QuiescedContentRoots,
+    RuntimeBoundedEventLookup, RuntimeEventInput, RuntimeEventRecord, RuntimeEventRef,
+    RuntimeEventScope, RuntimeEventStore, RuntimeEventStoreBackend, RuntimeEventStoreError,
+    RuntimeEventStoreResult, RuntimeOriginalSessionClaim, RuntimeProjectionCheckpoint,
     RuntimeProjectionEventInterest, RuntimeProjectionInterest, RuntimeProjectionScanPage,
     RuntimeProjectionWorkClass, RuntimeSessionOutboxFailureClass, RuntimeSessionOutboxHealth,
     RuntimeSessionOutboxRecord, RuntimeSessionTerminalFenceAdoption, RuntimeSourceMutationFence,
-    RuntimeTransactionEventInput, SessionTerminalInput, SourceCheckBudget,
-    SESSION_TERMINAL_ARTIFACT_SCHEMA_VERSION,
+    RuntimeTransactionCommitControl, RuntimeTransactionEventInput, RuntimeTransactionOutcome,
+    SessionTerminalInput, SourceCheckBudget, TimelineEventRange, TimelineEventRangeRequest,
+    TimelineOversizeDescriptor, SESSION_TERMINAL_ARTIFACT_SCHEMA_VERSION,
 };
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use runtime_event_store::{FixtureEvidencePage, FixtureEvidencePageRequest};

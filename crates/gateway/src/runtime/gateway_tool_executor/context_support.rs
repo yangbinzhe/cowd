@@ -30,11 +30,14 @@ pub(super) fn evidence_read_selection(
         .map(|value| {
             let cursor: EvidencePageCursor = serde_json::from_str(value)
                 .map_err(|_| ToolError::new("invalid evidence cursor; restart reading"))?;
-            if cursor.version != 2
+            if cursor.version != 3
                 || cursor.query != request.query
                 || cursor.source.source != *source
-                || cursor.source.next_byte > source.bytes
-                || (cursor.source.next_byte != source.bytes && cursor.source.next_byte % 1500 != 0)
+                || (!source
+                    .media_type
+                    .to_ascii_lowercase()
+                    .contains("content-encoding=gzip")
+                    && cursor.source.next_byte > source.bytes)
             {
                 return Err(ToolError::new(
                     "evidence cursor source/query changed; restart reading",
@@ -49,59 +52,97 @@ pub(super) fn evidence_read_selection(
     ))
 }
 
-/// Pure projection over only the budgeted bytes that the original Runtime read.
-/// Query filtering never scans or materializes unread ranges.
-pub(super) fn publication_evidence_page(
-    page: &runtime::content_publication::AuthorizedPublicationPage,
+/// Pure projection over the shared Runtime reader's immutable window.
+pub(super) fn artifact_evidence_page(
+    page: &runtime::read_plane::ArtifactReadPage,
     request: &EvidenceRetrieveToolRequest,
 ) -> Result<serde_json::Value, ToolError> {
-    use base64::Engine;
+    let representation = &page.receipt.representation;
+    let text_media = representation.media_type.starts_with("text/")
+        || matches!(
+            representation.media_type.as_str(),
+            "application/json" | "application/xml" | "application/javascript"
+        );
+    let text = representation.window_text(&page.body);
+    let encoding = if text.is_some() {
+        "utf8"
+    } else if text_media {
+        return Ok(
+            serde_json::json!({"available": false, "reason": "reference_not_replayable",
+            "hint": "The source declares a text media type or charset that this reader cannot decode without changing bytes."}),
+        );
+    } else {
+        "base64"
+    };
     let terms = request
         .query
         .as_deref()
         .unwrap_or_default()
         .split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
+        .filter(|term| !term.is_empty())
         .map(str::to_lowercase)
         .collect::<Vec<_>>();
-    let chunks = page.body.chunks(1500).enumerate().filter_map(|(index,bytes)| {
-        let text = std::str::from_utf8(bytes).ok();
-        if !terms.is_empty() && !terms.iter().any(|term| String::from_utf8_lossy(bytes).to_lowercase().contains(term)) { return None; }
-        let (content,encoding) = match text {
-            Some(text)=>(text.to_owned(),"utf8"),
-            None=>(base64::engine::general_purpose::STANDARD.encode(bytes),"base64"),
-        };
-        let start=page.start + (index*1500) as u64;
-        Some(serde_json::json!({"index":start/1500,"byte_start":start,"byte_end":start+bytes.len() as u64,"encoding":encoding,"content":content}))
-    }).collect::<Vec<_>>();
-    let encoding = if chunks.iter().all(|chunk| chunk["encoding"] == "utf8") {
-        "utf8"
+    let mut chunks = Vec::new();
+    if let Some(text) = text {
+        let mut byte_offset = page.start;
+        for line in text.split_inclusive('\n') {
+            let line_matches =
+                terms.is_empty() || terms.iter().any(|term| line.to_lowercase().contains(term));
+            if line_matches {
+                let mut consumed = 0usize;
+                while consumed < line.len() {
+                    let remaining = &line[consumed..];
+                    let (length, content) = remaining
+                        .char_indices()
+                        .nth(1500)
+                        .map_or((remaining.len(), remaining), |(end, _)| {
+                            (end, &remaining[..end])
+                        });
+                    let start = byte_offset + consumed as u64;
+                    chunks.push(serde_json::json!({"index":chunks.len(),"byte_start":start,"byte_end":start + length as u64,"encoding":"utf8","content":content}));
+                    consumed += length;
+                }
+            }
+            byte_offset += line.len() as u64;
+        }
     } else {
-        "per_chunk"
-    };
+        use base64::Engine;
+        for (index, bytes) in page.body.chunks(1500).enumerate() {
+            if !terms.is_empty() {
+                return Err(ToolError::new("query is not valid for binary evidence"));
+            }
+            let start = page.start + (index * 1500) as u64;
+            chunks.push(serde_json::json!({"index":index,"byte_start":start,"byte_end":start + bytes.len() as u64,"encoding":"base64",
+                "content":base64::engine::general_purpose::STANDARD.encode(bytes)}));
+        }
+    }
     let next_cursor = page
         .continuation
         .as_ref()
         .map(|source| {
             serde_json::to_string(&EvidencePageCursor {
-                version: 2,
+                version: 3,
                 query: request.query.clone(),
                 source: source.clone(),
             })
         })
         .transpose()
-        .map_err(|e| ToolError::new(e.to_string()))?;
+        .map_err(|error| ToolError::new(error.to_string()))?;
     let next_request = next_cursor.as_ref().map(|cursor| serde_json::json!({
         "evidence_ref":request.evidence_ref,"query":request.query,"cursor":cursor,"limit":request.limit.unwrap_or(8).clamp(1,16)
     }));
-    Ok(
-        serde_json::json!({"encoding":encoding,"chunks":chunks,"total_bytes":page.total_bytes,
-        "chunk_bytes":1500,"total_chunks":page.total_bytes.div_ceil(1500),
-        "truncated":next_cursor.is_some(),"next_cursor":next_cursor,"next_request":next_request,
+    Ok(serde_json::json!({
+        "media_type":representation.media_type,"charset":representation.charset,
+        "content_encoding":representation.content_encoding,"compression":representation.compression,
+        "raw_sha256":representation.raw_sha256,"decoded_sha256":representation.decoded_sha256,"decoded_bytes":representation.decoded_bytes,
+        "read_receipt":tools::read_plane::read_receipt_projection(&page.receipt),
+        "available":true,"encoding":encoding,"chunks":chunks,"total_bytes":page.total_bytes,"chunk_bytes":1500,
+        "total_chunks":if encoding == "base64" { Some(page.total_bytes.div_ceil(1500)) } else { None },"truncated":next_cursor.is_some(),
+        "next_cursor":next_cursor,"next_request":next_request,
         "coverage":{"byte_start":page.start,"byte_end":page.end,"total_bytes":page.total_bytes,
-            "selection":if terms.is_empty(){"sequential_content"}else{"query_matching_chunks_in_read_range"},
-            "complete":page.start==0 && page.end==page.total_bytes && terms.is_empty()}}),
-    )
+            "selection":if terms.is_empty(){"sequential_content"}else{"query_matching_lines_in_read_range"},
+            "complete":page.start==0 && page.end==page.total_bytes && terms.is_empty()}
+    }))
 }
 
 #[cfg(test)]
@@ -125,7 +166,7 @@ mod evidence_paging_tests {
         assert_eq!(evidence_read_selection(&source, &request).unwrap().0, 24000);
         request.cursor = Some(
             serde_json::to_string(&EvidencePageCursor {
-                version: 2,
+                version: 3,
                 query: Some("target".into()),
                 source: runtime::content_publication::PublicationContinuation {
                     source: source.clone(),

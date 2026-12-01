@@ -57,6 +57,7 @@ mod tests {
     include!("tests/authorization.rs");
     include!("tests/context_retrieval.rs");
     include!("tests/receipts.rs");
+    include!("tests/read_plane_fixtures.rs");
     include!("tests/runtime_binding_lifetime.rs");
     include!("tests/local_network_routing.rs");
 }

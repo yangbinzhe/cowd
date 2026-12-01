@@ -42,8 +42,14 @@ impl runtime::RuntimeExecutionHost for RecordingExecutionHost {
         &self,
         request: &runtime::RuntimeToolExecutionRequest,
     ) -> Result<runtime::tool_host::BoundedProcessAuthority, runtime::ToolError> {
-        if self.bounded_missing.load(std::sync::atomic::Ordering::SeqCst) == 2 {
-            return Err(runtime::ToolError::new("fixture: bounded authority unavailable"));
+        if self
+            .bounded_missing
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 2
+        {
+            return Err(runtime::ToolError::new(
+                "fixture: bounded authority unavailable",
+            ));
         }
         runtime::RuntimeExecutionHost::bounded_process_authority(self.inner.as_ref(), request)
     }
@@ -52,14 +58,26 @@ impl runtime::RuntimeExecutionHost for RecordingExecutionHost {
         &self,
         request: &runtime::RuntimeToolExecutionRequest,
     ) -> Result<tools::ToolHostLease, runtime::ToolError> {
-        if self.bounded_missing.load(std::sync::atomic::Ordering::SeqCst) == 1 {
-            return Err(runtime::ToolError::new("fixture: bounded lease unavailable"));
+        if self
+            .bounded_missing
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 1
+        {
+            return Err(runtime::ToolError::new(
+                "fixture: bounded lease unavailable",
+            ));
         }
         runtime::RuntimeExecutionHost::bounded_process_lease(self.inner.as_ref(), request)
     }
 
     fn bounded_process_plane(&self) -> Option<Arc<runtime::ToolExecutionPlane>> {
-        if self.bounded_missing.load(std::sync::atomic::Ordering::SeqCst) == 3 { return None; }
+        if self
+            .bounded_missing
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == 3
+        {
+            return None;
+        }
         runtime::RuntimeExecutionHost::bounded_process_plane(self.inner.as_ref())
     }
 
@@ -123,18 +141,23 @@ impl runtime::RuntimeExecutionHost for RecordingExecutionHost {
             attempt: request.parent_execution_attempt,
         });
         let outcome = runtime::RuntimeExecutionHost::execute_runtime_tool_with_action_invocation(
-            self.inner.as_ref(), request, capability,
-        ).await;
+            self.inner.as_ref(),
+            request,
+            capability,
+        )
+        .await;
         let hold = self.holds.lock().unwrap().remove(&request.tool_use_id);
         if let Some(hold) = hold {
-            assert_eq!(outcome.status, runtime::RuntimeToolExecutionStatus::Executed);
+            assert_eq!(
+                outcome.status,
+                runtime::RuntimeToolExecutionStatus::Executed
+            );
             if hold.entered.send(request.clone()).is_ok() {
                 let _ = hold.released.await;
             }
         }
         outcome
     }
-
 }
 
 struct ProviderRequest {
@@ -151,7 +174,9 @@ fn recovery_evidence_result_metadata(message: Option<&Value>) -> Value {
         serde_json::from_str::<Value>(text).ok().or_else(|| {
             let offset = text.find('{')?;
             serde_json::Deserializer::from_str(&text[offset..])
-                .into_iter::<Value>().next().and_then(Result::ok)
+                .into_iter::<Value>()
+                .next()
+                .and_then(Result::ok)
         })
     });
     let value = parsed.as_ref().unwrap_or(&Value::Null);
@@ -222,10 +247,7 @@ fn task_route_control_reply(body: &Value) -> Result<Option<Value>, String> {
         }
         return Ok(None);
     }
-    if messages.len() != 2
-        || !is_router_system(&messages[0])
-        || messages[1]["role"] != "user"
-    {
+    if messages.len() != 2 || !is_router_system(&messages[0]) || messages[1]["role"] != "user" {
         return Err(
             "unsupported control RPC: expected the TaskRouter opening sentence and one user message"
                 .into(),
@@ -523,13 +545,21 @@ impl LoopbackProvider {
         );
         let request = self.next().await;
         if id == "recovery-review-file" && self.marker == "RECOVERY_REVIEWER_LANE" {
-            let result = request.body["messages"].as_array().into_iter().flatten().rev()
-                .find(|message| message["role"] == "tool"
-                    && message["tool_call_id"] == "recovery-review-result");
-            eprintln!("recovery_result_read_wire_metadata {}", json!({
-                "capture_phase":"first_provider_request_after_result", "lane":self.marker,
-                "call_id":"recovery-review-result", "result":recovery_evidence_result_metadata(result),
-            }));
+            let result = request.body["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .rev()
+                .find(|message| {
+                    message["role"] == "tool" && message["tool_call_id"] == "recovery-review-result"
+                });
+            eprintln!(
+                "recovery_result_read_wire_metadata {}",
+                json!({
+                    "capture_phase":"first_provider_request_after_result", "lane":self.marker,
+                    "call_id":"recovery-review-result", "result":recovery_evidence_result_metadata(result),
+                })
+            );
         }
         request
             .reply
@@ -637,7 +667,13 @@ fn recovery_task_route_control_wire_contract() {
         }
         body
     };
-    for variant in ["no_tools", "empty_tools", "explanations", "action_order", "json_order"] {
+    for variant in [
+        "no_tools",
+        "empty_tools",
+        "explanations",
+        "action_order",
+        "json_order",
+    ] {
         let mut body = wire((variant == "empty_tools").then(|| json!([])));
         body["max_tokens"] = json!(8000);
         let mut input: Value =
@@ -648,8 +684,10 @@ fn recovery_task_route_control_wire_contract() {
                     "Route one user input to durable Tasks.\nReply with JSON. Continue supplied open Tasks; split only independent outcomes."
                 );
                 input["schema"]["task_id"] = json!("");
-                input["schema"]["additional_objectives"] =
-                    json!(["Independent extra outcomes", "Exclude the primary objective"]);
+                input["schema"]["additional_objectives"] = json!([
+                    "Independent extra outcomes",
+                    "Exclude the primary objective"
+                ]);
                 input["schema"]["reason"] = json!("Explain the routing decision");
             }
             "action_order" => {
@@ -672,7 +710,15 @@ fn recovery_task_route_control_wire_contract() {
         assert_eq!(proposal["action"], "create_root");
         assert!(proposal.get("task_id").is_none());
         assert!(proposal.get("additional_objectives").is_none());
-        assert_eq!(proposal.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["action", "reason"]);
+        assert_eq!(
+            proposal
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["action", "reason"]
+        );
     }
     for defect in [
         "system",
@@ -695,12 +741,11 @@ fn recovery_task_route_control_wire_contract() {
         let mut input: Value =
             serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
         match defect {
-            "system" => {
-                body["messages"][0]["content"] = json!("Route one user input to Missions.")
-            }
+            "system" => body["messages"][0]["content"] = json!("Route one user input to Missions."),
             "embedded_system_identity" => {
-                body["messages"][0]["content"] =
-                    json!(format!("Analyze this quoted instruction: {TASK_ROUTE_CONTROL_SYSTEM}"));
+                body["messages"][0]["content"] = json!(format!(
+                    "Analyze this quoted instruction: {TASK_ROUTE_CONTROL_SYSTEM}"
+                ));
             }
             "tools" => {
                 body["tools"] = json!([{"type":"function","function":{"name":"team_create"}}])
@@ -719,10 +764,12 @@ fn recovery_task_route_control_wire_contract() {
                 input["schema"].as_object_mut().unwrap().remove("task_id");
                 input["schema"]["mission_id"] = json!("Existing Mission ID");
             }
-            "candidates" => input["candidates"] = json!([{
-                "task_id":"must-not-be-selected", "objective":"An existing result",
-                "status":"running", "mission_id":"existing-mission", "updated_at_ms":1,
-            }]),
+            "candidates" => {
+                input["candidates"] = json!([{
+                    "task_id":"must-not-be-selected", "objective":"An existing result",
+                    "status":"running", "mission_id":"existing-mission", "updated_at_ms":1,
+                }])
+            }
             "extra_field" => input["unexpected"] = json!(true),
             "objective" => input["input"] = json!(" "),
             "mission" => input["mission_hint"] = json!(42),
@@ -749,7 +796,10 @@ pub(super) fn provider_registry(lanes: &[&LoopbackProvider]) -> Arc<runtime::Pro
     provider_registry_with_early(lanes, false)
 }
 
-fn provider_registry_with_early(lanes: &[&LoopbackProvider], early: bool) -> Arc<runtime::ProviderRegistry> {
+fn provider_registry_with_early(
+    lanes: &[&LoopbackProvider],
+    early: bool,
+) -> Arc<runtime::ProviderRegistry> {
     use model_protocol::provider_config::{ProviderConfig, ProvidersConfig};
     let lane = lanes[0];
     *lane.routes.lock().unwrap() = lanes
@@ -776,7 +826,9 @@ fn provider_registry_with_early(lanes: &[&LoopbackProvider], early: bool) -> Arc
                     parallel_tool_calls: Default::default(),
                     early_tool_start: if early {
                         model_protocol::provider_config::EarlyToolStartMode::Enabled
-                    } else { Default::default() },
+                    } else {
+                        Default::default()
+                    },
                 },
             )]),
         },
@@ -1090,8 +1142,19 @@ impl ReviewedTurn {
         hold_resolution: bool,
         hold_producer_until_a: bool,
     ) -> Self {
-        Self::produce_with_optional_for_owner(services, root, producer, reviewer, before_b,
-            lose_commit_response, optional, hold_resolution, hold_producer_until_a, "recovery-operator").await
+        Self::produce_with_optional_for_owner(
+            services,
+            root,
+            producer,
+            reviewer,
+            before_b,
+            lose_commit_response,
+            optional,
+            hold_resolution,
+            hold_producer_until_a,
+            "recovery-operator",
+        )
+        .await
     }
 
     async fn produce_with_optional_for_owner(
@@ -1370,15 +1433,27 @@ impl ReviewedTurn {
             )
             .await;
         let read_request = reviewer.next().await;
-        let read_message = read_request.body["messages"].as_array().into_iter().flatten().rev()
-            .find(|message| message["role"] == "tool"
-                && message["tool_call_id"] == "recovery-review-result");
+        let read_message = read_request.body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .find(|message| {
+                message["role"] == "tool" && message["tool_call_id"] == "recovery-review-result"
+            });
         let read_wire_metadata = recovery_evidence_result_metadata(read_message);
         let read_store = &services.topology.runtime_event_store;
-        let read_calls = services.physical_calls.lock().unwrap().iter()
-            .filter(|call| call.tool_use_id == "recovery-review-result"
-                && call.tool_name == "evidence_retrieve")
-            .cloned().collect::<Vec<_>>();
+        let read_calls = services
+            .physical_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| {
+                call.tool_use_id == "recovery-review-result"
+                    && call.tool_name == "evidence_retrieve"
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         let mut read_acquisition_runs = Vec::new();
         let mut read_originals = Vec::new();
         for call in read_calls.iter().take(4) {
@@ -1388,32 +1463,53 @@ impl ReviewedTurn {
             );
             let primary_lookup_failed = primary_lookup.is_err();
             let primary = primary_lookup.ok().flatten();
-            let index_address = primary.as_ref().and_then(|primary| {
-                let seal = &primary.payload["read_acquisition_v1"];
-                Some((seal["index_stream"].as_str()?.to_string(), seal["index_key"].as_str()?.to_string()))
-            }).or_else(|| {
-                let parent = call.parent_execution.as_ref()?;
-                Some((format!("execution-agent-receipts:{}:{}:{}", parent.execution_id, parent.node_id, call.attempt?),
-                    format!("agent-tool-receipt:{}", call.idempotency_key)))
-            });
-            let index_lookup = index_address.as_ref().map(|(stream, key)|
-                read_store.event_by_idempotency_key(stream, key));
+            let index_address = primary
+                .as_ref()
+                .and_then(|primary| {
+                    let seal = &primary.payload["read_acquisition_v1"];
+                    Some((
+                        seal["index_stream"].as_str()?.to_string(),
+                        seal["index_key"].as_str()?.to_string(),
+                    ))
+                })
+                .or_else(|| {
+                    let parent = call.parent_execution.as_ref()?;
+                    Some((
+                        format!(
+                            "execution-agent-receipts:{}:{}:{}",
+                            parent.execution_id, parent.node_id, call.attempt?
+                        ),
+                        format!("agent-tool-receipt:{}", call.idempotency_key),
+                    ))
+                });
+            let index_lookup = index_address
+                .as_ref()
+                .map(|(stream, key)| read_store.event_by_idempotency_key(stream, key));
             let index_lookup_failed = index_lookup.as_ref().is_some_and(Result::is_err);
             let index = index_lookup.and_then(Result::ok).flatten();
-            if let Some(run) = primary.as_ref().and_then(|primary|
-                primary.payload["read_acquisition_v1"]["step"]["run_ref"].as_str()) {
+            if let Some(run) = primary.as_ref().and_then(|primary| {
+                primary.payload["read_acquisition_v1"]["step"]["run_ref"].as_str()
+            }) {
                 read_acquisition_runs.push(run.to_string());
             }
             let packet = call.parent_execution.as_ref().and_then(|parent| {
-                let graph = runtime.graph_state_store().load(&parent.execution_id).ok()?;
+                let graph = runtime
+                    .graph_state_store()
+                    .load(&parent.execution_id)
+                    .ok()?;
                 let node = graph.nodes.iter().find(|node| node.id == parent.node_id)?;
-                let packet = serde_json::from_str::<harness_contract::agent::AgentTaskPacket>(&node.payload_ref).ok()?;
-                Some(json!({"graph_id":packet.graph_id(), "node_id":packet.node_id(),
+                let packet = serde_json::from_str::<harness_contract::agent::AgentTaskPacket>(
+                    &node.payload_ref,
+                )
+                .ok()?;
+                Some(
+                    json!({"graph_id":packet.graph_id(), "node_id":packet.node_id(),
                     "run_id":packet.run_id(), "attempt":packet.attempt,
                     "execution_identity":packet.assignment.execution_identity,
                     "tool_allowed":packet.allowed_tools.contains(&call.tool_name),
                     "tool_bound":packet.binding.as_ref().is_some_and(|binding|
-                        binding.tool_contract_refs.contains(&call.tool_name))}))
+                        binding.tool_contract_refs.contains(&call.tool_name))}),
+                )
             });
             read_originals.push(json!({
                 "call_id":call.tool_use_id, "idempotency_key":call.idempotency_key,
@@ -1425,41 +1521,56 @@ impl ReviewedTurn {
             }));
         }
         let delivery_lookup = read_store.latest_for_stream_kind(
-            &format!("session:{session_id}"), "context.model_input_observed");
+            &format!("session:{session_id}"),
+            "context.model_input_observed",
+        );
         let delivery_lookup_failed = delivery_lookup.is_err();
         let delivery = delivery_lookup.ok().flatten();
-        let delivery_matches_call = delivery.as_ref().is_some_and(|event|
+        let delivery_matches_call = delivery.as_ref().is_some_and(|event| {
             event.payload["tool_invocation_id"] == "recovery-review-result"
-                && event.payload["session_id"] == session_id);
-        let delivery_matches_original_primary = delivery.as_ref().is_some_and(|event|
-            read_originals.iter().any(|original| original["primary"]["event_id"].is_string()
-                && original["primary"]["event_id"] == event.payload["acquisition_event_id"]
-                && original["index"]["event_id"] == event.payload["index_event_id"]));
-        let task_contents = result_refs.iter().map(|reference| {
-            let Some(artifact) = submitted.0.artifacts.get(reference) else {
-                return json!({"logical_ref":reference,"logical_mapping_missing":true});
-            };
-            let selector = &artifact.content_ref;
-            let metadata = runtime.artifact_store().resolve(selector);
-            json!({"logical_ref":reference,"content_ref":selector,
+                && event.payload["session_id"] == session_id
+        });
+        let delivery_matches_original_primary = delivery.as_ref().is_some_and(|event| {
+            read_originals.iter().any(|original| {
+                original["primary"]["event_id"].is_string()
+                    && original["primary"]["event_id"] == event.payload["acquisition_event_id"]
+                    && original["index"]["event_id"] == event.payload["index_event_id"]
+            })
+        });
+        let task_contents = result_refs
+            .iter()
+            .map(|reference| {
+                let Some(artifact) = submitted.0.artifacts.get(reference) else {
+                    return json!({"logical_ref":reference,"logical_mapping_missing":true});
+                };
+                let selector = &artifact.content_ref;
+                let metadata = runtime.artifact_store().resolve(selector);
+                json!({"logical_ref":reference,"content_ref":selector,
                 "metadata_lookup_failed":metadata.is_err(), "content":metadata.ok()})
-        }).collect::<Vec<_>>();
-        eprintln!("recovery_result_read_metadata {}", json!({
-            "capture_phase":"pre_task_review_provider_guard", "session_id":session_id,
-            "task_ref":task_ref,"program_id":program_id,
-            "capture_commit_cursor":read_store.current_commit_cursor(),
-            "wire_tool_result":read_wire_metadata, "task_contents":task_contents,
-            "recorded_call_count":read_calls.len(), "captured_call_limit":4,
-            "originals":read_originals,"delivery_lookup_failed":delivery_lookup_failed,
-            "delivery_lookup":"latest_native_at_pre_review_guard_not_exhaustive",
-            "delivery_matches_call":delivery_matches_call,
-            "delivery_matches_original_primary_index":delivery_matches_original_primary,
-            "latest_delivery_call_id":delivery.as_ref().map(|event| &event.payload["tool_invocation_id"]),
-            "delivery":delivery.as_ref().filter(|_| delivery_matches_call).map(|event| json!({
-                "event":recovery_read_event_metadata(event), "material":event.payload,
-            })),
-        }));
-        eprintln!("recovery188 scripted_tool lane={} id=recovery-task-review name=task_review", reviewer.marker);
+            })
+            .collect::<Vec<_>>();
+        eprintln!(
+            "recovery_result_read_metadata {}",
+            json!({
+                "capture_phase":"pre_task_review_provider_guard", "session_id":session_id,
+                "task_ref":task_ref,"program_id":program_id,
+                "capture_commit_cursor":read_store.current_commit_cursor(),
+                "wire_tool_result":read_wire_metadata, "task_contents":task_contents,
+                "recorded_call_count":read_calls.len(), "captured_call_limit":4,
+                "originals":read_originals,"delivery_lookup_failed":delivery_lookup_failed,
+                "delivery_lookup":"latest_native_at_pre_review_guard_not_exhaustive",
+                "delivery_matches_call":delivery_matches_call,
+                "delivery_matches_original_primary_index":delivery_matches_original_primary,
+                "latest_delivery_call_id":delivery.as_ref().map(|event| &event.payload["tool_invocation_id"]),
+                "delivery":delivery.as_ref().filter(|_| delivery_matches_call).map(|event| json!({
+                    "event":recovery_read_event_metadata(event), "material":event.payload,
+                })),
+            })
+        );
+        eprintln!(
+            "recovery188 scripted_tool lane={} id=recovery-task-review name=task_review",
+            reviewer.marker
+        );
         read_request.reply.send(json!({"role":"assistant", "content":null,
             "tool_calls":[{"index":0,"id":"recovery-task-review","type":"function","function":{
                 "name":"task_review","arguments":json!({
@@ -1476,17 +1587,31 @@ impl ReviewedTurn {
         let review_outcome = {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
             loop {
-                let found = ["tool.invocation.completed", "tool.invocation.failed", "tool.invocation.denied"]
-                    .into_iter()
-                    .filter_map(|kind| services.topology.runtime_event_store
-                        .events_for_root_execution_kind(&graph_id, kind, None, 64).ok())
-                    .flatten()
-                    .find(|event| event.payload["tool_call_id"] == "recovery-task-review");
+                let found = [
+                    "tool.invocation.completed",
+                    "tool.invocation.failed",
+                    "tool.invocation.denied",
+                ]
+                .into_iter()
+                .filter_map(|kind| {
+                    services
+                        .topology
+                        .runtime_event_store
+                        .events_for_root_execution_kind(&graph_id, kind, None, 64)
+                        .ok()
+                })
+                .flatten()
+                .find(|event| event.payload["tool_call_id"] == "recovery-task-review");
                 if let Some(event) = found {
-                    let selector = event.payload["runtime_raw_content_v1"]["selector"].as_str()
+                    let selector = event.payload["runtime_raw_content_v1"]["selector"]
+                        .as_str()
                         .expect("review outcome must retain its original raw content");
                     let artifact = runtime.artifact_store().resolve(selector).unwrap();
-                    let bytes = runtime.artifact_store().read(&artifact, &artifact.visibility_scope, None).await.unwrap();
+                    let bytes = runtime
+                        .artifact_store()
+                        .read(&artifact, &artifact.visibility_scope, None)
+                        .await
+                        .unwrap();
                     break Some(Value::String(String::from_utf8(bytes).unwrap()));
                 }
                 if std::time::Instant::now() >= deadline {
@@ -1558,19 +1683,31 @@ impl ReviewedTurn {
             })
         };
         let review_code = observation.as_ref().and_then(|value| {
-            value["error"]["code"].as_str().or_else(|| value["code"].as_str())
+            value["error"]["code"]
+                .as_str()
+                .or_else(|| value["code"].as_str())
         });
         let review_reason = observation.as_ref().and_then(|value| {
-            value["error"]["message"].as_str()
+            value["error"]["message"]
+                .as_str()
                 .or_else(|| value["error"].as_str())
                 .or_else(|| value["reason"].as_str())
         });
-        let review_event = ["tool.invocation.completed", "tool.invocation.failed", "tool.invocation.denied"]
-            .into_iter()
-            .filter_map(|kind| services.topology.runtime_event_store
-                .events_for_root_execution_kind(&graph_id, kind, None, 64).ok())
-            .flatten()
-            .find(|event| event.payload["tool_call_id"] == "recovery-task-review");
+        let review_event = [
+            "tool.invocation.completed",
+            "tool.invocation.failed",
+            "tool.invocation.denied",
+        ]
+        .into_iter()
+        .filter_map(|kind| {
+            services
+                .topology
+                .runtime_event_store
+                .events_for_root_execution_kind(&graph_id, kind, None, 64)
+                .ok()
+        })
+        .flatten()
+        .find(|event| event.payload["tool_call_id"] == "recovery-task-review");
         eprintln!(
             "recovery_task_review_result {}",
             json!({
@@ -1602,7 +1739,11 @@ impl ReviewedTurn {
                 "revision":observation.as_ref().and_then(|value| value["revision"].as_u64()),
             })
         );
-        assert!(review_code.is_none() && review_reason.is_none(), "TaskReview refused: {:?}", redact(review_reason.or(review_result.as_deref())));
+        assert!(
+            review_code.is_none() && review_reason.is_none(),
+            "TaskReview refused: {:?}",
+            redact(review_reason.or(review_result.as_deref()))
+        );
         durable_turn_until(
             services,
             &graph_id,
@@ -2177,14 +2318,18 @@ impl ReviewedTurn {
         assert!(writes[0].parent_execution.is_some());
         assert!(writes[0].attempt.is_some());
         let review_events = review_events(&services.topology.runtime_event_store, &program_id);
-        let mut review_kinds = review_events.iter().map(|event| {
-            let envelope: harness_contract::agent_action::AgentActionEnvelope = serde_json::from_value(event.payload["envelope"].clone()).unwrap();
-            match envelope.action {
-                harness_contract::agent_action::AgentAction::TaskReview(_) => "task",
-                harness_contract::agent_action::AgentAction::ObjectiveReview(_) => "objective",
-                _ => panic!("unexpected review action"),
-            }
-        }).collect::<Vec<_>>();
+        let mut review_kinds = review_events
+            .iter()
+            .map(|event| {
+                let envelope: harness_contract::agent_action::AgentActionEnvelope =
+                    serde_json::from_value(event.payload["envelope"].clone()).unwrap();
+                match envelope.action {
+                    harness_contract::agent_action::AgentAction::TaskReview(_) => "task",
+                    harness_contract::agent_action::AgentAction::ObjectiveReview(_) => "objective",
+                    _ => panic!("unexpected review action"),
+                }
+            })
+            .collect::<Vec<_>>();
         review_kinds.sort_unstable();
         assert_eq!(review_kinds, ["objective", "task"]);
         assert_eq!(
@@ -2279,7 +2424,9 @@ async fn assert_delegated_control_primary(
         .iter()
         .filter(|node| node.kind == harness_contract::execution_graph::ExecutionNodeKind::AgentTask)
         .collect::<Vec<_>>();
-    assert!(matches!(nodes.as_slice(), [node] if node.kind == harness_contract::execution_graph::ExecutionNodeKind::AgentTask));
+    assert!(
+        matches!(nodes.as_slice(), [node] if node.kind == harness_contract::execution_graph::ExecutionNodeKind::AgentTask)
+    );
     let node = nodes[0];
     let attempt = producer.recovery_cursor.node_attempts[&node.id];
     let parent = json!({"execution_id":producer.id,"node_id":node.id});
@@ -2339,13 +2486,16 @@ pub(super) async fn durable_turn_until<T>(
         }
         Err(error) => {
             let retained = services.topology.preserve_failed_test_namespace();
-            eprintln!("recovery188 retained_namespace={}", json!({
-                "schema":retained, "status":if retained.is_some() {"Retained"} else {"Unavailable"},
-                "owner":"candidate test runner; explicit external evidence collection then schema cleanup",
-                "owner_pid":std::process::id(), "graph_id":graph_id, "program_id":program_id,
-                "scope":"only this failed fixture namespace", "phase":phase,
-                "cleanup":retained.map(|schema| format!("After the owning test process has exited and external evidence is saved, run on its isolated COWD_TEST_POSTGRES_URL database: DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;")),
-            }));
+            eprintln!(
+                "recovery188 retained_namespace={}",
+                json!({
+                    "schema":retained, "status":if retained.is_some() {"Retained"} else {"Unavailable"},
+                    "owner":"candidate test runner; explicit external evidence collection then schema cleanup",
+                    "owner_pid":std::process::id(), "graph_id":graph_id, "program_id":program_id,
+                    "scope":"only this failed fixture namespace", "phase":phase,
+                    "cleanup":retained.map(|schema| format!("After the owning test process has exited and external evidence is saved, run on its isolated COWD_TEST_POSTGRES_URL database: DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;")),
+                })
+            );
             // Failure evidence needs an explicit directory; without it the
             // diagnostic only says `Unavailable` and the retained namespace is
             // the only clue. Give the failed fixture its own temp evidence dir.
@@ -2361,9 +2511,13 @@ pub(super) async fn durable_turn_until<T>(
             }
             let program_stream = format!("agentic-program:{program_id}");
             let goal_stream = format!("goal:goal:{graph_id}");
-            let sources = [graph_id, program_stream.as_str(), goal_stream.as_str()]
-                .map(|stream_id| runtime::failure_evidence::FailureEvidenceSource {
-                    stream_id, after_sequence:0, through_sequence:u64::MAX,
+            let sources =
+                [graph_id, program_stream.as_str(), goal_stream.as_str()].map(|stream_id| {
+                    runtime::failure_evidence::FailureEvidenceSource {
+                        stream_id,
+                        after_sequence: 0,
+                        through_sequence: u64::MAX,
+                    }
                 });
             if let Ok(program) = services
                 .runtime
@@ -2374,9 +2528,7 @@ pub(super) async fn durable_turn_until<T>(
                 let pending: Vec<serde_json::Value> = program
                     .tasks
                     .values()
-                    .filter(|task| {
-                        task.status != runtime::AgenticTaskStatus::Withdrawn
-                    })
+                    .filter(|task| task.status != runtime::AgenticTaskStatus::Withdrawn)
                     .map(|task| {
                         serde_json::json!({
                             "task": task.task_id,
@@ -2388,7 +2540,8 @@ pub(super) async fn durable_turn_until<T>(
                 eprintln!("recovery188 pending_tasks={}", serde_json::json!(pending));
             }
             let diagnostic = runtime::failure_evidence::collect_failure_evidence(
-                &services.topology.runtime_event_store, &sources,
+                &services.topology.runtime_event_store,
+                &sources,
                 "durable business oracle did not converge within 120 seconds",
             );
             eprintln!("recovery188 failure_diagnostic={diagnostic}");
@@ -2397,23 +2550,36 @@ pub(super) async fn durable_turn_until<T>(
     }
 }
 
-
 #[tokio::test]
 async fn r1_failure_evidence_pg_unavailable_preserves_only_failed_namespace() {
     for preserve in [false, true] {
         let root = fixture_root();
         let workspace = root.path().join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
-        let topology = SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace).unwrap();
+        let topology =
+            SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace)
+                .unwrap();
         let executor = topology.postgres_executor.clone();
-        let schema: String = executor.checkout_online_read().unwrap()
-            .query_one("SELECT current_schema()", &[]).unwrap().get(0);
-        assert!(schema.starts_with("cowdtest_") && schema.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'));
+        let schema: String = executor
+            .checkout_online_read()
+            .unwrap()
+            .query_one("SELECT current_schema()", &[])
+            .unwrap()
+            .get(0);
+        assert!(
+            schema.starts_with("cowdtest_")
+                && schema
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        );
         let report = runtime::failure_evidence::collect_failure_evidence(
             &topology.runtime_event_store,
             &[runtime::failure_evidence::FailureEvidenceSource {
-                stream_id:"agent:fixture", after_sequence:0, through_sequence:u64::MAX,
-            }], "controlled fixture failure",
+                stream_id: "agent:fixture",
+                after_sequence: 0,
+                through_sequence: u64::MAX,
+            }],
+            "controlled fixture failure",
         );
         assert_eq!(report["status"], "ArchivedDiagnostic");
         let archive = std::path::Path::new(report["ref"].as_str().unwrap());
@@ -2422,15 +2588,24 @@ async fn r1_failure_evidence_pg_unavailable_preserves_only_failed_namespace() {
         assert_eq!(captured["events_read"], 0);
         std::fs::remove_file(archive).unwrap();
         if preserve {
-            assert_eq!(topology.preserve_failed_test_namespace(), Some(schema.as_str()));
+            assert_eq!(
+                topology.preserve_failed_test_namespace(),
+                Some(schema.as_str())
+            );
         }
         drop(topology);
         let mut connection = executor.checkout_online_read().unwrap();
-        let exists: bool = connection.query_one(
-            "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", &[&schema],
-        ).unwrap().get(0);
+        let exists: bool = connection
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)",
+                &[&schema],
+            )
+            .unwrap()
+            .get(0);
         if exists {
-            connection.batch_execute(&format!("DROP SCHEMA \"{schema}\" CASCADE")).unwrap();
+            connection
+                .batch_execute(&format!("DROP SCHEMA \"{schema}\" CASCADE"))
+                .unwrap();
         }
         assert_eq!(exists, preserve);
     }
@@ -2647,14 +2822,18 @@ impl ReviewedTurn {
             .filter(|call| call.tool_use_id == "recovery-write")
             .cloned()
             .collect::<Vec<_>>();
-        let [original_write] = original_write_calls.as_slice() else { panic!("expected the original physical write exactly once") };
+        let [original_write] = original_write_calls.as_slice() else {
+            panic!("expected the original physical write exactly once")
+        };
         let writes = receipt_owner::original_receipts(
             &services.topology.runtime_event_store,
             original_write,
         )
         .unwrap();
         assert_eq!(writes, self.effect_receipts);
-        assert!(matches!(writes.as_slice(), [receipt] if receipt.payload["idempotency_key"] == original_write.idempotency_key));
+        assert!(
+            matches!(writes.as_slice(), [receipt] if receipt.payload["idempotency_key"] == original_write.idempotency_key)
+        );
         let optional_calls = self
             .physical_calls
             .lock()
@@ -2682,7 +2861,9 @@ impl ReviewedTurn {
                     && event.payload["terminal_id"] == self.terminal_id
             })
             .collect::<Vec<_>>();
-        let [terminal] = terminals.as_slice() else { panic!("expected the original terminal exactly once") };
+        let [terminal] = terminals.as_slice() else {
+            panic!("expected the original terminal exactly once")
+        };
         assert_eq!(terminal.commit_cursor, original.commit_cursor);
         let verdict = &terminal.payload["objective_verdict"];
         assert_eq!(verdict["program_id"], self.program_id);
@@ -2771,7 +2952,9 @@ impl ReviewedTurn {
             .iter()
             .filter(|message| message.stable_message_id == terminal.message_id)
             .collect::<Vec<_>>();
-        assert!(matches!(stable.as_slice(), [message] if message.stable_message_id == terminal.message_id));
+        assert!(
+            matches!(stable.as_slice(), [message] if message.stable_message_id == terminal.message_id)
+        );
         let transcript = payload.transcript.unwrap();
         assert!(!transcript.is_empty());
         let mut seen_sequences = std::collections::BTreeSet::new();
@@ -2786,7 +2969,9 @@ impl ReviewedTurn {
                 .iter()
                 .filter(|message| message.stable_message_id == stable_id)
                 .collect::<Vec<_>>();
-            assert!(matches!(actual.as_slice(), [message] if message.stable_message_id == stable_id));
+            assert!(
+                matches!(actual.as_slice(), [message] if message.stable_message_id == stable_id)
+            );
             assert!(seen_sequences.insert(actual[0].sequence));
             assert_eq!(actual[0].role, expected.role);
             let mut actual_body: Value = serde_json::from_str(&actual[0].content_json).unwrap();
@@ -3026,7 +3211,9 @@ async fn r1_normal_business_chain_reaches_real_session() {
     // draining write, no service rebuild, no lost ACK and no reordered
     // stream here: those are the X layer and they have their own cases.
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("off,runtime::runtime_event_reactor=warn,runtime::execution_core::services=warn")
+        .with_env_filter(
+            "off,runtime::runtime_event_reactor=warn,runtime::execution_core::services=warn",
+        )
         .with_ansi(false)
         .with_writer(std::io::stderr)
         .try_init();
@@ -3152,7 +3339,6 @@ async fn r1_normal_business_chain_reaches_real_session() {
     }
 }
 
-
 #[tokio::test]
 async fn n1_b_reviewed_file_reaches_real_session_without_recovery_faults() {
     let root = fixture_root();
@@ -3215,48 +3401,112 @@ async fn real_independently_reviewed_satisfied_a_survives_postgres_adapter_resta
     let mut reviewer = LoopbackProvider::start("reviewer").await;
     let providers = provider_registry(&[&provider, &producer, &reviewer]);
     let topology = SelectedStorageTopology::compose_for_test(
-        &root.path().join("home"), &root.path().join("workspace"),
-    ).unwrap();
+        &root.path().join("home"),
+        &root.path().join("workspace"),
+    )
+    .unwrap();
     let services = RecoveryServices::start(root.path(), topology, providers.clone()).await;
     let mut turn = ReviewedTurn::produce_with_optional_for_owner_and_report(
-        &services, &mut provider, &mut producer, &mut reviewer,
-        false, false, None, false, true, "recovery-operator",
+        &services,
+        &mut provider,
+        &mut producer,
+        &mut reviewer,
+        false,
+        false,
+        None,
+        false,
+        true,
+        "recovery-operator",
         "Source-backed findings for independent review",
-    ).await;
-    let (terminal, _) = drive_final_until(&mut provider, &mut turn.observer.observed).await.unwrap();
+    )
+    .await;
+    let (terminal, _) = drive_final_until(&mut provider, &mut turn.observer.observed)
+        .await
+        .unwrap();
     turn.observer.bind().unwrap();
     turn.assert_materialized(&services, &terminal).await;
-    assert_eq!(turn.goal.completion, harness_contract::goal::GoalCompletion::Satisfied);
+    assert_eq!(
+        turn.goal.completion,
+        harness_contract::goal::GoalCompletion::Satisfied
+    );
     assert_eq!(turn.program.status, runtime::AgenticProgramStatus::Verified);
     assert!(!turn.goal.reviews.is_empty());
-    assert!(turn.goal.reviews.iter().all(|review| review.verification.as_ref()
+    assert!(turn.goal.reviews.iter().all(|review| review
+        .verification
+        .as_ref()
         .is_some_and(|proof| !proof.reads.is_empty())));
-    let delivered = turn.program.tasks.values().find(|task|
-        task.status == runtime::AgenticTaskStatus::Accepted).unwrap();
+    let delivered = turn
+        .program
+        .tasks
+        .values()
+        .find(|task| task.status == runtime::AgenticTaskStatus::Accepted)
+        .unwrap();
     assert_ne!(delivered.claimant, delivered.reviewed_by);
     assert!(!delivered.evidence_refs.is_empty());
-    assert!(turn.program.tasks.values().all(|task| task.active_attempts.is_empty()));
-    let selector = turn.program.artifacts[&delivered.artifact_refs[0]].content_ref.clone();
+    assert!(turn
+        .program
+        .tasks
+        .values()
+        .all(|task| task.active_attempts.is_empty()));
+    let selector = turn.program.artifacts[&delivered.artifact_refs[0]]
+        .content_ref
+        .clone();
     let scope = format!("session:{}", turn.session_id);
     let artifact = services.topology.artifact_store.resolve(&selector).unwrap();
-    assert_eq!(services.topology.artifact_store.read(&artifact, &scope, None).await.unwrap(),
-        b"Source-backed findings for independent review");
+    assert_eq!(
+        services
+            .topology
+            .artifact_store
+            .read(&artifact, &scope, None)
+            .await
+            .unwrap(),
+        b"Source-backed findings for independent review"
+    );
     let stream = format!("agentic-program:{}", turn.program.program_id);
-    let before = services.topology.runtime_event_store.list_stream(&stream).unwrap();
+    let before = services
+        .topology
+        .runtime_event_store
+        .list_stream(&stream)
+        .unwrap();
     let goal = turn.goal.clone();
     let rebuilt = restart_services(root.path(), services, providers).await;
-    assert_eq!(rebuilt.runtime.runtime_services().goal_store().get(&goal.id).unwrap().unwrap(), goal);
-    assert_eq!(rebuilt.topology.runtime_event_store.list_stream(&stream).unwrap(), before);
+    assert_eq!(
+        rebuilt
+            .runtime
+            .runtime_services()
+            .goal_store()
+            .get(&goal.id)
+            .unwrap()
+            .unwrap(),
+        goal
+    );
+    assert_eq!(
+        rebuilt
+            .topology
+            .runtime_event_store
+            .list_stream(&stream)
+            .unwrap(),
+        before
+    );
     let artifact = rebuilt.topology.artifact_store.resolve(&selector).unwrap();
-    assert_eq!(rebuilt.topology.artifact_store.read(&artifact, &scope, None).await.unwrap(),
-        b"Source-backed findings for independent review");
+    assert_eq!(
+        rebuilt
+            .topology
+            .artifact_store
+            .read(&artifact, &scope, None)
+            .await
+            .unwrap(),
+        b"Source-backed findings for independent review"
+    );
     let _lease = rebuilt.stop().await;
 }
 
 #[tokio::test]
 async fn r1_terminal_recovery_satisfied_a_reaches_real_session() {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter("off,runtime::runtime_event_reactor=warn,runtime::execution_core::services=warn")
+        .with_env_filter(
+            "off,runtime::runtime_event_reactor=warn,runtime::execution_core::services=warn",
+        )
         .with_ansi(false)
         .with_writer(std::io::stderr)
         .try_init();
@@ -3612,7 +3862,11 @@ async fn terminal_transaction_rollback_case(source_race: bool) {
     if let Some(source) = &raced_source {
         assert!(error.message.contains(source), "{error:?}");
     } else {
-        assert_eq!(error.class, runtime::execution_core::graph::TerminalAppendFailureClass::Storage, "{error:?}");
+        assert_eq!(
+            error.class,
+            runtime::execution_core::graph::TerminalAppendFailureClass::Storage,
+            "{error:?}"
+        );
         assert!(error.message.contains("storage failure"), "{error:?}");
     }
     runtime.shutdown_execution().await;
@@ -4757,7 +5011,8 @@ impl RecoveryServices {
     }
 
     async fn stop(self) -> crate::selected_storage::DetachedTestPostgresRestartLease {
-        self.stop_with_original_failure_export(None, None).await
+        self.stop_with_original_failure_export(None, None)
+            .await
             .unwrap_or_else(|error| panic!("original Gateway stop unresolved: {error}"))
     }
 
@@ -4886,19 +5141,33 @@ impl RecoveryServices {
             if let Some((session_id, turn, graph, model)) = original {
                 let failure = match &shutdown {
                     Ok(Err(error)) => error.as_str(),
-                    Err(panic) => panic.downcast_ref::<String>().map(String::as_str)
-                        .or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("non-string cleanup panic"),
+                    Err(panic) => panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("non-string cleanup panic"),
                     Ok(Ok(())) => unreachable!(),
                 };
                 let route_facts = json!({"cleanup_stage":cleanup_stage, "first_execution_report":first_execution_report, "shutdown_execution_report":execution_report});
                 let export = std::panic::AssertUnwindSafe(c_export_original_failure(
-                    &services, &physical_calls, &session_id, &turn, graph, &model, failure,
-                    "original Session control before cleanup", "original Goal before cleanup", None, Some(route_facts)
-                )).catch_unwind().await;
+                    &services,
+                    &physical_calls,
+                    &session_id,
+                    &turn,
+                    graph,
+                    &model,
+                    failure,
+                    "original Session control before cleanup",
+                    "original Goal before cleanup",
+                    None,
+                    Some(route_facts),
+                ))
+                .catch_unwind()
+                .await;
                 match export {
                     Err(_) => eprintln!("original cleanup failure export panicked"),
                     Ok(Err(error)) => eprintln!("original cleanup failure export failed: {error}"),
-                    Ok(Ok(())) => {},
+                    Ok(Ok(())) => {}
                 }
             }
             match shutdown {
@@ -5003,9 +5272,12 @@ async fn n3_structured_recovery_case(point: runtime::task::StructuredTaskFaultPo
     if let Some(schema) = topology.preserve_failed_test_namespace() {
         eprintln!("n3 original recovery evidence schema={schema}");
     }
-    let services =
-        RecoveryServices::start_with_single_provider_slot(root.as_path(), topology, providers.clone())
-            .await;
+    let services = RecoveryServices::start_with_single_provider_slot(
+        root.as_path(),
+        topology,
+        providers.clone(),
+    )
+    .await;
     let session_id = format!("structured-recovery:{}", uuid::Uuid::new_v4());
     let mut session_request =
         EnsureSessionRequest::new(&session_id, Some("test-model".into()), SessionSource::Tui);
@@ -5157,7 +5429,8 @@ async fn n3_structured_recovery_case(point: runtime::task::StructuredTaskFaultPo
     let topology = lease.rebuild().unwrap();
     drop(lease);
     let services =
-        RecoveryServices::start_with_single_provider_slot(root.as_path(), topology, providers).await;
+        RecoveryServices::start_with_single_provider_slot(root.as_path(), topology, providers)
+            .await;
     if point != runtime::task::StructuredTaskFaultPoint::BeforeTaskResultProjection {
         n3_reply_under_single_provider_lease(&mut provider, &services).await;
     }
@@ -5581,8 +5854,14 @@ async fn r1_restart_fixture_separate_adapter_does_not_receive_writer_doorbell() 
 // Only original local Team metadata is applied; no paid model or external tool.
 #[test]
 fn round437_original_six_team_batch_crosses_host_to_next_node_on_default_stack() {
-    let threads = crate::gateway_capacity::configure_runtime_threads(&runtime::GatewayCapacityConfig::default()).unwrap();
-    eprintln!("round437 shared_runtime workers={} stack_bytes={}", threads.workers, threads.stack_bytes);
+    let threads = crate::gateway_capacity::configure_runtime_threads(
+        &runtime::GatewayCapacityConfig::default(),
+    )
+    .unwrap();
+    eprintln!(
+        "round437 shared_runtime workers={} stack_bytes={}",
+        threads.workers, threads.stack_bytes
+    );
     crate::SHARED_RT.block_on(async {
     use crate::services::session_service::activation::{EnsureSessionRequest, SessionSource};
     let root = fixture_root().keep();
@@ -5709,7 +5988,9 @@ async fn collaboration_admission_and_final_evidence_gate_body() {
             })
             .collect::<Vec<_>>();
         let input = serde_json::json!({"actions": actions});
-        provider.tool("gate-six-team-batch", "agent_action_batch", input, None).await;
+        provider
+            .tool("gate-six-team-batch", "agent_action_batch", input, None)
+            .await;
         provider.wait_for_tool_result("gate-six-team-batch").await;
         let program = services
             .runtime
@@ -5738,7 +6019,6 @@ async fn collaboration_admission_and_final_evidence_gate_body() {
         drop(provider);
         drop(services.stop().await);
     }
-
 }
 
 // Component-level reproduction of the *observed action shape* of round601:
@@ -5752,18 +6032,26 @@ async fn r604_two_team_four_invite_then_model_continuation() {
     let mut provider = LoopbackProvider::start("root").await;
     let providers = provider_registry(&[&provider]);
     let topology = SelectedStorageTopology::compose_for_test(
-        &root.path().join("home"), &root.path().join("workspace"),
-    ).unwrap();
+        &root.path().join("home"),
+        &root.path().join("workspace"),
+    )
+    .unwrap();
     let services = RecoveryServices::start(root.path(), topology, providers).await;
     let session_id = format!("r604:{}", uuid::Uuid::new_v4());
     use crate::services::session_service::activation::{EnsureSessionRequest, SessionSource};
-    let mut request = EnsureSessionRequest::new(&session_id, Some("test-model".into()), SessionSource::Tui);
+    let mut request =
+        EnsureSessionRequest::new(&session_id, Some("test-model".into()), SessionSource::Tui);
     request.owner_principal_id = Some("r604-local-replay".into());
     services.session.create_user_session(request).await.unwrap();
-    let admission = services.session.admit_input(harness_contract::turn::SessionInputEnvelope::text(
-        &session_id, harness_contract::turn::InputSourceKind::Tui,
-        "Create two teams, each with two independent reviewers, to examine the workspace.",
-    )).await.unwrap();
+    let admission = services
+        .session
+        .admit_input(harness_contract::turn::SessionInputEnvelope::text(
+            &session_id,
+            harness_contract::turn::InputSourceKind::Tui,
+            "Create two teams, each with two independent reviewers, to examine the workspace.",
+        ))
+        .await
+        .unwrap();
     let program_id = harness_contract::agent_action::program_id_for_objective(
         &harness_contract::agent_action::root_objective_id(&session_id, &admission.turn_id),
     );
@@ -5772,9 +6060,18 @@ async fn r604_two_team_four_invite_then_model_continuation() {
         {"tool":"team_create","input":{"name":"R604 team B","mission":"Read workspace evidence B"}}
     ]}), None).await;
     provider.wait_for_tool_result("r604-teams").await;
-    let program = services.runtime.runtime_services().agent_action_service().project(&program_id).unwrap();
+    let program = services
+        .runtime
+        .runtime_services()
+        .agent_action_service()
+        .project(&program_id)
+        .unwrap();
     let teams = program.teams.keys().cloned().collect::<Vec<_>>();
-    let mut team_names = program.teams.values().map(|team| team.name.as_str()).collect::<Vec<_>>();
+    let mut team_names = program
+        .teams
+        .values()
+        .map(|team| team.name.as_str())
+        .collect::<Vec<_>>();
     team_names.sort_unstable();
     assert_eq!(team_names, ["R604 team A", "R604 team B"]);
     let actions = (0..4).map(|index| json!({"tool":"agent_invite","input":{
@@ -5782,13 +6079,43 @@ async fn r604_two_team_four_invite_then_model_continuation() {
         "mission":format!("Independently inspect evidence for lane {index}"),
         "required_capabilities":["read","search"], "execution_requirements":[], "expertise_hints":[]
     }})).collect::<Vec<_>>();
-    provider.tool("r604-invites", "agent_action_batch", json!({"actions":actions}), None).await;
+    provider
+        .tool(
+            "r604-invites",
+            "agent_action_batch",
+            json!({"actions":actions}),
+            None,
+        )
+        .await;
     provider.wait_for_tool_result("r604-invites").await;
-    let program = services.runtime.runtime_services().agent_action_service().project(&program_id).unwrap();
-    let mut roles = program.agents.values().map(|agent| agent.role.clone()).collect::<Vec<_>>();
+    let program = services
+        .runtime
+        .runtime_services()
+        .agent_action_service()
+        .project(&program_id)
+        .unwrap();
+    let mut roles = program
+        .agents
+        .values()
+        .map(|agent| agent.role.clone())
+        .collect::<Vec<_>>();
     roles.sort_unstable();
-    assert_eq!(roles, (0..4).map(|index| format!("Reviewer {index}")).collect::<Vec<_>>(), "all invitations must really be admitted");
-    services.runtime.runtime_services().cancel_execution_tree(&admission.execution_graph_id, "r604 local reproduction complete").await.unwrap();
+    assert_eq!(
+        roles,
+        (0..4)
+            .map(|index| format!("Reviewer {index}"))
+            .collect::<Vec<_>>(),
+        "all invitations must really be admitted"
+    );
+    services
+        .runtime
+        .runtime_services()
+        .cancel_execution_tree(
+            &admission.execution_graph_id,
+            "r604 local reproduction complete",
+        )
+        .await
+        .unwrap();
     assert_eq!(services.supervisor.health().forced_aborts, 0);
     drop(provider);
     services.stop().await;
@@ -5837,13 +6164,24 @@ async fn b_scope_refusal_and_independent_read_reach_original_gateway_provider() 
     impl Drop for Restore {
         fn drop(&mut self) {
             for (key, value) in &self.0 {
-                if let Some(value) = value { std::env::set_var(key, value); }
-                else { std::env::remove_var(key); }
+                if let Some(value) = value {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
             }
         }
     }
-    let keys = ["COWD_EVAL_HARNESS", "COWD_EVAL_CORPUS_ID", "COWD_MODEL_TEMPERATURE"];
-    let _restore = Restore(keys.into_iter().map(|key| (key, std::env::var_os(key))).collect());
+    let keys = [
+        "COWD_EVAL_HARNESS",
+        "COWD_EVAL_CORPUS_ID",
+        "COWD_MODEL_TEMPERATURE",
+    ];
+    let _restore = Restore(
+        keys.into_iter()
+            .map(|key| (key, std::env::var_os(key)))
+            .collect(),
+    );
     std::env::set_var("COWD_EVAL_HARNESS", "1");
     std::env::set_var("COWD_EVAL_CORPUS_ID", "live-scenarios-v1");
     std::env::set_var("COWD_MODEL_TEMPERATURE", "0");
@@ -5854,7 +6192,8 @@ async fn b_scope_refusal_and_independent_read_reach_original_gateway_provider() 
     std::fs::write(workspace.join("outside.txt"), "must not be read").unwrap();
     let mut provider = LoopbackProvider::start("root").await;
     let providers = provider_registry(&[&provider]);
-    let topology = SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace).unwrap();
+    let topology =
+        SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace).unwrap();
     let services = RecoveryServices::start(root.path(), topology, providers).await;
     let runtime = services.runtime.runtime_services();
     let session = format!("b-scope-ingress:{}", uuid::Uuid::new_v4());
@@ -5917,23 +6256,49 @@ async fn b_scope_refusal_and_independent_read_reach_original_gateway_provider() 
         assert!(undispatched.iter().all(|call| call["call_id"] != "b-scope-allowed"));
         next.reply.send(json!({"role":"assistant","content":"scope fixture content"})).unwrap();
     }).catch_unwind().await;
-    if let Some((request_id, turn, graph)) = identity.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    if let Some((request_id, turn, graph)) =
+        identity.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    {
         let active = services.runtime.stop_accepting_for_recovery();
         if let Ok(Some(input)) = services.session.runtime_input(&request_id).await {
-            let _ = services.session.cancel_input(&session,
-                harness_contract::turn::SessionInputId::from_string(input.input_id.to_string()),
-                "local scope fixture complete").await;
+            let _ = services
+                .session
+                .cancel_input(
+                    &session,
+                    harness_contract::turn::SessionInputId::from_string(input.input_id.to_string()),
+                    "local scope fixture complete",
+                )
+                .await;
         }
-        let _ = services.session.cancel_active_execution(&session, &turn, &graph, "local scope fixture complete");
-        let _ = runtime.cancel_execution_tree(&graph, "local scope fixture complete").await;
-        let drain = services.runtime.wait_for_active_turns(active.len(), Duration::from_secs(30)).await;
-        assert!(drain.remaining_turn_ids.is_empty(), "original Session turn must drain");
+        let _ = services.session.cancel_active_execution(
+            &session,
+            &turn,
+            &graph,
+            "local scope fixture complete",
+        );
+        let _ = runtime
+            .cancel_execution_tree(&graph, "local scope fixture complete")
+            .await;
+        let drain = services
+            .runtime
+            .wait_for_active_turns(active.len(), Duration::from_secs(30))
+            .await;
+        assert!(
+            drain.remaining_turn_ids.is_empty(),
+            "original Session turn must drain"
+        );
     }
     drop(runtime);
     drop(provider);
-    let cleanup = std::panic::AssertUnwindSafe(services.stop()).catch_unwind().await;
-    if let Err(panic) = run { std::panic::resume_unwind(panic); }
-    if let Err(panic) = cleanup { std::panic::resume_unwind(panic); }
+    let cleanup = std::panic::AssertUnwindSafe(services.stop())
+        .catch_unwind()
+        .await;
+    if let Err(panic) = run {
+        std::panic::resume_unwind(panic);
+    }
+    if let Err(panic) = cleanup {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5945,13 +6310,24 @@ async fn original_host_orchestrated_search_novelty_and_unknown() {
     impl Drop for Restore {
         fn drop(&mut self) {
             for (key, value) in &self.0 {
-                if let Some(value) = value { std::env::set_var(key, value); }
-                else { std::env::remove_var(key); }
+                if let Some(value) = value {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
             }
         }
     }
-    let keys = ["COWD_EVAL_HARNESS", "COWD_EVAL_CORPUS_ID", "COWD_MODEL_TEMPERATURE"];
-    let _restore = Restore(keys.into_iter().map(|key| (key, std::env::var_os(key))).collect());
+    let keys = [
+        "COWD_EVAL_HARNESS",
+        "COWD_EVAL_CORPUS_ID",
+        "COWD_MODEL_TEMPERATURE",
+    ];
+    let _restore = Restore(
+        keys.into_iter()
+            .map(|key| (key, std::env::var_os(key)))
+            .collect(),
+    );
     std::env::set_var("COWD_EVAL_HARNESS", "1");
     std::env::set_var("COWD_EVAL_CORPUS_ID", "live-scenarios-v1");
     std::env::set_var("COWD_MODEL_TEMPERATURE", "0");
@@ -5963,7 +6339,8 @@ async fn original_host_orchestrated_search_novelty_and_unknown() {
     std::fs::write(workspace.join("docs/a.txt"), "alpha document").unwrap();
     let mut provider = LoopbackProvider::start("root").await;
     let providers = provider_registry(&[&provider]);
-    let topology = SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace).unwrap();
+    let topology =
+        SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace).unwrap();
     let services = RecoveryServices::start(root.path(), topology, providers).await;
     let runtime = services.runtime.runtime_services();
     let session = format!("b-scope-ingress:{}", uuid::Uuid::new_v4());
@@ -6038,67 +6415,123 @@ async fn original_host_orchestrated_search_novelty_and_unknown() {
         next.reply.send(json!({"role":"assistant","content":"alpha"})).unwrap();
     }).catch_unwind().await;
     let drain = std::panic::AssertUnwindSafe(async {
-    if let Some((request_id, turn, graph)) = identity.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        let active = services.runtime.stop_accepting_for_recovery();
-        if let Ok(Some(input)) = services.session.runtime_input(&request_id).await {
-            let _ = services.session.cancel_input(&session,
-                harness_contract::turn::SessionInputId::from_string(input.input_id.to_string()),
-                "local scope fixture complete").await;
+        if let Some((request_id, turn, graph)) =
+            identity.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        {
+            let active = services.runtime.stop_accepting_for_recovery();
+            if let Ok(Some(input)) = services.session.runtime_input(&request_id).await {
+                let _ = services
+                    .session
+                    .cancel_input(
+                        &session,
+                        harness_contract::turn::SessionInputId::from_string(
+                            input.input_id.to_string(),
+                        ),
+                        "local scope fixture complete",
+                    )
+                    .await;
+            }
+            let _ = services.session.cancel_active_execution(
+                &session,
+                &turn,
+                &graph,
+                "local scope fixture complete",
+            );
+            let _ = runtime
+                .cancel_execution_tree(&graph, "local scope fixture complete")
+                .await;
+            let drain = services
+                .runtime
+                .wait_for_active_turns(active.len(), Duration::from_secs(30))
+                .await;
+            assert!(
+                drain.remaining_turn_ids.is_empty(),
+                "original Session turn must drain"
+            );
         }
-        let _ = services.session.cancel_active_execution(&session, &turn, &graph, "local scope fixture complete");
-        let _ = runtime.cancel_execution_tree(&graph, "local scope fixture complete").await;
-        let drain = services.runtime.wait_for_active_turns(active.len(), Duration::from_secs(30)).await;
-        assert!(drain.remaining_turn_ids.is_empty(), "original Session turn must drain");
-    }
-    }).catch_unwind().await;
+    })
+    .catch_unwind()
+    .await;
     drop(runtime);
     drop(provider);
-    let cleanup = std::panic::AssertUnwindSafe(services.stop()).catch_unwind().await;
-    if let Err(panic) = run { std::panic::resume_unwind(panic); }
-    if let Err(panic) = drain { std::panic::resume_unwind(panic); }
-    if let Err(panic) = cleanup { std::panic::resume_unwind(panic); }
+    let cleanup = std::panic::AssertUnwindSafe(services.stop())
+        .catch_unwind()
+        .await;
+    if let Err(panic) = run {
+        std::panic::resume_unwind(panic);
+    }
+    if let Err(panic) = drain {
+        std::panic::resume_unwind(panic);
+    }
+    if let Err(panic) = cleanup {
+        std::panic::resume_unwind(panic);
+    }
 }
-
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "run alone in an isolated process with an exclusive Session PG fixture"]
 async fn grep_samecall_original_ingress_receipt_wire_and_projection() {
     use sha2::{Digest, Sha256};
-    for mode in ["direct", "batch", "child_call", "child_batch", "child_search_batch", "count", "filenames", "page", "truncated"] {
-    use crate::services::session_service::activation::{EnsureSessionRequest, SessionSource};
-    use futures::FutureExt;
-    struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            for (key, value) in &self.0 {
-                if let Some(value) = value { std::env::set_var(key, value); }
-                else { std::env::remove_var(key); }
+    for mode in [
+        "direct",
+        "batch",
+        "child_call",
+        "child_batch",
+        "child_search_batch",
+        "count",
+        "filenames",
+        "page",
+        "truncated",
+    ] {
+        use crate::services::session_service::activation::{EnsureSessionRequest, SessionSource};
+        use futures::FutureExt;
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (key, value) in &self.0 {
+                    if let Some(value) = value {
+                        std::env::set_var(key, value);
+                    } else {
+                        std::env::remove_var(key);
+                    }
+                }
             }
         }
-    }
-    let keys = ["COWD_EVAL_HARNESS", "COWD_EVAL_CORPUS_ID", "COWD_MODEL_TEMPERATURE"];
-    let _restore = Restore(keys.into_iter().map(|key| (key, std::env::var_os(key))).collect());
-    std::env::set_var("COWD_EVAL_HARNESS", "1");
-    std::env::set_var("COWD_EVAL_CORPUS_ID", "live-scenarios-v1");
-    std::env::set_var("COWD_MODEL_TEMPERATURE", "0");
-    let root = fixture_root();
-    let workspace = root.path().join("workspace");
-    std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::write(workspace.join("target.txt"), "alpha\nbeta\n").unwrap();
-    std::fs::create_dir_all(workspace.join("docs")).unwrap();
-    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
-        std::fs::write(workspace.join("docs").join(name), "alpha\nbeta\n").unwrap();
-    }
-    let long_body = (0..5000).map(|i| format!("row {i:05}: original bytes exceed provider presentation capacity\n")).collect::<String>();
-    std::fs::write(workspace.join("long.txt"), &long_body).unwrap();
-    let mut provider = LoopbackProvider::start("root").await;
-    let providers = provider_registry(&[&provider]);
-    let topology = SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace).unwrap();
-    let services = RecoveryServices::start(root.path(), topology, providers).await;
-    let runtime = services.runtime.runtime_services();
-    let session = format!("b-scope-ingress:{}", uuid::Uuid::new_v4());
-    let identity = std::sync::Mutex::new(None::<(String, String, String)>);
-    let run = std::panic::AssertUnwindSafe(async {
+        let keys = [
+            "COWD_EVAL_HARNESS",
+            "COWD_EVAL_CORPUS_ID",
+            "COWD_MODEL_TEMPERATURE",
+        ];
+        let _restore = Restore(
+            keys.into_iter()
+                .map(|key| (key, std::env::var_os(key)))
+                .collect(),
+        );
+        std::env::set_var("COWD_EVAL_HARNESS", "1");
+        std::env::set_var("COWD_EVAL_CORPUS_ID", "live-scenarios-v1");
+        std::env::set_var("COWD_MODEL_TEMPERATURE", "0");
+        let root = fixture_root();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("target.txt"), "alpha\nbeta\n").unwrap();
+        std::fs::create_dir_all(workspace.join("docs")).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+            std::fs::write(workspace.join("docs").join(name), "alpha\nbeta\n").unwrap();
+        }
+        let long_body = (0..5000)
+            .map(|i| format!("row {i:05}: original bytes exceed provider presentation capacity\n"))
+            .collect::<String>();
+        std::fs::write(workspace.join("long.txt"), &long_body).unwrap();
+        let mut provider = LoopbackProvider::start("root").await;
+        let providers = provider_registry(&[&provider]);
+        let topology =
+            SelectedStorageTopology::compose_for_test(&root.path().join("home"), &workspace)
+                .unwrap();
+        let services = RecoveryServices::start(root.path(), topology, providers).await;
+        let runtime = services.runtime.runtime_services();
+        let session = format!("b-scope-ingress:{}", uuid::Uuid::new_v4());
+        let identity = std::sync::Mutex::new(None::<(String, String, String)>);
+        let run = std::panic::AssertUnwindSafe(async {
         let mut request = EnsureSessionRequest::new(&session, Some(provider.model.clone()), SessionSource::Tui);
         request.owner_principal_id = Some("b-scope-local-fixture".into());
         services.session.create_user_session(request).await.unwrap();
@@ -6206,37 +6639,73 @@ async fn grep_samecall_original_ingress_receipt_wire_and_projection() {
         assert_eq!(reads.len(), expected, "{mode}: {page:?}");
         assert!(reads.iter().all(|read| read.body_delivered));
     }).catch_unwind().await;
-    let drain = std::panic::AssertUnwindSafe(async {
-    if let Some((request_id, turn, graph)) = identity.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        let active = services.runtime.stop_accepting_for_recovery();
-        if let Ok(Some(input)) = services.session.runtime_input(&request_id).await {
-            let _ = services.session.cancel_input(&session,
-                harness_contract::turn::SessionInputId::from_string(input.input_id.to_string()),
-                "local scope fixture complete").await;
+        let drain = std::panic::AssertUnwindSafe(async {
+            if let Some((request_id, turn, graph)) =
+                identity.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            {
+                let active = services.runtime.stop_accepting_for_recovery();
+                if let Ok(Some(input)) = services.session.runtime_input(&request_id).await {
+                    let _ = services
+                        .session
+                        .cancel_input(
+                            &session,
+                            harness_contract::turn::SessionInputId::from_string(
+                                input.input_id.to_string(),
+                            ),
+                            "local scope fixture complete",
+                        )
+                        .await;
+                }
+                let _ = services.session.cancel_active_execution(
+                    &session,
+                    &turn,
+                    &graph,
+                    "local scope fixture complete",
+                );
+                let _ = runtime
+                    .cancel_execution_tree(&graph, "local scope fixture complete")
+                    .await;
+                let drain = services
+                    .runtime
+                    .wait_for_active_turns(active.len(), Duration::from_secs(30))
+                    .await;
+                assert!(
+                    drain.remaining_turn_ids.is_empty(),
+                    "original Session turn must drain"
+                );
+            }
+        })
+        .catch_unwind()
+        .await;
+        drop(runtime);
+        drop(provider);
+        let cleanup = std::panic::AssertUnwindSafe(services.stop())
+            .catch_unwind()
+            .await;
+        if let Err(panic) = run {
+            std::panic::resume_unwind(panic);
         }
-        let _ = services.session.cancel_active_execution(&session, &turn, &graph, "local scope fixture complete");
-        let _ = runtime.cancel_execution_tree(&graph, "local scope fixture complete").await;
-        let drain = services.runtime.wait_for_active_turns(active.len(), Duration::from_secs(30)).await;
-        assert!(drain.remaining_turn_ids.is_empty(), "original Session turn must drain");
-    }
-    }).catch_unwind().await;
-    drop(runtime);
-    drop(provider);
-    let cleanup = std::panic::AssertUnwindSafe(services.stop()).catch_unwind().await;
-    if let Err(panic) = run { std::panic::resume_unwind(panic); }
-    if let Err(panic) = drain { std::panic::resume_unwind(panic); }
-    if let Err(panic) = cleanup { std::panic::resume_unwind(panic); }
+        if let Err(panic) = drain {
+            std::panic::resume_unwind(panic);
+        }
+        if let Err(panic) = cleanup {
+            std::panic::resume_unwind(panic);
+        }
     }
 }
 
 // Metadata-only fallback for either a missing private directory or a failed
 // private write. It never prints request/response bodies or raw error text.
 fn c_bounded_original_failure_summary(
-    services: &runtime::RuntimeServices, session: &str, turn: &str, root: Option<&String>,
+    services: &runtime::RuntimeServices,
+    session: &str,
+    turn: &str,
+    root: Option<&String>,
 ) -> Value {
     let reader = services.event_reader();
     let program = harness_contract::agent_action::program_id_for_objective(
-        &harness_contract::agent_action::root_objective_id(session, turn));
+        &harness_contract::agent_action::root_objective_id(session, turn),
+    );
     let program_stream = format!("agentic-program:{program}");
     let records = reader.all_events(100_001);
     let mut facts = Vec::new();
@@ -6247,19 +6716,28 @@ fn c_bounded_original_failure_summary(
         ordered.sort_by_key(|event| (event.commit_cursor, event.transaction_index));
         for event in ordered {
             let same_scope = event.stream_id == program_stream
-        || root.is_some_and(|root| event.stream_id == *root)
-        || event.refs.iter().any(|reference|
-            (reference.kind == "turn" && reference.id == turn)
-            || (reference.kind == "execution_graph" && root == Some(&reference.id)))
-        || event.activity_binding().is_some_and(|activity|
-            activity.session_id == session && activity.turn_id == turn);
-            let call_id = event.payload["tool_use_id"].as_str()
-        .or_else(|| event.payload["outcome"]["tool_use_id"].as_str())
-        .or_else(|| event.payload["request"]["tool_use_id"].as_str());
-            let plan_matches = event.payload["tasks"].as_array().is_some_and(|tasks|
-        tasks.iter().any(|task| task["tool_call_id"].as_str() == Some("c-ingress-team")));
-            if !same_scope { continue; }
-            let has_error = !event.payload["error"].is_null() || !event.payload["outcome"]["error"].is_null();
+                || root.is_some_and(|root| event.stream_id == *root)
+                || event.refs.iter().any(|reference| {
+                    (reference.kind == "turn" && reference.id == turn)
+                        || (reference.kind == "execution_graph" && root == Some(&reference.id))
+                })
+                || event.activity_binding().is_some_and(|activity| {
+                    activity.session_id == session && activity.turn_id == turn
+                });
+            let call_id = event.payload["tool_use_id"]
+                .as_str()
+                .or_else(|| event.payload["outcome"]["tool_use_id"].as_str())
+                .or_else(|| event.payload["request"]["tool_use_id"].as_str());
+            let plan_matches = event.payload["tasks"].as_array().is_some_and(|tasks| {
+                tasks
+                    .iter()
+                    .any(|task| task["tool_call_id"].as_str() == Some("c-ingress-team"))
+            });
+            if !same_scope {
+                continue;
+            }
+            let has_error =
+                !event.payload["error"].is_null() || !event.payload["outcome"]["error"].is_null();
             let kind = match event.kind.as_str() {
                 "agentic.action_applied" => "agentic.action_applied",
                 "execution.call.refused" => "execution.call.refused",
@@ -6271,23 +6749,34 @@ fn c_bounded_original_failure_summary(
                 _ => "other",
             };
             let status = match event.status.as_deref() {
-                Some("failed") => "failed", Some("error") => "error", Some("refused") => "refused",
-                Some("rejected") => "rejected", Some("completed") => "completed",
-                Some("applied") => "applied", Some("executed") => "executed",
-                Some("running") => "running", _ => "other_or_absent",
+                Some("failed") => "failed",
+                Some("error") => "error",
+                Some("refused") => "refused",
+                Some("rejected") => "rejected",
+                Some("completed") => "completed",
+                Some("applied") => "applied",
+                Some("executed") => "executed",
+                Some("running") => "running",
+                _ => "other_or_absent",
             };
             let fact = json!({"sequence":event.sequence,"kind":kind,"status":status,
                 "cursor":event.commit_cursor,
                 "call":if call_id == Some("c-ingress-team") || plan_matches { Some("c-ingress-team") } else { None },
                 "error_present":has_error});
-            if first_failure.is_none() && (has_error || event.status.as_deref().is_some_and(|status|
-        matches!(status, "failed" | "error" | "refused" | "rejected"))) {
-        first_failure = Some(fact.clone());
+            if first_failure.is_none()
+                && (has_error
+                    || event.status.as_deref().is_some_and(|status| {
+                        matches!(status, "failed" | "error" | "refused" | "rejected")
+                    }))
+            {
+                first_failure = Some(fact.clone());
             }
             if (call_id == Some("c-ingress-team") || plan_matches) && team_events.len() < 16 {
-        team_events.push(fact.clone());
+                team_events.push(fact.clone());
             }
-            if facts.len() < 64 { facts.push(fact); }
+            if facts.len() < 64 {
+                facts.push(fact);
+            }
         }
     }
     json!({"session_id":session,"turn_id":turn,"root_graph_id":root,
@@ -6302,91 +6791,144 @@ fn c_bounded_original_failure_summary(
 async fn c_export_original_failure(
     services: &runtime::RuntimeServices,
     calls: &std::sync::Mutex<Vec<PhysicalCall>>,
-    session: &str, turn: &str, root: Option<String>, model: &str,
-    failure: &str, turn_control: &str, goal_source: &str, root_task: Option<&str>,
+    session: &str,
+    turn: &str,
+    root: Option<String>,
+    model: &str,
+    failure: &str,
+    turn_control: &str,
+    goal_source: &str,
+    root_task: Option<&str>,
     route_facts: Option<Value>,
 ) -> Result<(), String> {
     // Read original facts before cleanup; no new observation or receipt is
     // written to Runtime. tmpfs is mandatory; never fall back to disk.
     #[cfg(target_os = "linux")]
-    let tmpfs_ok = std::fs::read_to_string("/proc/self/mountinfo").ok().is_some_and(|mounts| {
-        mounts.lines().filter_map(|line| line.split_once(" - ")).any(|(left, right)| {
-            left.split_whitespace().nth(4) == Some("/dev/shm")
-                && right.split_whitespace().next() == Some("tmpfs")
-        })
-    });
+    let tmpfs_ok = std::fs::read_to_string("/proc/self/mountinfo")
+        .ok()
+        .is_some_and(|mounts| {
+            mounts
+                .lines()
+                .filter_map(|line| line.split_once(" - "))
+                .any(|(left, right)| {
+                    left.split_whitespace().nth(4) == Some("/dev/shm")
+                        && right.split_whitespace().next() == Some("tmpfs")
+                })
+        });
     #[cfg(not(target_os = "linux"))]
     let tmpfs_ok = false;
     // The PG owner deliberately puts compile TMPDIR on the data disk. It
     // separately provides an owned, mode-0700 tmpfs evidence directory.
     let private_parent = std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR")
-        .map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     #[cfg(target_os = "linux")]
     let private_parent_ok = {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let metadata = std::fs::symlink_metadata(&private_parent);
         let own_uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
         let on_tmpfs = std::process::Command::new("stat")
-            .args(["-f", "-c", "%T"]).arg(&private_parent).output()
+            .args(["-f", "-c", "%T"])
+            .arg(&private_parent)
+            .output()
             .is_ok_and(|output| output.status.success() && output.stdout == b"tmpfs\n");
-        on_tmpfs && private_parent.canonicalize().is_ok()
-            && metadata.is_ok_and(|m| m.file_type().is_dir()
-                && m.permissions().mode() & 0o777 == 0o700 && Some(m.uid()) == own_uid)
+        on_tmpfs
+            && private_parent.canonicalize().is_ok()
+            && metadata.is_ok_and(|m| {
+                m.file_type().is_dir()
+                    && m.permissions().mode() & 0o777 == 0o700
+                    && Some(m.uid()) == own_uid
+            })
     };
     #[cfg(not(target_os = "linux"))]
     let private_parent_ok = false;
     let directory = if tmpfs_ok && private_parent_ok {
-        tempfile::Builder::new().prefix("cowd-delegated-evidence-")
-            .tempdir_in(&private_parent).and_then(|dir| {
-                #[cfg(unix)] {
+        tempfile::Builder::new()
+            .prefix("cowd-delegated-evidence-")
+            .tempdir_in(&private_parent)
+            .and_then(|dir| {
+                #[cfg(unix)]
+                {
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
                 }
                 Ok(dir)
             })
     } else {
-        Err(std::io::Error::new(std::io::ErrorKind::Other, "verified private tmpfs unavailable"))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            "verified private tmpfs unavailable",
+        ))
     };
     match directory {
         Ok(directory) => {
             let reader = services.event_reader();
             let root = root.clone();
             let program = harness_contract::agent_action::program_id_for_objective(
-                &harness_contract::agent_action::root_objective_id(session, turn));
+                &harness_contract::agent_action::root_objective_id(session, turn),
+            );
             let program_stream = format!("agentic-program:{program}");
             let mut program_events = reader.list_stream(&program_stream);
             if let Ok(events) = &mut program_events {
                 events.sort_by_key(|event| (event.commit_cursor, event.transaction_index));
             }
             let mut graph_ids = std::collections::BTreeSet::new();
-            if let Some(root) = root.as_ref() { graph_ids.insert(root.clone()); }
+            if let Some(root) = root.as_ref() {
+                graph_ids.insert(root.clone());
+            }
             if let Ok(events) = &program_events {
                 for event in events {
-                    if let Some(id) = event.payload["envelope"]["action"]["input"]["execution_id"].as_str() {
+                    if let Some(id) =
+                        event.payload["envelope"]["action"]["input"]["execution_id"].as_str()
+                    {
                         graph_ids.insert(id.to_string());
                     }
                 }
             }
-            let graphs = graph_ids.iter().map(|id| {
-                let graph = services.graph_state_store().load(id).map_err(|error| error.to_string());
-                json!({"graph_id":id,"graph":graph.as_ref().ok(),"error":graph.as_ref().err()})
-            }).collect::<Vec<_>>();
+            let graphs = graph_ids
+                .iter()
+                .map(|id| {
+                    let graph = services
+                        .graph_state_store()
+                        .load(id)
+                        .map_err(|error| error.to_string());
+                    json!({"graph_id":id,"graph":graph.as_ref().ok(),"error":graph.as_ref().err()})
+                })
+                .collect::<Vec<_>>();
             let all = reader.all_events(100_001);
             if failure == "P0 pre-shutdown original evidence" {
-                program_events.as_ref().map_err(|error| format!("original Program events unavailable: {error}"))?;
-                let events = all.as_ref().map_err(|error| format!("original events unavailable: {error}"))?;
-                if events.len() >= 100_001 { return Err("original events may be truncated".into()); }
+                program_events
+                    .as_ref()
+                    .map_err(|error| format!("original Program events unavailable: {error}"))?;
+                let events = all
+                    .as_ref()
+                    .map_err(|error| format!("original events unavailable: {error}"))?;
+                if events.len() >= 100_001 {
+                    return Err("original events may be truncated".into());
+                }
             }
-            let mut matching = all.as_ref().ok().map(|events| events.iter().filter(|event| {
-                event.stream_id == program_stream
-                    || event.stream_id == format!("session:{session}")
-                    || root.as_ref().is_some_and(|root| event.stream_id == format!("goal:goal:{root}"))
-                    || (event.kind.starts_with("goal.") && event.payload["session_id"].as_str() == Some(session))
-                    || graph_ids.contains(&event.stream_id)
-                    || event.refs.iter().any(|reference| graph_ids.contains(&reference.id))
-                    || event.activity_binding().is_some_and(|activity|
-                        activity.session_id == session && activity.turn_id == turn)
-            }).collect::<Vec<_>>());
+            let mut matching = all.as_ref().ok().map(|events| {
+                events
+                    .iter()
+                    .filter(|event| {
+                        event.stream_id == program_stream
+                            || event.stream_id == format!("session:{session}")
+                            || root
+                                .as_ref()
+                                .is_some_and(|root| event.stream_id == format!("goal:goal:{root}"))
+                            || (event.kind.starts_with("goal.")
+                                && event.payload["session_id"].as_str() == Some(session))
+                            || graph_ids.contains(&event.stream_id)
+                            || event
+                                .refs
+                                .iter()
+                                .any(|reference| graph_ids.contains(&reference.id))
+                            || event.activity_binding().is_some_and(|activity| {
+                                activity.session_id == session && activity.turn_id == turn
+                            })
+                    })
+                    .collect::<Vec<_>>()
+            });
             if let Some(events) = &mut matching {
                 events.sort_by_key(|event| (event.commit_cursor, event.transaction_index));
             }
@@ -6400,38 +6942,75 @@ async fn c_export_original_failure(
             // that error instead of bypassing the owner or changing scope.
             let mut transcript_bodies = Vec::new();
             if let Some(events) = matching.as_ref() {
-                for (index, event) in events.iter().filter(|event| matches!(event.kind.as_str(), "execution.host.transcript" | "goal.observation")).enumerate() {
+                for (index, event) in events
+                    .iter()
+                    .filter(|event| {
+                        matches!(
+                            event.kind.as_str(),
+                            "execution.host.transcript" | "goal.observation"
+                        )
+                    })
+                    .enumerate()
+                {
                     let mut fact = json!({"event_id":event.event_id,"stream_id":event.stream_id,
                         "kind":event.kind,
                         "body_status":"unknown", "truncated":"unknown",
                         "association":"candidate from original event; owner and node binding require independent verification"});
-                    let pointer = if event.kind == "goal.observation" { "/observation_body/body/artifact" } else { "/body/body/artifact" };
+                    let pointer = if event.kind == "goal.observation" {
+                        "/observation_body/body/artifact"
+                    } else {
+                        "/body/body/artifact"
+                    };
                     match event.payload.pointer(pointer) {
                         None => {
-                            fact["error"] = json!("artifact reference missing or body inline; inspect original event");
-                        },
-                        Some(value) => match serde_json::from_value::<runtime::ArtifactRef>(value.clone()) {
-                            Err(error) => fact["error"] = json!(format!("invalid original ArtifactRef: {error}")),
-                            Ok(artifact) => {
-                                fact["artifact"] = json!(artifact);
-                                match services.artifact_store().read(&artifact, &format!("session:{session}"), None).await {
-                                    Err(error) => fact["error"] = json!(format!("ArtifactStore::read: {error}")),
-                                    Ok(bytes) => {
-                                        let name = format!("original-body-{index}.body");
-                                        let path = directory.path().join(&name);
-                                        #[cfg(unix)] use std::os::unix::fs::OpenOptionsExt;
-                                        use std::io::Write;
-                                        let write = (|| -> std::io::Result<()> {
-                                            let mut options = std::fs::OpenOptions::new();
-                                            options.write(true).create_new(true);
-                                            #[cfg(unix)] options.mode(0o600);
-                                            options.open(&path)?.write_all(&bytes)
-                                        })();
-                                        fact["bytes_read"] = json!(bytes.len());
-                                        fact["truncated"] = json!(false);
-                                        match write {
-                                            Ok(()) => { fact["body_status"] = json!("exported"); fact["file"] = json!(name); }
-                                            Err(error) => fact["error"] = json!(format!("private tmpfs write: {error}")),
+                            fact["error"] = json!(
+                                "artifact reference missing or body inline; inspect original event"
+                            );
+                        }
+                        Some(value) => {
+                            match serde_json::from_value::<runtime::ArtifactRef>(value.clone()) {
+                                Err(error) => {
+                                    fact["error"] =
+                                        json!(format!("invalid original ArtifactRef: {error}"))
+                                }
+                                Ok(artifact) => {
+                                    fact["artifact"] = json!(artifact);
+                                    match services
+                                        .artifact_store()
+                                        .read(&artifact, &format!("session:{session}"), None)
+                                        .await
+                                    {
+                                        Err(error) => {
+                                            fact["error"] =
+                                                json!(format!("ArtifactStore::read: {error}"))
+                                        }
+                                        Ok(bytes) => {
+                                            let name = format!("original-body-{index}.body");
+                                            let path = directory.path().join(&name);
+                                            use std::io::Write;
+                                            #[cfg(unix)]
+                                            use std::os::unix::fs::OpenOptionsExt;
+                                            let write = (|| -> std::io::Result<()> {
+                                                let mut options = std::fs::OpenOptions::new();
+                                                options.write(true).create_new(true);
+                                                #[cfg(unix)]
+                                                options.mode(0o600);
+                                                options.open(&path)?.write_all(&bytes)
+                                            })(
+                                            );
+                                            fact["bytes_read"] = json!(bytes.len());
+                                            fact["truncated"] = json!(false);
+                                            match write {
+                                                Ok(()) => {
+                                                    fact["body_status"] = json!("exported");
+                                                    fact["file"] = json!(name);
+                                                }
+                                                Err(error) => {
+                                                    fact["error"] = json!(format!(
+                                                        "private tmpfs write: {error}"
+                                                    ))
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -6478,19 +7057,24 @@ async fn c_export_original_failure(
                 "host_transcript_reader":"public ArtifactStore::read; committed_host_transcript verification is crate-private"
             });
             let path = directory.path().join("original-facts.json");
-            #[cfg(unix)] use std::os::unix::fs::OpenOptionsExt;
             use std::io::Write;
+            #[cfg(unix)]
+            use std::os::unix::fs::OpenOptionsExt;
             let write = (|| -> Result<(), String> {
                 let mut options = std::fs::OpenOptions::new();
                 options.write(true).create_new(true);
-                #[cfg(unix)] options.mode(0o600);
+                #[cfg(unix)]
+                options.mode(0o600);
                 let mut file = options.open(&path).map_err(|error| error.to_string())?;
                 let bytes = serde_json::to_vec_pretty(&data).map_err(|error| error.to_string())?;
                 file.write_all(&bytes).map_err(|error| error.to_string())
             })();
             let kept = directory.keep();
             match write {
-                Ok(()) => { eprintln!("private tmpfs original facts: {}", kept.display()); Ok(()) }
+                Ok(()) => {
+                    eprintln!("private tmpfs original facts: {}", kept.display());
+                    Ok(())
+                }
                 Err(error) => {
                     eprintln!("private tmpfs fact export failed at {}: {error}; bounded_original_summary={}",
                         kept.display(), c_bounded_original_failure_summary(services, session, turn, root.as_ref()));
@@ -6499,8 +7083,10 @@ async fn c_export_original_failure(
             }
         }
         Err(error) => {
-            eprintln!("private tmpfs fact export unavailable: {error}; bounded_original_summary={}",
-                c_bounded_original_failure_summary(services, session, turn, root.as_ref()));
+            eprintln!(
+                "private tmpfs fact export unavailable: {error}; bounded_original_summary={}",
+                c_bounded_original_failure_summary(services, session, turn, root.as_ref())
+            );
             Err(error.to_string())
         }
     }
@@ -6509,139 +7095,292 @@ async fn c_export_original_failure(
 // Correlate exact received wire bytes with original Session packed and Runtime
 // step facts. Missing, truncated or non-unique evidence fails closed.
 async fn c_route_owner(
-    services: &RecoveryServices, request: &ProviderRequest, session: &str,
-    turn: &str, root: &str, program: &str, task: Option<&str>,
+    services: &RecoveryServices,
+    request: &ProviderRequest,
+    session: &str,
+    turn: &str,
+    root: &str,
+    program: &str,
+    task: Option<&str>,
 ) -> Result<bool, String> {
-    let rows = services.topology.session_store.get_session_domain_events_by_kind_limited(
-        session, "context.provider_request_packed", 0, 10_001).await.map_err(|e| e.to_string())?;
-    if rows.len() >= 10_001 { return Err("packed Session events possibly truncated".into()); }
+    let rows = services
+        .topology
+        .session_store
+        .get_session_domain_events_by_kind_limited(
+            session,
+            "context.provider_request_packed",
+            0,
+            10_001,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    if rows.len() >= 10_001 {
+        return Err("packed Session events possibly truncated".into());
+    }
     let mut packed = Vec::new();
     for row in rows {
-        let event = session::SessionDomainEvent::from_session_event(&row).map_err(|e| e.to_string())?;
-        if event.session_id == session && event.payload["turn_id"] == turn
-            && event.payload["body_sha256"] == request.body_sha256 { packed.push(event); }
+        let event =
+            session::SessionDomainEvent::from_session_event(&row).map_err(|e| e.to_string())?;
+        if event.session_id == session
+            && event.payload["turn_id"] == turn
+            && event.payload["body_sha256"] == request.body_sha256
+        {
+            packed.push(event);
+        }
     }
-    if packed.len() != 1 { return Err(format!("packed wire match count {}", packed.len())); }
+    if packed.len() != 1 {
+        return Err(format!("packed wire match count {}", packed.len()));
+    }
     let payload = &packed[0].payload;
-    let step_id = payload.pointer("/step_render/step_id").and_then(Value::as_str).ok_or("packed step missing")?;
-    let execution = payload["execution_id"].as_str().ok_or("packed execution missing")?;
-    let events = services.runtime.runtime_services().event_reader().all_events(100_001)?;
-    if events.len() >= 100_001 { return Err("Runtime step events possibly truncated".into()); }
-    let steps = events.iter().filter(|event| event.kind == "model.step_bound"
-        && event.payload["identity"]["step_id"] == step_id).collect::<Vec<_>>();
-    if steps.len() != 1 { return Err(format!("step match count {}", steps.len())); }
-    let render_attempt = payload.pointer("/step_render/attempt_id").and_then(Value::as_str)
+    let step_id = payload
+        .pointer("/step_render/step_id")
+        .and_then(Value::as_str)
+        .ok_or("packed step missing")?;
+    let execution = payload["execution_id"]
+        .as_str()
+        .ok_or("packed execution missing")?;
+    let events = services
+        .runtime
+        .runtime_services()
+        .event_reader()
+        .all_events(100_001)?;
+    if events.len() >= 100_001 {
+        return Err("Runtime step events possibly truncated".into());
+    }
+    let steps = events
+        .iter()
+        .filter(|event| {
+            event.kind == "model.step_bound" && event.payload["identity"]["step_id"] == step_id
+        })
+        .collect::<Vec<_>>();
+    if steps.len() != 1 {
+        return Err(format!("step match count {}", steps.len()));
+    }
+    let render_attempt = payload
+        .pointer("/step_render/attempt_id")
+        .and_then(Value::as_str)
         .ok_or("packed provider attempt missing")?;
-    let render_catalog = payload.pointer("/step_render/catalog_digest").and_then(Value::as_str)
+    let render_catalog = payload
+        .pointer("/step_render/catalog_digest")
+        .and_then(Value::as_str)
         .ok_or("packed catalog missing")?;
     if steps[0].payload["provider_attempt"]["attempt_id"] != render_attempt
-        || steps[0].payload["catalog_digest"] != render_catalog {
+        || steps[0].payload["catalog_digest"] != render_catalog
+    {
         return Err("packed/step provider attempt or catalog mismatch".into());
     }
     let identity = &steps[0].payload["identity"];
-    if identity["session_id"] != session || identity["turn_id"] != turn || identity["execution_id"] != execution {
+    if identity["session_id"] != session
+        || identity["turn_id"] != turn
+        || identity["execution_id"] != execution
+    {
         return Err("packed/step session, turn or execution mismatch".into());
     }
-    if execution == root && identity["run_ref"].is_null() { return Ok(false); }
+    if execution == root && identity["run_ref"].is_null() {
+        return Ok(false);
+    }
     let task = task.ok_or("delegated request before Task is known")?;
-    let run_id = identity["run_ref"].as_str().ok_or("delegated run missing")?;
+    let run_id = identity["run_ref"]
+        .as_str()
+        .ok_or("delegated run missing")?;
     let runtime = services.runtime.runtime_services();
-    let runs = runtime.agent_runtime().list().into_iter().filter(|run| run.run_id == run_id && run.session_id == session).collect::<Vec<_>>();
-    if runs.len() != 1 { return Err(format!("original run match count {}", runs.len())); }
+    let runs = runtime
+        .agent_runtime()
+        .list()
+        .into_iter()
+        .filter(|run| run.run_id == run_id && run.session_id == session)
+        .collect::<Vec<_>>();
+    if runs.len() != 1 {
+        return Err(format!("original run match count {}", runs.len()));
+    }
     let run = &runs[0];
-    let binding = run.agentic_binding.as_ref().ok_or("run Program binding missing")?;
+    let binding = run
+        .agentic_binding
+        .as_ref()
+        .ok_or("run Program binding missing")?;
     let mode = match &binding.focus {
-        harness_contract::agent::AgenticExecutionFocus::TaskExecute { task_ref } if task_ref == task =>
-            harness_contract::agent_action::AgentAttemptMode::Execute,
-        harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref } if task_ref == task =>
-            harness_contract::agent_action::AgentAttemptMode::Review,
+        harness_contract::agent::AgenticExecutionFocus::TaskExecute { task_ref }
+            if task_ref == task =>
+        {
+            harness_contract::agent_action::AgentAttemptMode::Execute
+        }
+        harness_contract::agent::AgenticExecutionFocus::TaskReview { task_ref }
+            if task_ref == task =>
+        {
+            harness_contract::agent_action::AgentAttemptMode::Review
+        }
         _ => return Err("run Program/Task owner mismatch".into()),
     };
-    if binding.program_id != program { return Err("run Program owner mismatch".into()); }
+    if binding.program_id != program {
+        return Err("run Program owner mismatch".into());
+    }
     // Native Host step execution is the original run id, not the
     // AgentTask graph id. Verify the run's frozen physical coordinates.
     let run_identity = serde_json::to_value(&run.execution_identity).map_err(|e| e.to_string())?;
-    if execution != run_id || identity["task_ref"] != run.task_id
-        || run_identity["agent_run_id"] != run_id || run_identity["graph_id"] != run.graph_id
-        || run_identity["node_id"] != run.node_id || run_identity["turn_id"] != turn
-        || run_identity["session_id"] != session {
+    if execution != run_id
+        || identity["task_ref"] != run.task_id
+        || run_identity["agent_run_id"] != run_id
+        || run_identity["graph_id"] != run.graph_id
+        || run_identity["node_id"] != run.node_id
+        || run_identity["turn_id"] != turn
+        || run_identity["session_id"] != session
+    {
         return Err("step/run physical execution identity mismatch".into());
     }
-    let graph = runtime.graph_state_store().load(&run.graph_id).map_err(|e| e.to_string())?;
-    let node = graph.nodes.iter().find(|node| node.id == run.node_id).ok_or("AgentTask node missing")?;
-    let packet: harness_contract::agent::AgentTaskPacket = serde_json::from_str(&node.payload_ref).map_err(|e| e.to_string())?;
-    if packet.run_id() != run_id || packet.graph_id() != run.graph_id || packet.node_id() != run.node_id
-        || packet.session_id() != session || packet.attempt != run.attempt { return Err("run/packet physical identity mismatch".into()); }
-    let projection = runtime.agent_action_service().project(program).map_err(|e| e.to_string())?;
-    let active = projection.tasks.get(task).and_then(|task| task.active_attempts.get(&run.graph_id))
-        .is_some_and(|attempt| attempt.mode == mode
-            && attempt.agent_id == binding.agent_id && attempt.membership_id == binding.membership_id);
+    let graph = runtime
+        .graph_state_store()
+        .load(&run.graph_id)
+        .map_err(|e| e.to_string())?;
+    let node = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == run.node_id)
+        .ok_or("AgentTask node missing")?;
+    let packet: harness_contract::agent::AgentTaskPacket =
+        serde_json::from_str(&node.payload_ref).map_err(|e| e.to_string())?;
+    if packet.run_id() != run_id
+        || packet.graph_id() != run.graph_id
+        || packet.node_id() != run.node_id
+        || packet.session_id() != session
+        || packet.attempt != run.attempt
+    {
+        return Err("run/packet physical identity mismatch".into());
+    }
+    let projection = runtime
+        .agent_action_service()
+        .project(program)
+        .map_err(|e| e.to_string())?;
+    let active = projection
+        .tasks
+        .get(task)
+        .and_then(|task| task.active_attempts.get(&run.graph_id))
+        .is_some_and(|attempt| {
+            attempt.mode == mode
+                && attempt.agent_id == binding.agent_id
+                && attempt.membership_id == binding.membership_id
+        });
     if !active {
         // Only the original executor may finish its response after its own
         // submit removed it from active_attempts. Never route it as a reviewer
         // or use this historical evidence to authorize another action.
-        let has_submit_result = request.body["messages"].as_array().is_some_and(|messages|
-            messages.iter().any(|message| message["role"] == "tool" && message["tool_call_id"] == "d-original-submit"));
-        if mode != harness_contract::agent_action::AgentAttemptMode::Execute || !has_submit_result
-            || packet.agentic_binding.as_ref() != Some(binding) {
+        let has_submit_result = request.body["messages"].as_array().is_some_and(|messages| {
+            messages.iter().any(|message| {
+                message["role"] == "tool" && message["tool_call_id"] == "d-original-submit"
+            })
+        });
+        if mode != harness_contract::agent_action::AgentAttemptMode::Execute
+            || !has_submit_result
+            || packet.agentic_binding.as_ref() != Some(binding)
+        {
             return Err("Program original attempt owner mismatch".into());
         }
         let program_stream = format!("agentic-program:{program}");
         let mut dispatches = Vec::new();
         let mut submissions = Vec::new();
         for event in &events {
-            if event.stream_id != program_stream || event.kind != "agentic.action_applied" { continue; }
+            if event.stream_id != program_stream || event.kind != "agentic.action_applied" {
+                continue;
+            }
             let envelope = &event.payload["envelope"];
             let action = &envelope["action"];
             let input = &action["input"];
-            if action["kind"] == "task_attempt_dispatch" && input["task_ref"] == task
-                && input["execution_id"] == run.graph_id && input["mode"] == "execute"
-                && input["agent_ref"] == binding.agent_id && input["membership_id"] == binding.membership_id {
+            if action["kind"] == "task_attempt_dispatch"
+                && input["task_ref"] == task
+                && input["execution_id"] == run.graph_id
+                && input["mode"] == "execute"
+                && input["agent_ref"] == binding.agent_id
+                && input["membership_id"] == binding.membership_id
+            {
                 dispatches.push(event);
             }
-            if action["kind"] == "task_submit" && input["task_ref"] == task
-                && envelope["actor"]["program_id"] == program && envelope["actor"]["session_id"] == session
-                && envelope["actor"]["turn_id"] == turn && envelope["actor"]["execution_id"] == run.graph_id
-                && envelope["actor"]["agent_id"] == binding.agent_id {
+            if action["kind"] == "task_submit"
+                && input["task_ref"] == task
+                && envelope["actor"]["program_id"] == program
+                && envelope["actor"]["session_id"] == session
+                && envelope["actor"]["turn_id"] == turn
+                && envelope["actor"]["execution_id"] == run.graph_id
+                && envelope["actor"]["agent_id"] == binding.agent_id
+            {
                 submissions.push(event);
             }
         }
-        if dispatches.len() != 1 || submissions.len() != 1
+        if dispatches.len() != 1
+            || submissions.len() != 1
             || dispatches[0].commit_cursor >= submissions[0].commit_cursor
-            || submissions[0].commit_cursor >= steps[0].commit_cursor {
+            || submissions[0].commit_cursor >= steps[0].commit_cursor
+        {
             return Err("submitted original execution evidence missing or ambiguous".into());
         }
-        let action_key = submissions[0].payload["envelope"]["action_id"].as_str()
+        let action_key = submissions[0].payload["envelope"]["action_id"]
+            .as_str()
             .ok_or("submitted original action identity missing")?;
         let primary_stream = format!("execution-effect:{action_key}");
-        let index_stream = format!("execution-agent-receipts:{}:{}:{}", run.graph_id, run.node_id, run.attempt);
-        let primaries = events.iter().filter(|event| event.stream_id == primary_stream
-            && event.kind == "execution.effect.receipt" && event.payload["idempotency_key"] == action_key).collect::<Vec<_>>();
-        let indices = events.iter().filter(|event| event.stream_id == index_stream
-            && event.kind == "execution.agent_tool.receipt" && event.payload["idempotency_key"] == action_key).collect::<Vec<_>>();
-        if primaries.len() != 1 || indices.len() != 1 { return Err("submitted original receipt missing or ambiguous".into()); }
+        let index_stream = format!(
+            "execution-agent-receipts:{}:{}:{}",
+            run.graph_id, run.node_id, run.attempt
+        );
+        let primaries = events
+            .iter()
+            .filter(|event| {
+                event.stream_id == primary_stream
+                    && event.kind == "execution.effect.receipt"
+                    && event.payload["idempotency_key"] == action_key
+            })
+            .collect::<Vec<_>>();
+        let indices = events
+            .iter()
+            .filter(|event| {
+                event.stream_id == index_stream
+                    && event.kind == "execution.agent_tool.receipt"
+                    && event.payload["idempotency_key"] == action_key
+            })
+            .collect::<Vec<_>>();
+        if primaries.len() != 1 || indices.len() != 1 {
+            return Err("submitted original receipt missing or ambiguous".into());
+        }
         let (primary, index) = (primaries[0], indices[0]);
         let outcome = &primary.payload["outcome"];
-        let original_output = outcome["output"].as_str().ok_or("submitted original output missing")?;
-        let messages = request.body["messages"].as_array().ok_or("original provider messages missing")?;
-        let results = messages.iter().filter(|message| message["role"] == "tool"
-            && message["tool_call_id"] == "d-original-submit").collect::<Vec<_>>();
-        if results.len() != 1 || results[0]["content"].as_str() != Some(original_output)
-            || outcome["status"] != "executed" || !outcome["error"].is_null()
-            || outcome["tool_use_id"] != "d-original-submit" || outcome["tool_name"] != "task_submit"
+        let original_output = outcome["output"]
+            .as_str()
+            .ok_or("submitted original output missing")?;
+        let messages = request.body["messages"]
+            .as_array()
+            .ok_or("original provider messages missing")?;
+        let results = messages
+            .iter()
+            .filter(|message| {
+                message["role"] == "tool" && message["tool_call_id"] == "d-original-submit"
+            })
+            .collect::<Vec<_>>();
+        if results.len() != 1
+            || results[0]["content"].as_str() != Some(original_output)
+            || outcome["status"] != "executed"
+            || !outcome["error"].is_null()
+            || outcome["tool_use_id"] != "d-original-submit"
+            || outcome["tool_name"] != "task_submit"
             || primary.payload["replay"]["call_id"] != "d-original-submit"
             || primary.payload["replay"]["session_id"] != session
             || primary.payload["replay"]["parent_execution"]["execution_id"] != run.graph_id
             || primary.payload["replay"]["parent_execution"]["node_id"] != run.node_id
-            || primary.payload["replay"]["parent_execution_attempt"].as_u64() != Some(u64::from(run.attempt))
-            || primary.transaction_id != index.transaction_id || primary.commit_cursor != index.commit_cursor
-            || primary.transaction_index >= index.transaction_index || primary.payload["outcome"] != index.payload["outcome"]
-            || submissions[0].commit_cursor >= primary.commit_cursor || primary.commit_cursor >= steps[0].commit_cursor {
+            || primary.payload["replay"]["parent_execution_attempt"].as_u64()
+                != Some(u64::from(run.attempt))
+            || primary.transaction_id != index.transaction_id
+            || primary.commit_cursor != index.commit_cursor
+            || primary.transaction_index >= index.transaction_index
+            || primary.payload["outcome"] != index.payload["outcome"]
+            || submissions[0].commit_cursor >= primary.commit_cursor
+            || primary.commit_cursor >= steps[0].commit_cursor
+        {
             return Err("submitted original call outcome is failed, unknown or mismatched".into());
         }
     }
-    let parent = harness_contract::execution_graph::ExecutionParentBinding { execution_id: run.graph_id.clone(), node_id: run.node_id.clone() };
-    let actor = runtime.resolve_agent_action_actor_for_attempt(&parent, run.attempt, None).await?;
+    let parent = harness_contract::execution_graph::ExecutionParentBinding {
+        execution_id: run.graph_id.clone(),
+        node_id: run.node_id.clone(),
+    };
+    let actor = runtime
+        .resolve_agent_action_actor_for_attempt(&parent, run.attempt, None)
+        .await?;
     if actor.session_id != session || actor.turn_id != turn || actor.program_id != program {
         return Err("original NodesStarted actor scope mismatch".into());
     }
@@ -6649,11 +7388,22 @@ async fn c_route_owner(
 }
 
 async fn c_root_tool(
-    services: &RecoveryServices, provider: &mut LoopbackProvider, session: &str, turn: &str,
-    graph: &str, program: &str, id: &str, name: &str, input: Value,
+    services: &RecoveryServices,
+    provider: &mut LoopbackProvider,
+    session: &str,
+    turn: &str,
+    graph: &str,
+    program: &str,
+    id: &str,
+    name: &str,
+    input: Value,
 ) {
     let request = provider.next().await;
-    assert!(!c_route_owner(services, &request, session, turn, graph, program, None).await.expect("unique root wire owner"));
+    assert!(
+        !c_route_owner(services, &request, session, turn, graph, program, None)
+            .await
+            .expect("unique root wire owner")
+    );
     request.reply.send(json!({"role":"assistant","content":null,"tool_calls":[{
         "index":0,"id":id,"type":"function","function":{"name":name,"arguments":input.to_string()}
     }]})).expect("root provider reply");
@@ -6694,53 +7444,114 @@ async fn b_delegated_conversation_ticket_bounded_compute_original_producer() {
 #[tokio::test]
 #[ignore = "run alone with isolated Session PG and the real producer fixture"]
 async fn b_delegated_conversation_ticket_missing_bounded_capabilities_fail_closed() {
-    for missing in 1..=3 { c_original_session_worker_fixture(Some(missing), false, false).await; }
+    for missing in 1..=3 {
+        c_original_session_worker_fixture(Some(missing), false, false).await;
+    }
 }
 
 // Inspect only the original Session plan and the corresponding durable receipt
 // pair for this exact root call. A tool message by itself is not a read.
 fn c_original_lifecycle_plan_task<'a>(
-    events: &'a [runtime::DurableRuntimeEvent], call: &str, tool: &str,
+    events: &'a [runtime::DurableRuntimeEvent],
+    call: &str,
+    tool: &str,
 ) -> Result<&'a Value, String> {
-    let completions = events.iter().filter(|event| event.kind == "tool.invocation.completed"
-        && event.payload["tool_call_id"] == call && event.payload["tool_name"] == tool
-        && event.payload["status"] == "completed" && event.payload["is_error"] == false).collect::<Vec<_>>();
-    let [completion] = completions.as_slice() else { return Err("original completed tool lifecycle missing or ambiguous".into()); };
-    let plan_id = completion.payload["governed_plan_id"].as_str().filter(|value| !value.is_empty())
+    let completions = events
+        .iter()
+        .filter(|event| {
+            event.kind == "tool.invocation.completed"
+                && event.payload["tool_call_id"] == call
+                && event.payload["tool_name"] == tool
+                && event.payload["status"] == "completed"
+                && event.payload["is_error"] == false
+        })
+        .collect::<Vec<_>>();
+    let [completion] = completions.as_slice() else {
+        return Err("original completed tool lifecycle missing or ambiguous".into());
+    };
+    let plan_id = completion.payload["governed_plan_id"]
+        .as_str()
+        .filter(|value| !value.is_empty())
         .ok_or("original completed tool lifecycle plan missing")?;
-    let plans = events.iter().filter(|event| event.kind == "tool.execution_plan.created"
-        && event.actor.as_deref() == Some("conversation_runtime") && event.stream_id == completion.stream_id
-        && event.payload["plan_id"] == plan_id && event.commit_cursor < completion.commit_cursor).collect::<Vec<_>>();
-    let [plan] = plans.as_slice() else { return Err("original completed tool plan missing or ambiguous".into()); };
-    let tasks = plan.payload["tasks"].as_array().ok_or("original completed tool plan tasks missing")?
-        .iter().filter(|task| task["tool_call_id"] == call && task["tool_name"] == tool).collect::<Vec<_>>();
-    let [task] = tasks.as_slice() else { return Err("original completed tool plan call missing or ambiguous".into()); };
+    let plans = events
+        .iter()
+        .filter(|event| {
+            event.kind == "tool.execution_plan.created"
+                && event.actor.as_deref() == Some("conversation_runtime")
+                && event.stream_id == completion.stream_id
+                && event.payload["plan_id"] == plan_id
+                && event.commit_cursor < completion.commit_cursor
+        })
+        .collect::<Vec<_>>();
+    let [plan] = plans.as_slice() else {
+        return Err("original completed tool plan missing or ambiguous".into());
+    };
+    let tasks = plan.payload["tasks"]
+        .as_array()
+        .ok_or("original completed tool plan tasks missing")?
+        .iter()
+        .filter(|task| task["tool_call_id"] == call && task["tool_name"] == tool)
+        .collect::<Vec<_>>();
+    let [task] = tasks.as_slice() else {
+        return Err("original completed tool plan call missing or ambiguous".into());
+    };
     Ok(task)
 }
 
 fn c_verified_root_artifact_page(
-    services: &RecoveryServices, request: &ProviderRequest, session: &str, turn: &str,
-    root: &str, call: &str, selector: &str, expected_start: u64, expected_total: Option<u64>,
+    services: &RecoveryServices,
+    request: &ProviderRequest,
+    session: &str,
+    turn: &str,
+    root: &str,
+    call: &str,
+    selector: &str,
+    expected_start: u64,
+    expected_total: Option<u64>,
     expected_source: Option<(&str, u64)>,
 ) -> Result<(Option<Value>, u64, u64, String, u64), String> {
     let runtime = services.runtime.runtime_services();
-    let events = runtime.event_reader().list_stream(&format!("session:{session}"))?;
-    let refusals: Vec<_> = events.iter().filter(|event| event.kind == "tool.call.rejected_before_dispatch"
-        && event.payload["tool_call_id"] == call).collect();
-    if !refusals.is_empty() { return Err(format!("original root read refused before dispatch: {}", refusals[0].payload["reason"].as_str().unwrap_or("unknown"))); }
+    let events = runtime
+        .event_reader()
+        .list_stream(&format!("session:{session}"))?;
+    let refusals: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == "tool.call.rejected_before_dispatch"
+                && event.payload["tool_call_id"] == call
+        })
+        .collect();
+    if !refusals.is_empty() {
+        return Err(format!(
+            "original root read refused before dispatch: {}",
+            refusals[0].payload["reason"].as_str().unwrap_or("unknown")
+        ));
+    }
     let plan_task = c_original_lifecycle_plan_task(&events, call, "read_ref")?;
-    let step: runtime::step_snapshot::StepCallBinding = serde_json::from_value(plan_task["step_binding"].clone())
-        .map_err(|_| "original root read Step binding malformed")?;
-    if step.origin.call_id != call || step.snapshot.identity.session_id != session
-        || step.snapshot.identity.turn_id != turn || step.snapshot.identity.execution_id.as_deref() != Some(root)
-        || step.snapshot.identity.run_ref.is_some() {
+    let step: runtime::step_snapshot::StepCallBinding =
+        serde_json::from_value(plan_task["step_binding"].clone())
+            .map_err(|_| "original root read Step binding malformed")?;
+    if step.origin.call_id != call
+        || step.snapshot.identity.session_id != session
+        || step.snapshot.identity.turn_id != turn
+        || step.snapshot.identity.execution_id.as_deref() != Some(root)
+        || step.snapshot.identity.run_ref.is_some()
+    {
         return Err("original root read Step owner differs".into());
     }
     let key = step.effect_idempotency_key();
-    let primary = runtime.event_reader().list_stream(&format!("execution-effect:{key}"))?
-        .into_iter().filter(|event| event.kind == "execution.read.receipt"
-            && event.idempotency_key.as_deref() == Some(format!("{key}:read-receipt").as_str())).collect::<Vec<_>>();
-    if primary.len() != 1 { return Err("original root read receipt missing or ambiguous".into()); }
+    let primary = runtime
+        .event_reader()
+        .list_stream(&format!("execution-effect:{key}"))?
+        .into_iter()
+        .filter(|event| {
+            event.kind == "execution.read.receipt"
+                && event.idempotency_key.as_deref() == Some(format!("{key}:read-receipt").as_str())
+        })
+        .collect::<Vec<_>>();
+    if primary.len() != 1 {
+        return Err("original root read receipt missing or ambiguous".into());
+    }
     let primary = &primary[0];
     let replay = &primary.payload["replay"];
     let context = &primary.payload["root_effect_context"];
@@ -6750,296 +7561,632 @@ fn c_verified_root_artifact_page(
     }
     let (node, attempt, ticket_owner) = if owner.is_null() && context.is_null() {
         let parent = &replay["parent_execution"];
-        let node = parent["node_id"].as_str().filter(|value| !value.is_empty()).ok_or("original root ticket node missing")?;
-        let attempt = replay["parent_execution_attempt"].as_u64().filter(|value| *value > 0).ok_or("original root ticket attempt missing")?;
-        if parent["execution_id"] != root { return Err("original root ticket graph differs".into()); }
+        let node = parent["node_id"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or("original root ticket node missing")?;
+        let attempt = replay["parent_execution_attempt"]
+            .as_u64()
+            .filter(|value| *value > 0)
+            .ok_or("original root ticket attempt missing")?;
+        if parent["execution_id"] != root {
+            return Err("original root ticket graph differs".into());
+        }
         (node, attempt, true)
     } else {
         let binding = &owner["binding"];
-        let node = binding["node_id"].as_str().filter(|value| !value.is_empty()).ok_or("root read original node missing")?;
-        let attempt = owner["attempt"].as_u64().filter(|value| *value > 0).ok_or("root read original attempt missing")?;
-        if !replay["parent_execution"].is_null() || !replay["parent_execution_attempt"].is_null()
-            || context["execution_id"] != root || context["session_id"] != session || context["turn_id"] != turn
-            || binding["root_execution_id"] != root || binding["session_id"] != session || binding["turn_id"] != turn {
+        let node = binding["node_id"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or("root read original node missing")?;
+        let attempt = owner["attempt"]
+            .as_u64()
+            .filter(|value| *value > 0)
+            .ok_or("root read original attempt missing")?;
+        if !replay["parent_execution"].is_null()
+            || !replay["parent_execution_attempt"].is_null()
+            || context["execution_id"] != root
+            || context["session_id"] != session
+            || context["turn_id"] != turn
+            || binding["root_execution_id"] != root
+            || binding["session_id"] != session
+            || binding["turn_id"] != turn
+        {
             return Err("root read receipt owner differs".into());
         }
         (node, attempt, false)
     };
-    let index = runtime.event_reader().list_stream(&format!("execution-agent-receipts:{root}:{node}:{attempt}"))?
-        .into_iter().filter(|event| event.kind == "execution.agent_tool.receipt"
-            && event.idempotency_key.as_deref() == Some(format!("agent-tool-receipt:{key}").as_str())).collect::<Vec<_>>();
-    if index.len() != 1 || primary.transaction_id != index[0].transaction_id
-        || primary.commit_cursor != index[0].commit_cursor || primary.transaction_index >= index[0].transaction_index
+    let index = runtime
+        .event_reader()
+        .list_stream(&format!("execution-agent-receipts:{root}:{node}:{attempt}"))?
+        .into_iter()
+        .filter(|event| {
+            event.kind == "execution.agent_tool.receipt"
+                && event.idempotency_key.as_deref()
+                    == Some(format!("agent-tool-receipt:{key}").as_str())
+        })
+        .collect::<Vec<_>>();
+    if index.len() != 1
+        || primary.transaction_id != index[0].transaction_id
+        || primary.commit_cursor != index[0].commit_cursor
+        || primary.transaction_index >= index[0].transaction_index
         || primary.payload["outcome"] != index[0].payload["outcome"]
         || primary.payload["root_effect_owner"] != index[0].payload["root_effect_owner"]
-        || primary.payload["root_effect_context"] != index[0].payload["root_effect_context"] {
+        || primary.payload["root_effect_context"] != index[0].payload["root_effect_context"]
+    {
         return Err("original root read receipt pair differs".into());
     }
     for event in [primary, &index[0]] {
-        if event.scope != runtime::RuntimeEventScope::ExecutionNode || event.actor.as_deref() != Some("governed_tool")
-            || event.status.as_deref() != Some("completed") || event.payload["idempotency_key"] != key
-            || ![("execution_graph", root), ("execution_node", node), ("agent_attempt", &attempt.to_string())].iter()
-                .all(|(kind, id)| event.refs.iter().any(|reference| reference.kind == *kind && reference.id == *id)) {
+        if event.scope != runtime::RuntimeEventScope::ExecutionNode
+            || event.actor.as_deref() != Some("governed_tool")
+            || event.status.as_deref() != Some("completed")
+            || event.payload["idempotency_key"] != key
+            || ![
+                ("execution_graph", root),
+                ("execution_node", node),
+                ("agent_attempt", &attempt.to_string()),
+            ]
+            .iter()
+            .all(|(kind, id)| {
+                event
+                    .refs
+                    .iter()
+                    .any(|reference| reference.kind == *kind && reference.id == *id)
+            })
+        {
             return Err("original root read receipt references differ".into());
         }
     }
     use runtime::RuntimeEventStoreBackend as _;
-    let backend = runtime_postgres::PostgresRuntimeEventStore::new(services.topology.postgres_executor.clone())
-        .map_err(|error| error.to_string())?;
+    let backend = runtime_postgres::PostgresRuntimeEventStore::new(
+        services.topology.postgres_executor.clone(),
+    )
+    .map_err(|error| error.to_string())?;
     if ticket_owner {
-        let graph = runtime.graph_state_store().load(root).map_err(|error| error.to_string())?;
-        let lineage = graph.lineage.as_ref().ok_or("original root ticket lineage missing")?;
-        if graph.parent_execution.is_some() || lineage.session_id != session || lineage.turn_id != turn {
+        let graph = runtime
+            .graph_state_store()
+            .load(root)
+            .map_err(|error| error.to_string())?;
+        let lineage = graph
+            .lineage
+            .as_ref()
+            .ok_or("original root ticket lineage missing")?;
+        if graph.parent_execution.is_some()
+            || lineage.session_id != session
+            || lineage.turn_id != turn
+        {
             return Err("original root ticket lineage differs".into());
         }
-        let attempt_u32 = u32::try_from(attempt).map_err(|_| "original root ticket attempt out of range")?;
-        let (ticket, position) = runtime.graph_state_store()
-            .original_binding_start_for_test(&graph, node, attempt_u32).map_err(|error| error.to_string())?;
-        if ticket.graph_id != root || ticket.node_id != node || ticket.attempt != attempt_u32
-            || position.1 >= primary.commit_cursor {
+        let attempt_u32 =
+            u32::try_from(attempt).map_err(|_| "original root ticket attempt out of range")?;
+        let (ticket, position) = runtime
+            .graph_state_store()
+            .original_binding_start_for_test(&graph, node, attempt_u32)
+            .map_err(|error| error.to_string())?;
+        if ticket.graph_id != root
+            || ticket.node_id != node
+            || ticket.attempt != attempt_u32
+            || position.1 >= primary.commit_cursor
+        {
             return Err("original root ticket identity or order differs".into());
         }
         let batch = match ticket.executor_kind.as_str() {
-            "tool_batch" => runtime::step_snapshot::decode_persisted_tool_batch_for_test(&ticket.payload_ref)
-                .map_err(|error| error.to_string())?,
+            "tool_batch" => {
+                runtime::step_snapshot::decode_persisted_tool_batch_for_test(&ticket.payload_ref)
+                    .map_err(|error| error.to_string())?
+            }
             "inline_model" => {
                 // The original provider frame can execute a read before its
                 // model ticket publishes the successor ToolBatch. Authenticate
                 // that exact frame and then the same-call successor; never
                 // pretend that the earlier receipt belongs to the batch.
-                let frames = events.iter().filter(|event| event.kind == "model.item_completed"
-                    && event.payload["tool_call_id"] == call && event.payload["tool_name"] == "read_ref")
+                let frames = events
+                    .iter()
+                    .filter(|event| {
+                        event.kind == "model_items"
+                            && event.payload["tool_call_id"] == call
+                            && event.payload["tool_name"] == "read_ref"
+                    })
                     .collect::<Vec<_>>();
-                let [frame] = frames.as_slice() else { return Err("original early model frame missing or ambiguous".into()); };
-                let activity = frame.activity_binding().ok_or("original early model frame owner missing")?;
-                if activity.root_execution_id != root || activity.session_id != session || activity.turn_id != turn
-                    || activity.node_id.as_deref() != Some(node) || frame.commit_cursor <= position.1
-                    || frame.commit_cursor >= primary.commit_cursor {
+                let [frame] = frames.as_slice() else {
+                    return Err("original early model frame missing or ambiguous".into());
+                };
+                let activity = frame
+                    .activity_binding()
+                    .ok_or("original early model frame owner missing")?;
+                if activity.root_execution_id != root
+                    || activity.session_id != session
+                    || activity.turn_id != turn
+                    || activity.node_id.as_deref() != Some(node)
+                    || frame.commit_cursor <= position.1
+                    || frame.commit_cursor >= primary.commit_cursor
+                {
                     return Err("original early model frame owner or order differs".into());
                 }
-                let frame_input = frame.payload["content"].as_str().ok_or("original early model frame input missing")?;
-                let original_input = primary.payload["original_input"].as_str().ok_or("original early read input missing")?;
-                let original_value = harness_contract::step::parse_strict_json(original_input).map_err(|error| error.to_string())?;
+                let frame_input = frame.payload["content"]
+                    .as_str()
+                    .ok_or("original early model frame input missing")?;
+                let original_input = primary.payload["original_input"]
+                    .as_str()
+                    .ok_or("original early read input missing")?;
+                let original_value = harness_contract::step::parse_strict_json(original_input)
+                    .map_err(|error| error.to_string())?;
                 use sha2::{Digest as _, Sha256};
                 let mut step_digest = Sha256::new();
                 step_digest.update(b"tool-effect-step-snapshot-v1\0");
-                step_digest.update(serde_json::to_vec(&step.snapshot).map_err(|error| error.to_string())?);
-                if frame.scope != runtime::RuntimeEventScope::Session || frame.actor.as_deref() != Some("conversation_runtime.model_stream")
+                step_digest
+                    .update(serde_json::to_vec(&step.snapshot).map_err(|error| error.to_string())?);
+                if frame.scope != runtime::RuntimeEventScope::Session
+                    || frame.actor.as_deref() != Some("conversation_runtime.model_stream")
                     || frame.status.as_deref() != Some("completed")
-                    || harness_contract::step::parse_strict_json(frame_input).map_err(|error| error.to_string())?
-                        != plan_task["normalized_input"] || original_value != plan_task["normalized_input"]
-                    || replay["origin"] != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
-                    || replay["step_snapshot_digest"] != format!("sha256:{:x}", step_digest.finalize())
-                    || replay["payload_digest"] != harness_contract::step::canonical_digest("tool-effect-payload", &original_value)
-                        .map_err(|error| error.to_string())? {
+                    || harness_contract::step::parse_strict_json(frame_input)
+                        .map_err(|error| error.to_string())?
+                        != plan_task["normalized_input"]
+                    || original_value != plan_task["normalized_input"]
+                    || replay["origin"]
+                        != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
+                    || replay["step_snapshot_digest"]
+                        != format!("sha256:{:x}", step_digest.finalize())
+                    || replay["payload_digest"]
+                        != harness_contract::step::canonical_digest(
+                            "tool-effect-payload",
+                            &original_value,
+                        )
+                        .map_err(|error| error.to_string())?
+                {
                     return Err("original early model frame, Step or input differs".into());
                 }
-                let frame_receipt = backend.original_transaction_receipt(&frame.transaction_id).map_err(|error| error.to_string())?
+                let frame_receipt = backend
+                    .original_transaction_receipt(&frame.transaction_id)
+                    .map_err(|error| error.to_string())?
                     .ok_or("original early model frame transaction missing")?;
-                if frame_receipt.transaction_id != frame.transaction_id || frame_receipt.commit_cursor != frame.commit_cursor
-                    || frame_receipt.event_ids.get(frame.transaction_index as usize) != Some(&frame.event_id)
-                    || !frame_receipt.stream_revisions.iter().any(|source| source.stream_id == frame.stream_id
-                        && source.expected_revision < frame.sequence && frame.sequence <= source.committed_revision) {
+                if frame_receipt.transaction_id != frame.transaction_id
+                    || frame_receipt.commit_cursor != frame.commit_cursor
+                    || frame_receipt
+                        .event_ids
+                        .get(frame.transaction_index as usize)
+                        != Some(&frame.event_id)
+                    || !frame_receipt.stream_revisions.iter().any(|source| {
+                        source.stream_id == frame.stream_id
+                            && source.expected_revision < frame.sequence
+                            && frame.sequence <= source.committed_revision
+                    })
+                {
                     return Err("original early model frame transaction differs".into());
                 }
                 let effect_stream = format!("execution-effect:{key}");
-                let intents = runtime.event_reader().list_stream(&effect_stream)?.into_iter()
-                    .filter(|event| event.kind == "execution.read.intent"
-                        && event.idempotency_key.as_deref() == Some(format!("{key}:read-intent").as_str()))
+                let intents = runtime
+                    .event_reader()
+                    .list_stream(&effect_stream)?
+                    .into_iter()
+                    .filter(|event| {
+                        event.kind == "execution.read.intent"
+                            && event.idempotency_key.as_deref()
+                                == Some(format!("{key}:read-intent").as_str())
+                    })
                     .collect::<Vec<_>>();
-                let [intent] = intents.as_slice() else { return Err("original early read intent missing or ambiguous".into()); };
-                let intent_receipt = backend.original_transaction_receipt(&intent.transaction_id).map_err(|error| error.to_string())?
+                let [intent] = intents.as_slice() else {
+                    return Err("original early read intent missing or ambiguous".into());
+                };
+                let intent_receipt = backend
+                    .original_transaction_receipt(&intent.transaction_id)
+                    .map_err(|error| error.to_string())?
                     .ok_or("original early read intent transaction missing")?;
-                if intent.scope != runtime::RuntimeEventScope::ExecutionNode || intent.actor.as_deref() != Some("governed_tool")
-                    || intent.status.as_deref() != Some("inflight") || intent.schema_version != 1
-                    || intent.refs != primary.refs || intent.payload["idempotency_key"] != key
-                    || intent.payload["tool_use_id"] != call || intent.payload["tool_name"] != "read_ref"
-                    || intent.payload["replay"] != *replay || intent.payload["effect"] != primary.payload["effect"]
+                if intent.scope != runtime::RuntimeEventScope::ExecutionNode
+                    || intent.actor.as_deref() != Some("governed_tool")
+                    || intent.status.as_deref() != Some("inflight")
+                    || intent.schema_version != 1
+                    || intent.refs != primary.refs
+                    || intent.payload["idempotency_key"] != key
+                    || intent.payload["tool_use_id"] != call
+                    || intent.payload["tool_name"] != "read_ref"
+                    || intent.payload["replay"] != *replay
+                    || intent.payload["effect"] != primary.payload["effect"]
                     || intent.payload["input_sha256"] != primary.payload["input_sha256"]
-                    || intent.commit_cursor <= frame.commit_cursor || intent.commit_cursor > primary.commit_cursor || intent.sequence >= primary.sequence
-                    || intent_receipt.transaction_id != intent.transaction_id || intent_receipt.commit_cursor != intent.commit_cursor
-                    || intent_receipt.event_ids.get(intent.transaction_index as usize) != Some(&intent.event_id)
-                    || !intent_receipt.stream_revisions.iter().any(|source| source.stream_id == intent.stream_id
-                        && source.expected_revision < intent.sequence && intent.sequence <= source.committed_revision) {
+                    || intent.commit_cursor <= frame.commit_cursor
+                    || intent.commit_cursor > primary.commit_cursor
+                    || intent.sequence >= primary.sequence
+                    || intent_receipt.transaction_id != intent.transaction_id
+                    || intent_receipt.commit_cursor != intent.commit_cursor
+                    || intent_receipt
+                        .event_ids
+                        .get(intent.transaction_index as usize)
+                        != Some(&intent.event_id)
+                    || !intent_receipt.stream_revisions.iter().any(|source| {
+                        source.stream_id == intent.stream_id
+                            && source.expected_revision < intent.sequence
+                            && intent.sequence <= source.committed_revision
+                    })
+                {
                     return Err("original early read intent differs".into());
                 }
                 let mut successor = Vec::new();
-                for candidate in graph.nodes.iter().filter(|candidate| candidate.executor_kind == "tool_batch"
-                    && graph.edges.iter().any(|edge| edge.from == node && edge.to == candidate.id && edge.kind.is_dependency())) {
-                    let value = runtime::step_snapshot::decode_persisted_tool_batch_for_test(&candidate.payload_ref)
-                        .map_err(|error| error.to_string())?;
-                    if value["calls"].as_array().is_some_and(|calls| calls.iter().any(|item| item["id"] == call)) {
+                for candidate in graph.nodes.iter().filter(|candidate| {
+                    candidate.executor_kind == "tool_batch"
+                        && graph.edges.iter().any(|edge| {
+                            edge.from == node
+                                && edge.to == candidate.id
+                                && edge.kind.is_dependency()
+                        })
+                }) {
+                    let value = runtime::step_snapshot::decode_persisted_tool_batch_for_test(
+                        &candidate.payload_ref,
+                    )
+                    .map_err(|error| error.to_string())?;
+                    if value["calls"]
+                        .as_array()
+                        .is_some_and(|calls| calls.iter().any(|item| item["id"] == call))
+                    {
                         successor.push((candidate, value));
                     }
                 }
-                let [(successor_node, value)] = successor.as_slice() else { return Err("original early read successor missing or ambiguous".into()); };
-                let successor_attempt = *graph.recovery_cursor.node_attempts.get(&successor_node.id)
+                let [(successor_node, value)] = successor.as_slice() else {
+                    return Err("original early read successor missing or ambiguous".into());
+                };
+                let successor_attempt = *graph
+                    .recovery_cursor
+                    .node_attempts
+                    .get(&successor_node.id)
                     .ok_or("original early read successor attempt missing")?;
-                let (successor_ticket, successor_position) = runtime.graph_state_store()
-                    .original_binding_start_for_test(&graph, &successor_node.id, successor_attempt).map_err(|error| error.to_string())?;
-                if successor_ticket.graph_id != root || successor_ticket.node_id != successor_node.id
-                    || successor_ticket.executor_kind != "tool_batch" || successor_ticket.payload_ref != successor_node.payload_ref
-                    || successor_position.1 <= primary.commit_cursor {
+                let (successor_ticket, successor_position) = runtime
+                    .graph_state_store()
+                    .original_binding_start_for_test(&graph, &successor_node.id, successor_attempt)
+                    .map_err(|error| error.to_string())?;
+                if successor_ticket.graph_id != root
+                    || successor_ticket.node_id != successor_node.id
+                    || successor_ticket.executor_kind != "tool_batch"
+                    || successor_ticket.payload_ref != successor_node.payload_ref
+                    || successor_position.1 <= primary.commit_cursor
+                {
                     return Err("original early read successor owner or order differs".into());
                 }
-                let successor_starts = runtime.event_reader().list_stream(root)?.into_iter().filter(|event|
-                    event.sequence == successor_position.0 && event.commit_cursor == successor_position.1
-                        && event.transaction_index == successor_position.2).collect::<Vec<_>>();
-                let [successor_start] = successor_starts.as_slice() else { return Err("original early read successor start missing or ambiguous".into()); };
-                let successor_receipt = backend.original_transaction_receipt(&successor_start.transaction_id).map_err(|error| error.to_string())?
+                let successor_starts = runtime
+                    .event_reader()
+                    .list_stream(root)?
+                    .into_iter()
+                    .filter(|event| {
+                        event.sequence == successor_position.0
+                            && event.commit_cursor == successor_position.1
+                            && event.transaction_index == successor_position.2
+                    })
+                    .collect::<Vec<_>>();
+                let [successor_start] = successor_starts.as_slice() else {
+                    return Err("original early read successor start missing or ambiguous".into());
+                };
+                let successor_receipt = backend
+                    .original_transaction_receipt(&successor_start.transaction_id)
+                    .map_err(|error| error.to_string())?
                     .ok_or("original early read successor transaction missing")?;
                 if successor_receipt.transaction_id != successor_start.transaction_id
                     || successor_receipt.commit_cursor != successor_start.commit_cursor
-                    || successor_receipt.event_ids.get(successor_start.transaction_index as usize) != Some(&successor_start.event_id)
-                    || !successor_receipt.stream_revisions.iter().any(|source| source.stream_id == successor_start.stream_id
-                        && source.expected_revision < successor_start.sequence && successor_start.sequence <= source.committed_revision) {
+                    || successor_receipt
+                        .event_ids
+                        .get(successor_start.transaction_index as usize)
+                        != Some(&successor_start.event_id)
+                    || !successor_receipt.stream_revisions.iter().any(|source| {
+                        source.stream_id == successor_start.stream_id
+                            && source.expected_revision < successor_start.sequence
+                            && successor_start.sequence <= source.committed_revision
+                    })
+                {
                     return Err("original early read successor transaction differs".into());
                 }
                 value.clone()
             }
             _ => return Err("original root ticket executor differs".into()),
         };
-        let matching_calls = batch["calls"].as_array().ok_or("original root ticket calls missing")?
-            .iter().filter(|item| item["id"] == call).collect::<Vec<_>>();
-        let [original_call] = matching_calls.as_slice() else { return Err("original root ticket call missing or ambiguous".into()); };
-        let original_input = original_call["input"].as_str().ok_or("original root ticket input missing")?;
-        if batch["session_id"] != session || original_call["name"] != "read_ref"
-            || original_call["origin"] != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
+        let matching_calls = batch["calls"]
+            .as_array()
+            .ok_or("original root ticket calls missing")?
+            .iter()
+            .filter(|item| item["id"] == call)
+            .collect::<Vec<_>>();
+        let [original_call] = matching_calls.as_slice() else {
+            return Err("original root ticket call missing or ambiguous".into());
+        };
+        let original_input = original_call["input"]
+            .as_str()
+            .ok_or("original root ticket input missing")?;
+        if batch["session_id"] != session
+            || original_call["name"] != "read_ref"
+            || original_call["origin"]
+                != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
             || batch["step_snapshots"].get(step.snapshot.identity.step_id.as_str())
                 != Some(&serde_json::to_value(&*step.snapshot).map_err(|error| error.to_string())?)
-            || harness_contract::step::parse_strict_json(original_input).map_err(|error| error.to_string())?
-                != plan_task["normalized_input"] {
+            || harness_contract::step::parse_strict_json(original_input)
+                .map_err(|error| error.to_string())?
+                != plan_task["normalized_input"]
+        {
             return Err("original root ticket call, Step or input differs".into());
         }
         let graph_events = runtime.event_reader().list_stream(root)?;
-        let starts = graph_events.iter().filter(|event| event.sequence == position.0
-            && event.commit_cursor == position.1 && event.transaction_index == position.2).collect::<Vec<_>>();
-        let [start] = starts.as_slice() else { return Err("original root ticket start missing or ambiguous".into()); };
-        let start_receipt = backend.original_transaction_receipt(&start.transaction_id).map_err(|error| error.to_string())?
+        let starts = graph_events
+            .iter()
+            .filter(|event| {
+                event.sequence == position.0
+                    && event.commit_cursor == position.1
+                    && event.transaction_index == position.2
+            })
+            .collect::<Vec<_>>();
+        let [start] = starts.as_slice() else {
+            return Err("original root ticket start missing or ambiguous".into());
+        };
+        let start_receipt = backend
+            .original_transaction_receipt(&start.transaction_id)
+            .map_err(|error| error.to_string())?
             .ok_or("original root ticket transaction receipt missing")?;
         if start_receipt.transaction_id != start.transaction_id
             || start_receipt.commit_cursor != start.commit_cursor
-            || start_receipt.event_ids.get(start.transaction_index as usize) != Some(&start.event_id)
-            || !start_receipt.stream_revisions.iter().any(|source| source.stream_id == start.stream_id
-                && source.expected_revision < start.sequence && start.sequence <= source.committed_revision) {
+            || start_receipt
+                .event_ids
+                .get(start.transaction_index as usize)
+                != Some(&start.event_id)
+            || !start_receipt.stream_revisions.iter().any(|source| {
+                source.stream_id == start.stream_id
+                    && source.expected_revision < start.sequence
+                    && start.sequence <= source.committed_revision
+            })
+        {
             return Err("original root ticket transaction differs".into());
         }
     }
-    let receipt = backend.original_transaction_receipt(&primary.transaction_id).map_err(|error| error.to_string())?
+    let receipt = backend
+        .original_transaction_receipt(&primary.transaction_id)
+        .map_err(|error| error.to_string())?
         .ok_or("original root read transaction receipt missing")?;
-    if receipt.transaction_id != primary.transaction_id || receipt.commit_cursor != primary.commit_cursor
+    if receipt.transaction_id != primary.transaction_id
+        || receipt.commit_cursor != primary.commit_cursor
         || receipt.event_ids.get(primary.transaction_index as usize) != Some(&primary.event_id)
         || receipt.event_ids.get(index[0].transaction_index as usize) != Some(&index[0].event_id)
-        || ![primary, &index[0]].iter().all(|event| receipt.stream_revisions.iter().any(|source|
-            source.stream_id == event.stream_id && source.expected_revision < event.sequence && event.sequence <= source.committed_revision)) {
+        || ![primary, &index[0]].iter().all(|event| {
+            receipt.stream_revisions.iter().any(|source| {
+                source.stream_id == event.stream_id
+                    && source.expected_revision < event.sequence
+                    && event.sequence <= source.committed_revision
+            })
+        })
+    {
         return Err("original root read transaction receipt differs".into());
     }
     let acquisition = &primary.payload["read_acquisition_v1"];
-    if acquisition.is_null() || acquisition != &index[0].payload["read_acquisition_v1"]
-        || acquisition["primary_stream"] != primary.stream_id || acquisition["index_stream"] != index[0].stream_id
-        || acquisition["session_id"] != session || acquisition["invocation_id"] != call
-        || acquisition["tool_name"] != "read_ref" || acquisition["graph_id"] != root
-        || acquisition["node_id"] != node || acquisition["attempt"].as_u64() != Some(attempt)
-        || acquisition["step"] != serde_json::to_value(&step.snapshot.identity).map_err(|error| error.to_string())?
-        || acquisition["origin"] != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
-        || acquisition["body"]["source_ref"] != selector {
+    if acquisition.is_null()
+        || acquisition != &index[0].payload["read_acquisition_v1"]
+        || acquisition["primary_stream"] != primary.stream_id
+        || acquisition["index_stream"] != index[0].stream_id
+        || acquisition["session_id"] != session
+        || acquisition["invocation_id"] != call
+        || acquisition["tool_name"] != "read_ref"
+        || acquisition["graph_id"] != root
+        || acquisition["node_id"] != node
+        || acquisition["attempt"].as_u64() != Some(attempt)
+        || acquisition["step"]
+            != serde_json::to_value(&step.snapshot.identity).map_err(|error| error.to_string())?
+        || acquisition["origin"]
+            != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
+        || acquisition["body"]["source_ref"] != selector
+    {
         return Err("original root read acquisition differs".into());
     }
-    let source_hash = acquisition["body"]["source_sha256"].as_str().filter(|value| !value.is_empty())
+    let source_hash = acquisition["body"]["source_sha256"]
+        .as_str()
+        .filter(|value| !value.is_empty())
         .ok_or("root read source digest missing")?;
-    let source_bytes = acquisition["body"]["source_bytes"].as_u64().ok_or("root read source length missing")?;
+    let source_bytes = acquisition["body"]["source_bytes"]
+        .as_u64()
+        .ok_or("root read source length missing")?;
     if expected_source.is_some_and(|(hash, bytes)| hash != source_hash || bytes != source_bytes) {
         return Err("root read continuation changed source".into());
     }
     let outcome = &primary.payload["outcome"];
-    if outcome["tool_use_id"] != call || outcome["tool_name"] != "read_ref"
-        || outcome["status"] != "executed" || !outcome["error"].is_null() {
-        return Err(format!("original root read did not succeed: {}", outcome["error"].as_str().unwrap_or("unknown")));
+    if outcome["tool_use_id"] != call
+        || outcome["tool_name"] != "read_ref"
+        || outcome["status"] != "executed"
+        || !outcome["error"].is_null()
+    {
+        return Err(format!(
+            "original root read did not succeed: {}",
+            outcome["error"].as_str().unwrap_or("unknown")
+        ));
     }
-    let output = outcome["output"].as_str().ok_or("original root read output missing")?;
-    if primary.payload["outcome_truncated"] != false { return Err("original root read receipt output truncated or unknown".into()); }
-    let completions: Vec<_> = events.iter().filter(|event| event.kind == "tool.invocation.completed"
-        && event.payload["tool_call_id"] == call && event.payload["tool_name"] == "read_ref"
-        && event.payload["is_error"] == false && event.commit_cursor > primary.commit_cursor).collect();
-    if completions.len() != 1 { return Err("original root read completion missing or ambiguous".into()); }
+    let output = outcome["output"]
+        .as_str()
+        .ok_or("original root read output missing")?;
+    if primary.payload["outcome_truncated"] != false {
+        return Err("original root read receipt output truncated or unknown".into());
+    }
+    let completions: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.kind == "tool.invocation.completed"
+                && event.payload["tool_call_id"] == call
+                && event.payload["tool_name"] == "read_ref"
+                && event.payload["is_error"] == false
+                && event.commit_cursor > primary.commit_cursor
+        })
+        .collect();
+    if completions.len() != 1 {
+        return Err("original root read completion missing or ambiguous".into());
+    }
     let completion = completions[0];
-    let raw_ref = completion.payload["full_output_ref"].as_str().filter(|value| value.starts_with("tool://"))
+    let raw_ref = completion.payload["full_output_ref"]
+        .as_str()
+        .filter(|value| value.starts_with("tool://"))
         .ok_or("original root read feedback reference missing")?;
-    let messages: Vec<_> = request.body["messages"].as_array().ok_or("provider messages missing")?.iter()
-        .filter(|message| message["role"] == "tool" && message["tool_call_id"] == call).collect();
-    let feedback = messages.first().and_then(|message| message["content"].as_str()).ok_or("root read feedback missing")?;
-    if messages.len() != 1 || !feedback.starts_with("Tool `read_ref` completed. Evidence: ") || !feedback.contains(raw_ref)
-        || completion.payload["input_hash"].as_str().is_none_or(|hash| primary.payload["input_sha256"] != format!("sha256:{hash}")) {
+    let messages: Vec<_> = request.body["messages"]
+        .as_array()
+        .ok_or("provider messages missing")?
+        .iter()
+        .filter(|message| message["role"] == "tool" && message["tool_call_id"] == call)
+        .collect();
+    let feedback = messages
+        .first()
+        .and_then(|message| message["content"].as_str())
+        .ok_or("root read feedback missing")?;
+    if messages.len() != 1
+        || !feedback.starts_with("Tool `read_ref` completed. Evidence: ")
+        || !feedback.contains(raw_ref)
+        || completion.payload["input_hash"]
+            .as_str()
+            .is_none_or(|hash| primary.payload["input_sha256"] != format!("sha256:{hash}"))
+    {
         return Err("original root read feedback differs from owner receipt".into());
     }
-    let page: Value = serde_json::from_str(output).map_err(|_| "original root read output malformed")?;
-    if page["available"] != true || page["evidence_ref"] != selector || page.get("next_request").is_none()
-        || page["coverage"]["selection"] != "sequential_content" {
+    let page: Value =
+        serde_json::from_str(output).map_err(|_| "original root read output malformed")?;
+    if page["available"] != true
+        || page["evidence_ref"] != selector
+        || page.get("next_request").is_none()
+        || page["coverage"]["selection"] != "sequential_content"
+    {
         return Err("original root artifact page unavailable or unbound".into());
     }
-    let start = page["coverage"]["byte_start"].as_u64().ok_or("root read page start missing")?;
-    let end = page["coverage"]["byte_end"].as_u64().ok_or("root read page end missing")?;
-    let total = page["coverage"]["total_bytes"].as_u64().ok_or("root read page total missing")?;
-    if total != source_bytes || start != expected_start || end < start || end > total || (start == end && end < total)
-        || expected_total.is_some_and(|value| value != total) {
+    let start = page["coverage"]["byte_start"]
+        .as_u64()
+        .ok_or("root read page start missing")?;
+    let end = page["coverage"]["byte_end"]
+        .as_u64()
+        .ok_or("root read page end missing")?;
+    let total = page["coverage"]["total_bytes"]
+        .as_u64()
+        .ok_or("root read page total missing")?;
+    if total != source_bytes
+        || start != expected_start
+        || end < start
+        || end > total
+        || (start == end && end < total)
+        || expected_total.is_some_and(|value| value != total)
+    {
         return Err("root artifact page coverage is discontinuous".into());
     }
     if page["next_request"].is_null() {
-        if end != total { return Err("root artifact coverage incomplete without continuation".into()); }
+        if end != total {
+            return Err("root artifact coverage incomplete without continuation".into());
+        }
         return Ok((None, end, total, source_hash.to_string(), source_bytes));
     }
-    if end == total { return Err("root artifact continuation follows complete coverage".into()); }
-    if !page["next_request"]["query"].is_null() || page["next_request"]["cursor"] != page["next_cursor"] {
+    if end == total {
+        return Err("root artifact continuation follows complete coverage".into());
+    }
+    if !page["next_request"]["query"].is_null()
+        || page["next_request"]["cursor"] != page["next_cursor"]
+    {
         return Err("root read continuation differs from original page".into());
     }
-    let next = page["next_request"].as_object().ok_or("root read continuation malformed")?;
-    let reference = next.get("reference").or_else(|| next.get("evidence_ref")).and_then(Value::as_str)
-        .filter(|value| *value == selector).ok_or("root read continuation changes artifact")?;
-    let cursor = next.get("cursor").and_then(Value::as_str).filter(|value| !value.is_empty())
+    let next = page["next_request"]
+        .as_object()
+        .ok_or("root read continuation malformed")?;
+    let reference = next
+        .get("reference")
+        .or_else(|| next.get("evidence_ref"))
+        .and_then(Value::as_str)
+        .filter(|value| *value == selector)
+        .ok_or("root read continuation changes artifact")?;
+    let cursor = next
+        .get("cursor")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
         .ok_or("root read continuation cursor missing")?;
     let mut input = json!({"reference": reference, "cursor": cursor});
-    if let Some(limit) = next.get("limit") { input["limit"] = limit.clone(); }
-    Ok((Some(input), end, total, source_hash.to_string(), source_bytes))
+    if let Some(limit) = next.get("limit") {
+        input["limit"] = limit.clone();
+    }
+    Ok((
+        Some(input),
+        end,
+        total,
+        source_hash.to_string(),
+        source_bytes,
+    ))
 }
 
 // Check the original per-call outcome before scripting the next model response.
 fn c_require_original_tool_success(
-    services: &RecoveryServices, request: &ProviderRequest, session: &str, turn: &str,
-    program: &str, call: &str, tool: &str, action: Option<&str>,
+    services: &RecoveryServices,
+    request: &ProviderRequest,
+    session: &str,
+    turn: &str,
+    program: &str,
+    call: &str,
+    tool: &str,
+    action: Option<&str>,
 ) -> Result<(), String> {
     let runtime = services.runtime.runtime_services();
-    let events = runtime.event_reader().list_stream(&format!("session:{session}"))?;
+    let events = runtime
+        .event_reader()
+        .list_stream(&format!("session:{session}"))?;
     let plan_task = c_original_lifecycle_plan_task(&events, call, tool)?;
-    let step: runtime::step_snapshot::StepCallBinding = serde_json::from_value(plan_task["step_binding"].clone())
-        .map_err(|_| "original tool Step missing")?;
-    if step.origin.call_id != call || step.snapshot.identity.session_id != session || step.snapshot.identity.turn_id != turn {
+    let step: runtime::step_snapshot::StepCallBinding =
+        serde_json::from_value(plan_task["step_binding"].clone())
+            .map_err(|_| "original tool Step missing")?;
+    if step.origin.call_id != call
+        || step.snapshot.identity.session_id != session
+        || step.snapshot.identity.turn_id != turn
+    {
         return Err("original tool Step owner differs".into());
     }
     let key = step.effect_idempotency_key();
-    let suffix = if action.is_some() { "receipt" } else { "read-receipt" };
-    let primaries: Vec<_> = runtime.event_reader().list_stream(&format!("execution-effect:{key}"))?.into_iter()
-        .filter(|event| event.idempotency_key.as_deref() == Some(format!("{key}:{suffix}").as_str())).collect();
-    if primaries.len() != 1 { return Err("original tool receipt missing or ambiguous".into()); }
+    let suffix = if action.is_some() {
+        "receipt"
+    } else {
+        "read-receipt"
+    };
+    let primaries: Vec<_> = runtime
+        .event_reader()
+        .list_stream(&format!("execution-effect:{key}"))?
+        .into_iter()
+        .filter(|event| {
+            event.idempotency_key.as_deref() == Some(format!("{key}:{suffix}").as_str())
+        })
+        .collect();
+    if primaries.len() != 1 {
+        return Err("original tool receipt missing or ambiguous".into());
+    }
     let primary = &primaries[0];
     let outcome = &primary.payload["outcome"];
-    if outcome["tool_use_id"] != call || outcome["tool_name"] != tool
-        || outcome["status"] != "executed" || !outcome["error"].is_null() {
-        return Err(format!("original {tool} failed or unknown: {}", outcome["error"].as_str().unwrap_or("unknown")));
+    if outcome["tool_use_id"] != call
+        || outcome["tool_name"] != tool
+        || outcome["status"] != "executed"
+        || !outcome["error"].is_null()
+    {
+        return Err(format!(
+            "original {tool} failed or unknown: {}",
+            outcome["error"].as_str().unwrap_or("unknown")
+        ));
     }
     let parent = &primary.payload["replay"]["parent_execution"];
-    let graph = parent["execution_id"].as_str().ok_or("original tool graph missing")?;
-    let node = parent["node_id"].as_str().ok_or("original tool node missing")?;
-    let attempt = primary.payload["replay"]["parent_execution_attempt"].as_u64().ok_or("original tool attempt missing")?;
-    let indices: Vec<_> = runtime.event_reader().list_stream(&format!("execution-agent-receipts:{graph}:{node}:{attempt}"))?
-        .into_iter().filter(|event| event.kind == "execution.agent_tool.receipt"
-            && event.idempotency_key.as_deref() == Some(format!("agent-tool-receipt:{key}").as_str())).collect();
-    if indices.len() != 1 || primary.transaction_id != indices[0].transaction_id
-        || primary.commit_cursor != indices[0].commit_cursor || primary.transaction_index >= indices[0].transaction_index
-        || primary.payload["outcome"] != indices[0].payload["outcome"] {
+    let graph = parent["execution_id"]
+        .as_str()
+        .ok_or("original tool graph missing")?;
+    let node = parent["node_id"]
+        .as_str()
+        .ok_or("original tool node missing")?;
+    let attempt = primary.payload["replay"]["parent_execution_attempt"]
+        .as_u64()
+        .ok_or("original tool attempt missing")?;
+    let indices: Vec<_> = runtime
+        .event_reader()
+        .list_stream(&format!(
+            "execution-agent-receipts:{graph}:{node}:{attempt}"
+        ))?
+        .into_iter()
+        .filter(|event| {
+            event.kind == "execution.agent_tool.receipt"
+                && event.idempotency_key.as_deref()
+                    == Some(format!("agent-tool-receipt:{key}").as_str())
+        })
+        .collect();
+    if indices.len() != 1
+        || primary.transaction_id != indices[0].transaction_id
+        || primary.commit_cursor != indices[0].commit_cursor
+        || primary.transaction_index >= indices[0].transaction_index
+        || primary.payload["outcome"] != indices[0].payload["outcome"]
+    {
         return Err("original tool primary/index differ".into());
     }
     if call == "d-review-read" {
-        let decoded = outcome["output"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+        let decoded = outcome["output"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
         let seal = primary.payload.get("read_acquisition_v1");
         let shape = json!({
             "output_decoded": decoded.is_some(),
@@ -7049,35 +8196,69 @@ fn c_require_original_tool_success(
             "primary_index_seal_equal": seal == indices[0].payload.get("read_acquisition_v1"),
         });
         if let Some(dir) = std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR") {
-            std::fs::write(std::path::PathBuf::from(dir).join("p0-original-read-shape.json"),
-                serde_json::to_vec_pretty(&shape).map_err(|error| error.to_string())?)
-                .map_err(|error| error.to_string())?;
+            std::fs::write(
+                std::path::PathBuf::from(dir).join("p0-original-read-shape.json"),
+                serde_json::to_vec_pretty(&shape).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
         }
         eprintln!("P0_ORIGINAL_READ_SHAPE {shape}");
     }
     use runtime::RuntimeEventStoreBackend as _;
-    let backend = runtime_postgres::PostgresRuntimeEventStore::new(services.topology.postgres_executor.clone())
-        .map_err(|error| error.to_string())?;
-    let receipt = backend.original_transaction_receipt(&primary.transaction_id).map_err(|error| error.to_string())?
+    let backend = runtime_postgres::PostgresRuntimeEventStore::new(
+        services.topology.postgres_executor.clone(),
+    )
+    .map_err(|error| error.to_string())?;
+    let receipt = backend
+        .original_transaction_receipt(&primary.transaction_id)
+        .map_err(|error| error.to_string())?
         .ok_or("original tool transaction receipt missing")?;
-    if receipt.transaction_id != primary.transaction_id || receipt.commit_cursor != primary.commit_cursor
+    if receipt.transaction_id != primary.transaction_id
+        || receipt.commit_cursor != primary.commit_cursor
         || receipt.event_ids.get(primary.transaction_index as usize) != Some(&primary.event_id)
-        || receipt.event_ids.get(indices[0].transaction_index as usize) != Some(&indices[0].event_id) {
+        || receipt.event_ids.get(indices[0].transaction_index as usize)
+            != Some(&indices[0].event_id)
+    {
         return Err("original tool transaction differs".into());
     }
-    let completed = events.iter().filter(|event| event.kind == "tool.invocation.completed"
-        && event.payload["tool_call_id"] == call && event.payload["tool_name"] == tool
-        && event.payload["status"] == "completed" && event.payload["is_error"] == false
-        && event.commit_cursor > primary.commit_cursor).count();
-    let messages = request.body["messages"].as_array().ok_or("provider messages missing")?;
-    if completed != 1 || messages.iter().filter(|message| message["role"] == "tool" && message["tool_call_id"] == call).count() != 1 {
+    let completed = events
+        .iter()
+        .filter(|event| {
+            event.kind == "tool.invocation.completed"
+                && event.payload["tool_call_id"] == call
+                && event.payload["tool_name"] == tool
+                && event.payload["status"] == "completed"
+                && event.payload["is_error"] == false
+                && event.commit_cursor > primary.commit_cursor
+        })
+        .count();
+    let messages = request.body["messages"]
+        .as_array()
+        .ok_or("provider messages missing")?;
+    if completed != 1
+        || messages
+            .iter()
+            .filter(|message| message["role"] == "tool" && message["tool_call_id"] == call)
+            .count()
+            != 1
+    {
         return Err("original completed tool feedback missing or ambiguous".into());
     }
     if let Some(action) = action {
-        let applied = runtime.event_reader().list_stream(&format!("agentic-program:{program}"))?.into_iter()
-            .filter(|event| event.kind == "agentic.action_applied" && event.payload["envelope"]["action_id"] == key
-                && event.payload["envelope"]["action"]["kind"] == action && event.commit_cursor < primary.commit_cursor).count();
-        if applied != 1 { return Err("original applied Program action missing or ambiguous".into()); }
+        let applied = runtime
+            .event_reader()
+            .list_stream(&format!("agentic-program:{program}"))?
+            .into_iter()
+            .filter(|event| {
+                event.kind == "agentic.action_applied"
+                    && event.payload["envelope"]["action_id"] == key
+                    && event.payload["envelope"]["action"]["kind"] == action
+                    && event.commit_cursor < primary.commit_cursor
+            })
+            .count();
+        if applied != 1 {
+            return Err("original applied Program action missing or ambiguous".into());
+        }
     }
     Ok(())
 }
@@ -7089,8 +8270,14 @@ fn c_original_review_for_external_goal(
     store: &runtime::RuntimeEventStore,
     graph_store: &runtime::ExecutionGraphStateStore,
     backend: &runtime_postgres::PostgresRuntimeEventStore,
-    ticket_graph: &str, ticket_node: &str, ticket_attempt: u32,
-    session: &str, turn: &str, root: &str, program: &str, goal_id: &str,
+    ticket_graph: &str,
+    ticket_node: &str,
+    ticket_attempt: u32,
+    session: &str,
+    turn: &str,
+    root: &str,
+    program: &str,
+    goal_id: &str,
 ) -> Result<(String, u64, Value), String> {
     use runtime::RuntimeEventStoreBackend as _;
     let program_stream = format!("agentic-program:{program}");
@@ -7102,104 +8289,258 @@ fn c_original_review_for_external_goal(
             || envelope["action"]["kind"] != "objective_review"
             || envelope["actor"]["session_id"] != session
             || envelope["actor"]["turn_id"] != turn
-            || envelope["actor"]["root_execution_id"] != root {
+            || envelope["actor"]["root_execution_id"] != root
+        {
             continue;
         }
-        let Some(key) = envelope["action_id"].as_str() else { continue; };
+        let Some(key) = envelope["action_id"].as_str() else {
+            continue;
+        };
         let source = format!("execution-effect:{key}");
-        let Some(primary) = store.event_by_idempotency_key(&source, &format!("{key}:receipt"))
-            .map_err(|error| error.to_string())? else { continue; };
+        let Some(primary) = store
+            .event_by_idempotency_key(&source, &format!("{key}:receipt"))
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
         let outcome = &primary.payload["outcome"];
-        if outcome["tool_use_id"] != "d-objective-review" || outcome["tool_name"] != "objective_review"
-            || outcome["status"] != "executed" || !outcome["error"].is_null()
-            || primary.commit_cursor <= action.commit_cursor { continue; }
-        let Some(output) = outcome["output"].as_str() else { continue; };
-        let Ok(observation) = serde_json::from_str::<harness_contract::agent_action::AgentActionObservation>(output) else { continue; };
-        if observation.action_id != key || observation.program_id != program || observation.revision != action.sequence
+        if outcome["tool_use_id"] != "d-objective-review"
+            || outcome["tool_name"] != "objective_review"
+            || outcome["status"] != "executed"
+            || !outcome["error"].is_null()
+            || primary.commit_cursor <= action.commit_cursor
+        {
+            continue;
+        }
+        let Some(output) = outcome["output"].as_str() else {
+            continue;
+        };
+        let Ok(observation) =
+            serde_json::from_str::<harness_contract::agent_action::AgentActionObservation>(output)
+        else {
+            continue;
+        };
+        if observation.action_id != key
+            || observation.program_id != program
+            || observation.revision != action.sequence
             || observation.status != harness_contract::agent_action::AgentActionStatus::Applied
-            || observation.duplicate || observation.error.is_some() { continue; }
+            || observation.duplicate
+            || observation.error.is_some()
+        {
+            continue;
+        }
         let replay = &primary.payload["replay"];
         let parent = &replay["parent_execution"];
-        let Some(node) = parent["node_id"].as_str() else { continue; };
-        let Some(attempt) = replay["parent_execution_attempt"].as_u64() else { continue; };
-        if replay["session_id"] != session || replay["call_id"] != "d-objective-review"
-            || parent["execution_id"] != root || ticket_graph != root || ticket_node != node
-            || u64::from(ticket_attempt) != attempt || attempt == 0 { continue; }
+        let Some(node) = parent["node_id"].as_str() else {
+            continue;
+        };
+        let Some(attempt) = replay["parent_execution_attempt"].as_u64() else {
+            continue;
+        };
+        if replay["session_id"] != session
+            || replay["call_id"] != "d-objective-review"
+            || parent["execution_id"] != root
+            || ticket_graph != root
+            || ticket_node != node
+            || u64::from(ticket_attempt) != attempt
+            || attempt == 0
+        {
+            continue;
+        }
         let graph = graph_store.load(root).map_err(|error| error.to_string())?;
-        let lineage = graph.lineage.as_ref().ok_or("original root review lineage missing")?;
-        if graph.parent_execution.is_some() || lineage.session_id != session || lineage.turn_id != turn { continue; }
-        let (ticket, position) = graph_store.original_binding_start_for_test(&graph, node, ticket_attempt)
+        let lineage = graph
+            .lineage
+            .as_ref()
+            .ok_or("original root review lineage missing")?;
+        if graph.parent_execution.is_some()
+            || lineage.session_id != session
+            || lineage.turn_id != turn
+        {
+            continue;
+        }
+        let (ticket, position) = graph_store
+            .original_binding_start_for_test(&graph, node, ticket_attempt)
             .map_err(|error| error.to_string())?;
-        if ticket.graph_id != root || ticket.node_id != node || ticket.attempt != ticket_attempt
-            || ticket.executor_kind != "tool_batch" || position.1 >= action.commit_cursor { continue; }
-        let batch = runtime::step_snapshot::decode_persisted_tool_batch_for_test(&ticket.payload_ref)
-            .map_err(|error| error.to_string())?;
+        if ticket.graph_id != root
+            || ticket.node_id != node
+            || ticket.attempt != ticket_attempt
+            || ticket.executor_kind != "tool_batch"
+            || position.1 >= action.commit_cursor
+        {
+            continue;
+        }
+        let batch =
+            runtime::step_snapshot::decode_persisted_tool_batch_for_test(&ticket.payload_ref)
+                .map_err(|error| error.to_string())?;
         let plan_events = store.list_stream(&format!("session:{session}"))?;
-        let plans = plan_events.iter().filter(|event| event.kind == "tool.execution_plan.created")
+        let plans = plan_events
+            .iter()
+            .filter(|event| event.kind == "tool.execution_plan.created")
             .flat_map(|event| event.payload["tasks"].as_array().into_iter().flatten())
-            .filter(|task| task["tool_call_id"] == "d-objective-review" && task["tool_name"] == "objective_review")
+            .filter(|task| {
+                task["tool_call_id"] == "d-objective-review"
+                    && task["tool_name"] == "objective_review"
+            })
             .collect::<Vec<_>>();
-        let [plan] = plans.as_slice() else { continue; };
-        let step: runtime::step_snapshot::StepCallBinding = serde_json::from_value(plan["step_binding"].clone())
-            .map_err(|error| error.to_string())?;
-        let calls = batch["calls"].as_array().ok_or("original objective review ticket calls missing")?
-            .iter().filter(|item| item["id"] == "d-objective-review").collect::<Vec<_>>();
-        let [call] = calls.as_slice() else { continue; };
-        let Some(input) = call["input"].as_str() else { continue; };
-        if batch["session_id"] != session || call["name"] != "objective_review"
-            || step.effect_idempotency_key() != key || step.snapshot.identity.session_id != session
-            || step.snapshot.identity.turn_id != turn || step.snapshot.identity.execution_id.as_deref() != Some(root)
+        let [plan] = plans.as_slice() else {
+            continue;
+        };
+        let step: runtime::step_snapshot::StepCallBinding =
+            serde_json::from_value(plan["step_binding"].clone())
+                .map_err(|error| error.to_string())?;
+        let calls = batch["calls"]
+            .as_array()
+            .ok_or("original objective review ticket calls missing")?
+            .iter()
+            .filter(|item| item["id"] == "d-objective-review")
+            .collect::<Vec<_>>();
+        let [call] = calls.as_slice() else {
+            continue;
+        };
+        let Some(input) = call["input"].as_str() else {
+            continue;
+        };
+        if batch["session_id"] != session
+            || call["name"] != "objective_review"
+            || step.effect_idempotency_key() != key
+            || step.snapshot.identity.session_id != session
+            || step.snapshot.identity.turn_id != turn
+            || step.snapshot.identity.execution_id.as_deref() != Some(root)
             || step.snapshot.identity.run_ref.is_some()
-            || call["origin"] != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
+            || call["origin"]
+                != serde_json::to_value(&step.origin).map_err(|error| error.to_string())?
             || batch["step_snapshots"].get(step.snapshot.identity.step_id.as_str())
                 != Some(&serde_json::to_value(&*step.snapshot).map_err(|error| error.to_string())?)
-            || harness_contract::step::parse_strict_json(input).map_err(|error| error.to_string())?
-                != plan["normalized_input"] { continue; }
-        let starts: Vec<_> = store.list_stream(root)?.into_iter().filter(|event|
-            event.sequence == position.0 && event.commit_cursor == position.1 && event.transaction_index == position.2
-        ).collect();
-        let [start] = starts.as_slice() else { continue; };
-        let Some(start_receipt) = backend.original_transaction_receipt(&start.transaction_id)
-            .map_err(|error| error.to_string())? else { continue; };
-        if start_receipt.transaction_id != start.transaction_id || start_receipt.commit_cursor != start.commit_cursor
-            || start_receipt.event_ids.get(start.transaction_index as usize) != Some(&start.event_id)
-            || !start_receipt.stream_revisions.iter().any(|source| source.stream_id == start.stream_id
-                && source.expected_revision < start.sequence && start.sequence <= source.committed_revision) { continue; }
+            || harness_contract::step::parse_strict_json(input)
+                .map_err(|error| error.to_string())?
+                != plan["normalized_input"]
+        {
+            continue;
+        }
+        let starts: Vec<_> = store
+            .list_stream(root)?
+            .into_iter()
+            .filter(|event| {
+                event.sequence == position.0
+                    && event.commit_cursor == position.1
+                    && event.transaction_index == position.2
+            })
+            .collect();
+        let [start] = starts.as_slice() else {
+            continue;
+        };
+        let Some(start_receipt) = backend
+            .original_transaction_receipt(&start.transaction_id)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        if start_receipt.transaction_id != start.transaction_id
+            || start_receipt.commit_cursor != start.commit_cursor
+            || start_receipt
+                .event_ids
+                .get(start.transaction_index as usize)
+                != Some(&start.event_id)
+            || !start_receipt.stream_revisions.iter().any(|source| {
+                source.stream_id == start.stream_id
+                    && source.expected_revision < start.sequence
+                    && start.sequence <= source.committed_revision
+            })
+        {
+            continue;
+        }
         let index_stream = format!("execution-agent-receipts:{root}:{node}:{attempt}");
-        let Some(index) = store.event_by_idempotency_key(&index_stream, &format!("agent-tool-receipt:{key}"))
-            .map_err(|error| error.to_string())? else { continue; };
-        let Some(physical) = backend.original_transaction_receipt(&primary.transaction_id)
-            .map_err(|error| error.to_string())? else { continue; };
-        if primary.kind != "execution.effect.receipt" || index.kind != "execution.agent_tool.receipt"
-            || primary.scope != runtime::RuntimeEventScope::ExecutionNode || index.scope != primary.scope
-            || primary.actor.as_deref() != Some("governed_tool") || index.actor != primary.actor
-            || primary.transaction_id != index.transaction_id || primary.commit_cursor != index.commit_cursor
-            || primary.transaction_index >= index.transaction_index || primary.payload["outcome"] != index.payload["outcome"]
-            || physical.transaction_id != primary.transaction_id || physical.commit_cursor != primary.commit_cursor
+        let Some(index) = store
+            .event_by_idempotency_key(&index_stream, &format!("agent-tool-receipt:{key}"))
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        let Some(physical) = backend
+            .original_transaction_receipt(&primary.transaction_id)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        if primary.kind != "execution.effect.receipt"
+            || index.kind != "execution.agent_tool.receipt"
+            || primary.scope != runtime::RuntimeEventScope::ExecutionNode
+            || index.scope != primary.scope
+            || primary.actor.as_deref() != Some("governed_tool")
+            || index.actor != primary.actor
+            || primary.transaction_id != index.transaction_id
+            || primary.commit_cursor != index.commit_cursor
+            || primary.transaction_index >= index.transaction_index
+            || primary.payload["outcome"] != index.payload["outcome"]
+            || physical.transaction_id != primary.transaction_id
+            || physical.commit_cursor != primary.commit_cursor
             || physical.event_ids.get(primary.transaction_index as usize) != Some(&primary.event_id)
             || physical.event_ids.get(index.transaction_index as usize) != Some(&index.event_id)
-            || ![&primary, &index].iter().all(|event| physical.stream_revisions.iter().any(|source|
-                source.stream_id == event.stream_id && source.expected_revision < event.sequence && event.sequence <= source.committed_revision)) { continue; }
-        let goal_events: Vec<_> = store.list_stream(&goal_stream)?.into_iter().filter(|event|
-            event.kind == "goal.revised" && event.transaction_id == action.transaction_id
-                && event.commit_cursor == action.commit_cursor).collect();
-        let [original_goal] = goal_events.as_slice() else { continue; };
-        let Some(action_receipt) = backend.original_transaction_receipt(&action.transaction_id)
-            .map_err(|error| error.to_string())? else { continue; };
-        if action_receipt.transaction_id != action.transaction_id || action_receipt.commit_cursor != action.commit_cursor
-            || action_receipt.event_ids.get(action.transaction_index as usize) != Some(&action.event_id)
-            || action_receipt.event_ids.get(original_goal.transaction_index as usize) != Some(&original_goal.event_id)
-            || !action_receipt.stream_revisions.iter().any(|source| source.stream_id == program_stream
-                && source.expected_revision < action.sequence && action.sequence <= source.committed_revision)
-            || !action_receipt.stream_revisions.iter().any(|source| source.stream_id == goal_stream
-                && source.committed_revision == original_goal.sequence
-                && source.expected_revision.checked_add(1) == Some(original_goal.sequence)) { continue; }
-        matches.push((action.transaction_id.clone(), original_goal.sequence, original_goal.payload["goal"].clone()));
+            || ![&primary, &index].iter().all(|event| {
+                physical.stream_revisions.iter().any(|source| {
+                    source.stream_id == event.stream_id
+                        && source.expected_revision < event.sequence
+                        && event.sequence <= source.committed_revision
+                })
+            })
+        {
+            continue;
+        }
+        let goal_events: Vec<_> = store
+            .list_stream(&goal_stream)?
+            .into_iter()
+            .filter(|event| {
+                event.kind == "goal.revised"
+                    && event.transaction_id == action.transaction_id
+                    && event.commit_cursor == action.commit_cursor
+            })
+            .collect();
+        let [original_goal] = goal_events.as_slice() else {
+            continue;
+        };
+        let Some(action_receipt) = backend
+            .original_transaction_receipt(&action.transaction_id)
+            .map_err(|error| error.to_string())?
+        else {
+            continue;
+        };
+        if action_receipt.transaction_id != action.transaction_id
+            || action_receipt.commit_cursor != action.commit_cursor
+            || action_receipt
+                .event_ids
+                .get(action.transaction_index as usize)
+                != Some(&action.event_id)
+            || action_receipt
+                .event_ids
+                .get(original_goal.transaction_index as usize)
+                != Some(&original_goal.event_id)
+            || !action_receipt.stream_revisions.iter().any(|source| {
+                source.stream_id == program_stream
+                    && source.expected_revision < action.sequence
+                    && action.sequence <= source.committed_revision
+            })
+            || !action_receipt.stream_revisions.iter().any(|source| {
+                source.stream_id == goal_stream
+                    && source.committed_revision == original_goal.sequence
+                    && source.expected_revision.checked_add(1) == Some(original_goal.sequence)
+            })
+        {
+            continue;
+        }
+        matches.push((
+            action.transaction_id.clone(),
+            original_goal.sequence,
+            original_goal.payload["goal"].clone(),
+        ));
     }
     let [(transaction_id, original_head, original_goal)] = matches.as_slice() else {
         return Err("same-call original review and receipt missing or ambiguous".into());
     };
-    Ok((transaction_id.clone(), *original_head, original_goal.clone()))
+    Ok((
+        transaction_id.clone(),
+        *original_head,
+        original_goal.clone(),
+    ))
 }
 
 fn c_append_external_goal(
@@ -7216,22 +8557,52 @@ fn c_append_external_goal(
     if serde_json::to_value(&current).map_err(|error| error.to_string())? != *original_goal {
         return Err("Goal changed before external update".into());
     }
-    goals.revise(goal_id, current.revision, current.user_sequence + 1, "external concurrent constraint", |goal| {
-        goal.constraints.push("external concurrent constraint".into());
-        vec!["constraints".into()]
-    })?;
-    let updates: Vec<_> = store.list_stream(&goal_stream)?.into_iter().filter(|event|
-        event.sequence == original_head + 1 && event.kind == "goal.revised"
-            && event.transaction_id != *transaction_id
-            && event.payload["goal"]["constraints"].as_array().is_some_and(|constraints|
-                constraints.iter().any(|constraint| constraint == "external concurrent constraint"))).collect();
-    let [update] = updates.as_slice() else { return Err("external Goal revision missing or ambiguous".into()); };
-    let update_receipt = backend.original_transaction_receipt(&update.transaction_id)
-        .map_err(|error| error.to_string())?.ok_or("external Goal transaction receipt missing")?;
-    if update_receipt.transaction_id != update.transaction_id || update_receipt.commit_cursor != update.commit_cursor
-        || update_receipt.event_ids.get(update.transaction_index as usize) != Some(&update.event_id)
-        || !update_receipt.stream_revisions.iter().any(|source| source.stream_id == goal_stream
-            && source.expected_revision == *original_head && source.committed_revision == *original_head + 1) {
+    goals.revise(
+        goal_id,
+        current.revision,
+        current.user_sequence + 1,
+        "external concurrent constraint",
+        |goal| {
+            goal.constraints
+                .push("external concurrent constraint".into());
+            vec!["constraints".into()]
+        },
+    )?;
+    let updates: Vec<_> = store
+        .list_stream(&goal_stream)?
+        .into_iter()
+        .filter(|event| {
+            event.sequence == original_head + 1
+                && event.kind == "goal.revised"
+                && event.transaction_id != *transaction_id
+                && event.payload["goal"]["constraints"]
+                    .as_array()
+                    .is_some_and(|constraints| {
+                        constraints
+                            .iter()
+                            .any(|constraint| constraint == "external concurrent constraint")
+                    })
+        })
+        .collect();
+    let [update] = updates.as_slice() else {
+        return Err("external Goal revision missing or ambiguous".into());
+    };
+    let update_receipt = backend
+        .original_transaction_receipt(&update.transaction_id)
+        .map_err(|error| error.to_string())?
+        .ok_or("external Goal transaction receipt missing")?;
+    if update_receipt.transaction_id != update.transaction_id
+        || update_receipt.commit_cursor != update.commit_cursor
+        || update_receipt
+            .event_ids
+            .get(update.transaction_index as usize)
+            != Some(&update.event_id)
+        || !update_receipt.stream_revisions.iter().any(|source| {
+            source.stream_id == goal_stream
+                && source.expected_revision == *original_head
+                && source.committed_revision == *original_head + 1
+        })
+    {
         return Err("external Goal revision transaction differs".into());
     }
     Ok((transaction_id.clone(), *original_head, original_head + 1))
@@ -7239,77 +8610,163 @@ fn c_append_external_goal(
 
 // Observe the existing owner phase trace, not a second commit path. Missing,
 // incomplete or mismatched trace remains unknown and cannot satisfy the gate.
-fn c_observed_external_goal_cas(graph: &str, node: &str, attempt: u32, goal_stream: &str, old: u64, new: u64) -> bool {
+fn c_observed_external_goal_cas(
+    graph: &str,
+    node: &str,
+    attempt: u32,
+    goal_stream: &str,
+    old: u64,
+    new: u64,
+) -> bool {
     use sha2::{Digest as _, Sha256};
-    let Some(dir) = std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR") else { return false; };
-    let Ok(log) = std::fs::read_to_string(std::path::PathBuf::from(dir).join("callback-complete.log")) else { return false; };
+    let Some(dir) = std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR") else {
+        return false;
+    };
+    let Ok(log) =
+        std::fs::read_to_string(std::path::PathBuf::from(dir).join("callback-complete.log"))
+    else {
+        return false;
+    };
     let graph = format!("graph_sha256={:x}", Sha256::digest(graph.as_bytes()));
     let node = format!("node_sha256={:x}", Sha256::digest(node.as_bytes()));
-    let source = format!("source_sha256=Some(\"{:x}\")", Sha256::digest(goal_stream.as_bytes()));
+    let source = format!(
+        "source_sha256=Some(\"{:x}\")",
+        Sha256::digest(goal_stream.as_bytes())
+    );
     let attempt = format!("attempt={attempt}");
     let expected = format!("expected=Some({old})");
     let actual = format!("actual=Some({new})");
-    log.split_inclusive('\n').filter(|line| line.ends_with('\n')).any(|line| {
-        let fields = line.split_whitespace().collect::<Vec<_>>();
-        line.starts_with("k05_runner_cas_error ") && fields.contains(&graph.as_str()) && fields.contains(&node.as_str())
-            && fields.contains(&attempt.as_str()) && fields.contains(&"category=event_store_stale_revision")
-            && fields.contains(&"source_kind=goal") && fields.contains(&source.as_str())
-            && fields.contains(&expected.as_str()) && fields.contains(&actual.as_str())
-    })
+    log.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .any(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            line.starts_with("k05_runner_cas_error ")
+                && fields.contains(&graph.as_str())
+                && fields.contains(&node.as_str())
+                && fields.contains(&attempt.as_str())
+                && fields.contains(&"category=event_store_stale_revision")
+                && fields.contains(&"source_kind=goal")
+                && fields.contains(&source.as_str())
+                && fields.contains(&expected.as_str())
+                && fields.contains(&actual.as_str())
+        })
 }
 
 async fn a8_original_member_coordinates(
-    services: &RecoveryServices, request: &ProviderRequest, session: &str, turn: &str,
+    services: &RecoveryServices,
+    request: &ProviderRequest,
+    session: &str,
+    turn: &str,
 ) -> (String, String, u32) {
-    let rows = services.topology.session_store.get_session_domain_events_by_kind_limited(
-        session, "context.provider_request_packed", 0, 10_001).await.unwrap();
+    let rows = services
+        .topology
+        .session_store
+        .get_session_domain_events_by_kind_limited(
+            session,
+            "context.provider_request_packed",
+            0,
+            10_001,
+        )
+        .await
+        .unwrap();
     assert!(rows.len() < 10_001, "original packed events are complete");
-    let packed: Vec<_> = rows.iter().map(|row| session::SessionDomainEvent::from_session_event(row).unwrap())
-        .filter(|event| event.session_id == session && event.payload["turn_id"] == turn
-            && event.payload["body_sha256"] == request.body_sha256).collect();
-    let [unique_packed_7104] = packed.as_slice() else { panic!("expected the original packed exactly once") };
-    let execution = unique_packed_7104.payload["execution_id"].as_str().expect("original member execution");
-    let runs: Vec<_> = services.runtime.runtime_services().agent_runtime().list().into_iter()
-        .filter(|run| run.run_id == execution && run.session_id == session).collect();
-    let [unique_runs_7108] = runs.as_slice() else { panic!("expected the original runs exactly once") };
-    (unique_runs_7108.graph_id.clone(), runs[0].node_id.clone(), runs[0].attempt)
+    let packed: Vec<_> = rows
+        .iter()
+        .map(|row| session::SessionDomainEvent::from_session_event(row).unwrap())
+        .filter(|event| {
+            event.session_id == session
+                && event.payload["turn_id"] == turn
+                && event.payload["body_sha256"] == request.body_sha256
+        })
+        .collect();
+    let [unique_packed_7104] = packed.as_slice() else {
+        panic!("expected the original packed exactly once")
+    };
+    let execution = unique_packed_7104.payload["execution_id"]
+        .as_str()
+        .expect("original member execution");
+    let runs: Vec<_> = services
+        .runtime
+        .runtime_services()
+        .agent_runtime()
+        .list()
+        .into_iter()
+        .filter(|run| run.run_id == execution && run.session_id == session)
+        .collect();
+    let [unique_runs_7108] = runs.as_slice() else {
+        panic!("expected the original runs exactly once")
+    };
+    (
+        unique_runs_7108.graph_id.clone(),
+        runs[0].node_id.clone(),
+        runs[0].attempt,
+    )
 }
 
-async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_read: bool, directory_read: bool) {
+async fn c_original_session_worker_fixture(
+    missing: Option<u8>,
+    native_colon_read: bool,
+    directory_read: bool,
+) {
     let compute = missing.is_some();
-    use futures::FutureExt;
     use crate::services::session_service::activation::{EnsureSessionRequest, SessionSource};
+    use futures::FutureExt;
     struct RestoreEnvironment(Vec<(&'static str, Option<std::ffi::OsString>)>);
     impl Drop for RestoreEnvironment {
         fn drop(&mut self) {
             for (key, value) in &self.0 {
-                if let Some(value) = value { std::env::set_var(key, value); }
-                else { std::env::remove_var(key); }
+                if let Some(value) = value {
+                    std::env::set_var(key, value);
+                } else {
+                    std::env::remove_var(key);
+                }
             }
         }
     }
     // This ignored integration test must run alone in a child process.
     let _environment = if compute {
-        let keys = ["COWD_EVAL_HARNESS", "COWD_EVAL_CORPUS_ID", "COWD_MODEL_TEMPERATURE"];
-        let restore = RestoreEnvironment(keys.into_iter().map(|key| (key, std::env::var_os(key))).collect());
+        let keys = [
+            "COWD_EVAL_HARNESS",
+            "COWD_EVAL_CORPUS_ID",
+            "COWD_MODEL_TEMPERATURE",
+        ];
+        let restore = RestoreEnvironment(
+            keys.into_iter()
+                .map(|key| (key, std::env::var_os(key)))
+                .collect(),
+        );
         std::env::set_var("COWD_EVAL_HARNESS", "1");
         std::env::set_var("COWD_EVAL_CORPUS_ID", "live-scenarios-v1");
         std::env::set_var("COWD_MODEL_TEMPERATURE", "0");
         Some(restore)
-    } else { None };
+    } else {
+        None
+    };
     let root = fixture_root();
     std::fs::create_dir_all(root.path().join("workspace")).unwrap();
     if compute {
-        std::fs::write(root.path().join("workspace/target.txt"), "bounded-ticket-proof").unwrap();
-        std::fs::write(root.path().join("workspace/outside.txt"), "must-not-be-read").unwrap();
+        std::fs::write(
+            root.path().join("workspace/target.txt"),
+            "bounded-ticket-proof",
+        )
+        .unwrap();
+        std::fs::write(
+            root.path().join("workspace/outside.txt"),
+            "must-not-be-read",
+        )
+        .unwrap();
     }
     let mut provider = LoopbackProvider::start("root").await;
     let providers = provider_registry_with_early(&[&provider], native_colon_read);
     let topology = SelectedStorageTopology::compose_for_test(
-        &root.path().join("home"), &root.path().join("workspace"),
-    ).unwrap();
+        &root.path().join("home"),
+        &root.path().join("workspace"),
+    )
+    .unwrap();
     let services = RecoveryServices::start(root.path(), topology, providers).await;
-    services.bounded_missing.store(missing.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
+    services
+        .bounded_missing
+        .store(missing.unwrap_or(0), std::sync::atomic::Ordering::SeqCst);
     let runtime = services.runtime.runtime_services();
     let session = format!("c-delegated-ingress:{}", uuid::Uuid::new_v4());
     let identity = std::sync::Mutex::new(None::<(String, String)>);
@@ -7821,7 +9278,7 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
                                 .unwrap().into_iter().filter(|event| event.kind == "execution.read.receipt")
                                 .collect::<Vec<_>>();
                             let [primary] = receipts.as_slice() else { panic!("one original read receipt required") };
-                            assert_eq!(session_events.iter().filter(|event| event.kind == "model.item_completed"
+                            assert_eq!(session_events.iter().filter(|event| event.kind == "model_items"
                                 && event.payload["tool_call_id"] == "d-review-read").count(), 1,
                                 "the provider supplied exactly one original read");
                             // Bind the same original read's acquisition to both durable
@@ -8266,13 +9723,28 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
         }
     }).catch_unwind().await;
     if let Err(panic) = &run {
-        let identity = identity.lock().unwrap_or_else(|error| error.into_inner()).clone();
-        let (turn, graph) = identity.map(|(turn, graph)| (turn, Some(graph)))
+        let identity = identity
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let (turn, graph) = identity
+            .map(|(turn, graph)| (turn, Some(graph)))
             .unwrap_or_else(|| ("unknown-before-admission".into(), None));
-        let failure = panic.downcast_ref::<String>().map(String::as_str)
-            .or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("non-string panic");
-        let packed = services.topology.session_store.get_session_domain_events_by_kind_limited(
-            &session, "context.provider_request_packed", 0, 10_001).await;
+        let failure = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("non-string panic");
+        let packed = services
+            .topology
+            .session_store
+            .get_session_domain_events_by_kind_limited(
+                &session,
+                "context.provider_request_packed",
+                0,
+                10_001,
+            )
+            .await;
         let packed_facts = packed.as_ref().ok().map(|rows| rows.iter().filter_map(|row|
             session::SessionDomainEvent::from_session_event(row).ok().map(|event| json!({
                 "sequence":event.sequence, "session_id":event.session_id,
@@ -8282,10 +9754,18 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
             }))).collect::<Vec<_>>());
         // Preserve only the original admission already returned to this fixture;
         // do not launch a blocking backend query while unwinding the failed run.
-        let ingress_admission = ingress_admission.try_lock().ok().and_then(|value| value.clone());
+        let ingress_admission = ingress_admission
+            .try_lock()
+            .ok()
+            .and_then(|value| value.clone());
         let active_turn = match services.runtime.active_turns.state.try_lock() {
             Ok(state) => match state.controls.get(&turn) {
-                Some(control) if control.session_id == session && control.execution_id.as_deref() == graph.as_deref() => "matching_active_owner",
+                Some(control)
+                    if control.session_id == session
+                        && control.execution_id.as_deref() == graph.as_deref() =>
+                {
+                    "matching_active_owner"
+                }
                 Some(_) => "owner_identity_differs",
                 None => "not_found",
             },
@@ -8301,8 +9781,12 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
             failure, "Gateway Session turn binds original claim control; installation unobserved on early failure",
             "Gateway Session ingress owns Goal; inspect original Goal event", None, Some(route_facts)).await;
     }
-    let cleanup_identity = identity.lock().unwrap_or_else(|error| error.into_inner()).clone();
-    let (cleanup_turn, cleanup_graph) = cleanup_identity.map(|(turn, graph)| (turn, Some(graph)))
+    let cleanup_identity = identity
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let (cleanup_turn, cleanup_graph) = cleanup_identity
+        .map(|(turn, graph)| (turn, Some(graph)))
         .unwrap_or_else(|| ("unknown-before-admission".into(), None));
     let cleanup_model = provider.model.clone();
     let evidence_result = if std::env::var_os("COWD_P0_CAPTURE_ORIGINAL_REVIEW").is_some() {
@@ -8413,14 +9897,19 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
                 Err(format!("P0 synchronous original evidence observation panicked: {reason}"))
             },
         }
-    } else { Ok(()) };
+    } else {
+        Ok(())
+    };
     drop(runtime);
     drop(provider);
     let (progress_tx, progress_rx) = tokio::sync::oneshot::channel();
     let mut cleanup_task = tokio::spawn(async move {
-        std::panic::AssertUnwindSafe(services.stop_with_original_failure_export(Some(
-            (session, cleanup_turn, cleanup_graph, cleanup_model)
-        ), Some(progress_tx))).catch_unwind().await
+        std::panic::AssertUnwindSafe(services.stop_with_original_failure_export(
+            Some((session, cleanup_turn, cleanup_graph, cleanup_model)),
+            Some(progress_tx),
+        ))
+        .catch_unwind()
+        .await
     });
     let (cleanup, first_report) = tokio::select! {
         result = &mut cleanup_task => (Some(result), None),
@@ -8439,29 +9928,41 @@ async fn c_original_session_worker_fixture(missing: Option<u8>, native_colon_rea
             let path = std::path::PathBuf::from(root).join("shutdown-first-report.json");
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
-            #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; options.mode(0o600); }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
             use std::io::Write;
             let mut file = options.open(&path).map_err(|error| error.to_string())?;
             file.write_all(&bytes).map_err(|error| error.to_string())?;
             Ok::<_, String>(())
         });
         match saved {
-            Ok(()) => eprintln!("original first execution report saved to private fixture evidence"),
+            Ok(()) => {
+                eprintln!("original first execution report saved to private fixture evidence")
+            }
             Err(error) => eprintln!("original first execution report unavailable: {error}"),
         }
     }
-    if let Err(error) = &evidence_result { eprintln!("P0 synchronous evidence failed: {error}"); }
+    if let Err(error) = &evidence_result {
+        eprintln!("P0 synchronous evidence failed: {error}");
+    }
     match &cleanup {
         Some(Ok(Ok(Err(error)))) => eprintln!("original Gateway stop unresolved: {error}"),
         Some(Ok(Err(_))) => eprintln!("original Gateway stop panicked"),
         Some(Err(error)) => eprintln!("original Gateway stop task failed: {error}"),
         None => eprintln!("original Gateway stop remains unresolved at its first deadline"),
-        _ => {},
+        _ => {}
     }
-    if let Err(panic) = run { std::panic::resume_unwind(panic); }
-    if let Err(error) = evidence_result { panic!("P0 synchronous evidence failed: {error}"); }
+    if let Err(panic) = run {
+        std::panic::resume_unwind(panic);
+    }
+    if let Err(error) = evidence_result {
+        panic!("P0 synchronous evidence failed: {error}");
+    }
     match cleanup {
-        Some(Ok(Ok(Ok(_)))) => {},
+        Some(Ok(Ok(Ok(_)))) => {}
         Some(Ok(Ok(Err(error)))) => panic!("original Gateway stop unresolved: {error}"),
         Some(Ok(Err(panic))) => std::panic::resume_unwind(panic),
         Some(Err(error)) => panic!("original Gateway stop task failed: {error}"),
@@ -8473,14 +9974,21 @@ async fn e1_v3_blocked_a_original_candidate(
     services: &RecoveryServices,
     provider: &mut LoopbackProvider,
 ) -> (
-    String, String, String, String,
+    String,
+    String,
+    String,
+    String,
     runtime::execution_core::graph::NodeExecutionTicket,
     runtime::SessionTerminalInput,
     tokio::sync::oneshot::Sender<()>,
 ) {
     use crate::services::session_service::activation::{EnsureSessionRequest, SessionSource};
     let session_id = format!("v3-pg-blocked:{}", uuid::Uuid::new_v4());
-    let mut create = EnsureSessionRequest::new(&session_id, Some(provider.model.clone()), SessionSource::Tui);
+    let mut create = EnsureSessionRequest::new(
+        &session_id,
+        Some(provider.model.clone()),
+        SessionSource::Tui,
+    );
     create.owner_principal_id = Some("recovery-operator".into());
     services.session.create_user_session(create).await.unwrap();
     let input = harness_contract::turn::SessionInputEnvelope::text(
@@ -8495,37 +10003,82 @@ async fn e1_v3_blocked_a_original_candidate(
     let program_id = harness_contract::agent_action::program_id_for_objective(
         &harness_contract::agent_action::root_objective_id(&session_id, &turn_id),
     );
-    let candidate = runtime.synthesize_executor().observe_terminal_candidate_for_test(&graph_id).unwrap();
-    c_root_tool(services, provider, &session_id, &turn_id, &graph_id, &program_id,
-        "v3-open-pg-business", "message_publish", json!({
+    let candidate = runtime
+        .synthesize_executor()
+        .observe_terminal_candidate_for_test(&graph_id)
+        .unwrap();
+    c_root_tool(
+        services,
+        provider,
+        &session_id,
+        &turn_id,
+        &graph_id,
+        &program_id,
+        "v3-open-pg-business",
+        "message_publish",
+        json!({
             "topic_ref":format!("topic:{program_id}"),"summary":"work began"
-        })).await;
+        }),
+    )
+    .await;
     provider.wait_for_tool_result("v3-open-pg-business").await;
     let program_stream = format!("agentic-program:{program_id}");
-    assert_eq!(services.topology.runtime_event_store.list_stream(&program_stream).unwrap()
-        .iter().filter(|event| event.kind == "agentic.action_applied"
-            && event.status.as_deref() == Some("applied")
-            && event.payload["envelope"]["action"]["kind"] == "message_publish"
-            && event.payload["envelope"]["action"]["input"]["topic_ref"] == format!("topic:{program_id}")
-        ).count(), 1, "the original message_publish is applied once");
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .list_stream(&program_stream)
+            .unwrap()
+            .iter()
+            .filter(|event| event.kind == "agentic.action_applied"
+                && event.status.as_deref() == Some("applied")
+                && event.payload["envelope"]["action"]["kind"] == "message_publish"
+                && event.payload["envelope"]["action"]["input"]["topic_ref"]
+                    == format!("topic:{program_id}"))
+            .count(),
+        1,
+        "the original message_publish is applied once"
+    );
     c_root_tool(services, provider, &session_id, &turn_id, &graph_id, &program_id,
         "v3-rejected-pg-business", "objective_complete_request", json!({
             "blocked":false,"result_refs":["message:not-a-reviewed-result"],"evidence_refs":[],"unresolved":[]
         })).await;
-    provider.wait_for_tool_result("v3-rejected-pg-business").await;
-    let rejected = services.topology.runtime_event_store.list_stream(&program_stream).unwrap()
-        .into_iter().filter(|event| event.kind == "agentic.completion_rejected"
-            && event.status.as_deref() == Some("rejected")
-            && event.payload["envelope"]["action"]["kind"] == "objective_complete_request"
-            && event.payload["envelope"]["action"]["input"]["result_refs"] == json!(["message:not-a-reviewed-result"])
-        ).collect::<Vec<_>>();
-    assert_eq!(rejected.len(), 1, "the original invalid request is rejected once");
-    let artifact = services.topology.artifact_store.write_bytes(
-        harness_contract::context::ArtifactWriteDescriptor {
-            media_type:"text/plain".into(), visibility_scope:format!("session:{session_id}"),
-            expected_bytes:None, original_name:None,
-        }, b"Unreviewed result must not satisfy the Goal",
-    ).await.unwrap();
+    provider
+        .wait_for_tool_result("v3-rejected-pg-business")
+        .await;
+    let rejected = services
+        .topology
+        .runtime_event_store
+        .list_stream(&program_stream)
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            event.kind == "agentic.completion_rejected"
+                && event.status.as_deref() == Some("rejected")
+                && event.payload["envelope"]["action"]["kind"] == "objective_complete_request"
+                && event.payload["envelope"]["action"]["input"]["result_refs"]
+                    == json!(["message:not-a-reviewed-result"])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rejected.len(),
+        1,
+        "the original invalid request is rejected once"
+    );
+    let artifact = services
+        .topology
+        .artifact_store
+        .write_bytes(
+            harness_contract::context::ArtifactWriteDescriptor {
+                media_type: "text/plain".into(),
+                visibility_scope: format!("session:{session_id}"),
+                expected_bytes: None,
+                original_name: None,
+            },
+            b"Unreviewed result must not satisfy the Goal",
+        )
+        .await
+        .unwrap();
     c_root_tool(services, provider, &session_id, &turn_id, &graph_id, &program_id,
         "v3-request-pg-business", "objective_complete_request", json!({
             "blocked":false,"result_refs":[artifact.selector.as_str()],"evidence_refs":[],"unresolved":[]
@@ -8547,26 +10100,52 @@ async fn e1_v3_blocked_a_original_candidate(
                 }
             }
         }
-    }).await.expect("original blocked terminal candidate deadline");
+    })
+    .await
+    .expect("original blocked terminal candidate deadline");
     let goal_id = format!("goal:{graph_id}");
     let goal = runtime.goal_store().get(&goal_id).unwrap().unwrap();
-    assert_eq!(goal.completion, harness_contract::goal::GoalCompletion::Blocked);
+    assert_eq!(
+        goal.completion,
+        harness_contract::goal::GoalCompletion::Blocked
+    );
     let program = runtime.agent_action_service().project(&program_id).unwrap();
-    assert_eq!(program.objective_verdict.as_ref().unwrap().kind,
-        harness_contract::goal::ObjectiveTerminalKind::Blocked);
-    let program_events = services.topology.runtime_event_store.list_stream(&program_stream).unwrap();
-    assert_eq!(program_events.iter().filter(|event| event.kind == "agentic.action_applied"
-        && event.status.as_deref() == Some("applied")
-        && event.payload["envelope"]["action"]["kind"] == "objective_complete_request"
-        && event.payload["envelope"]["action"]["input"]["result_refs"] == json!([artifact.selector.as_str()])
-    ).count(), 1, "the original result-backed request is applied once");
+    assert_eq!(
+        program.objective_verdict.as_ref().unwrap().kind,
+        harness_contract::goal::ObjectiveTerminalKind::Blocked
+    );
+    let program_events = services
+        .topology
+        .runtime_event_store
+        .list_stream(&program_stream)
+        .unwrap();
+    assert_eq!(
+        program_events
+            .iter()
+            .filter(|event| event.kind == "agentic.action_applied"
+                && event.status.as_deref() == Some("applied")
+                && event.payload["envelope"]["action"]["kind"] == "objective_complete_request"
+                && event.payload["envelope"]["action"]["input"]["result_refs"]
+                    == json!([artifact.selector.as_str()]))
+            .count(),
+        1,
+        "the original result-backed request is applied once"
+    );
     let program_a = program_events.last().unwrap().clone();
-    let goal_a = services.topology.runtime_event_store.list_stream(&format!("goal:{goal_id}")).unwrap().pop().unwrap();
+    let goal_a = services
+        .topology
+        .runtime_event_store
+        .list_stream(&format!("goal:{goal_id}"))
+        .unwrap()
+        .pop()
+        .unwrap();
     assert_eq!(program_a.transaction_id, goal_a.transaction_id);
     assert_eq!(program_a.commit_cursor, goal_a.commit_cursor);
     assert_eq!(ticket.graph_id, graph_id);
     assert_eq!(staged.terminal_id, admission.terminal_id);
-    (session_id, turn_id, request_id, program_id, ticket, staged, release)
+    (
+        session_id, turn_id, request_id, program_id, ticket, staged, release,
+    )
 }
 
 // Recover the original Blocked A, B and Session delivery across adapters.
@@ -8585,35 +10164,60 @@ async fn real_blocked_a_survives_restart_and_b_binds_exact_source_before_outbox_
             // on stdout even when stderr is empty.
             let saved = (|| -> Result<String, String> {
                 use std::io::Write as _;
-                use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
-                let dir = std::path::PathBuf::from(std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR")
-                    .ok_or("private evidence directory unavailable")?);
+                use std::os::unix::fs::{
+                    MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+                };
+                let dir = std::path::PathBuf::from(
+                    std::env::var_os("COWD_FIXTURE_EVIDENCE_DIR")
+                        .ok_or("private evidence directory unavailable")?,
+                );
                 let meta = std::fs::symlink_metadata(&dir).map_err(|e| e.to_string())?;
-                let uid = std::fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
-                let tmpfs = std::process::Command::new("stat").args(["-f", "-c", "%T"])
-                    .arg(&dir).output().map_err(|e| e.to_string())?;
-                if !meta.file_type().is_dir() || meta.uid() != uid
+                let uid = std::fs::metadata("/proc/self")
+                    .map_err(|e| e.to_string())?
+                    .uid();
+                let tmpfs = std::process::Command::new("stat")
+                    .args(["-f", "-c", "%T"])
+                    .arg(&dir)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                if !meta.file_type().is_dir()
+                    || meta.uid() != uid
                     || meta.permissions().mode() & 0o777 != 0o700
-                    || !tmpfs.status.success() || tmpfs.stdout != b"tmpfs\n" {
+                    || !tmpfs.status.success()
+                    || tmpfs.stdout != b"tmpfs\n"
+                {
                     return Err("private owned 0700 tmpfs evidence directory required".into());
                 }
                 let stem = format!("v3-blocked-child-{}", uuid::Uuid::new_v4());
                 let mut refs = Vec::new();
                 for (name, bytes) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
                     let path = dir.join(format!("{stem}-{name}.log"));
-                    let mut file = std::fs::OpenOptions::new().write(true).create_new(true)
-                        .mode(0o600).open(&path).map_err(|e| e.to_string())?;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&path)
+                        .map_err(|e| e.to_string())?;
                     const LIMIT: usize = 1024 * 1024;
                     let offset = bytes.len().saturating_sub(LIMIT);
-                    writeln!(file, "total_bytes={} retained_tail_bytes={}", bytes.len(), bytes.len() - offset)
+                    writeln!(
+                        file,
+                        "total_bytes={} retained_tail_bytes={}",
+                        bytes.len(),
+                        bytes.len() - offset
+                    )
+                    .map_err(|e| e.to_string())?;
+                    file.write_all(&bytes[offset..])
                         .map_err(|e| e.to_string())?;
-                    file.write_all(&bytes[offset..]).map_err(|e| e.to_string())?;
                     refs.push(path.display().to_string());
                 }
                 Ok(refs.join(" "))
             })();
-            panic!("isolated original recovery failed: {}; private child evidence: {}", output.status,
-                saved.unwrap_or_else(|error| format!("unavailable ({error})")));
+            panic!(
+                "isolated original recovery failed: {}; private child evidence: {}",
+                output.status,
+                saved.unwrap_or_else(|error| format!("unavailable ({error})"))
+            );
         }
         return;
     }
@@ -8622,30 +10226,70 @@ async fn real_blocked_a_survives_restart_and_b_binds_exact_source_before_outbox_
     let mut provider = LoopbackProvider::start("root").await;
     let providers = provider_registry(&[&provider]);
     let topology = SelectedStorageTopology::compose_for_test(
-        &root.path().join("home"), &root.path().join("workspace"),
-    ).unwrap();
+        &root.path().join("home"),
+        &root.path().join("workspace"),
+    )
+    .unwrap();
     let services = RecoveryServices::start(root.path(), topology, providers.clone()).await;
     let (session_id, turn_id, request_id, program_id, old_ticket, old_staged, held) =
         e1_v3_blocked_a_original_candidate(&services, &mut provider).await;
     let goal_id = format!("goal:{}", old_ticket.graph_id);
     let program_stream = format!("agentic-program:{program_id}");
-    let program_a = services.topology.runtime_event_store.list_stream(&program_stream).unwrap().pop().unwrap();
-    let goal_a = services.topology.runtime_event_store.list_stream(&format!("goal:{goal_id}")).unwrap().pop().unwrap();
+    let program_a = services
+        .topology
+        .runtime_event_store
+        .list_stream(&program_stream)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let goal_a = services
+        .topology
+        .runtime_event_store
+        .list_stream(&format!("goal:{goal_id}"))
+        .unwrap()
+        .pop()
+        .unwrap();
     assert_eq!(program_a.transaction_id, goal_a.transaction_id);
     assert_eq!(program_a.commit_cursor, goal_a.commit_cursor);
     let a_cursor = program_a.commit_cursor;
-    let a_goal = services.runtime.runtime_services().goal_store().get(&goal_id).unwrap().unwrap();
-    assert_eq!(a_goal.completion, harness_contract::goal::GoalCompletion::Blocked);
-    assert!(services.topology.runtime_event_store.session_terminal(&old_staged.terminal_id).unwrap().is_none());
+    let a_goal = services
+        .runtime
+        .runtime_services()
+        .goal_store()
+        .get(&goal_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        a_goal.completion,
+        harness_contract::goal::GoalCompletion::Blocked
+    );
+    assert!(services
+        .topology
+        .runtime_event_store
+        .session_terminal(&old_staged.terminal_id)
+        .unwrap()
+        .is_none());
     services.supervisor.stop_accepting();
-    services.runtime.runtime_services().shutdown_execution().await;
-    assert!(held.send(()).is_err(), "old synthesize owner must stop before restart");
+    services
+        .runtime
+        .runtime_services()
+        .shutdown_execution()
+        .await;
+    assert!(
+        held.send(()).is_err(),
+        "old synthesize owner must stop before restart"
+    );
     let lease = services.stop().await;
     let topology = lease.rebuild().unwrap();
     drop(lease);
     let mut services = RecoveryServices::start_with_notifications(
-        root.path(), topology, providers.clone(), None, Some(old_ticket.graph_id.clone()),
-    ).await;
+        root.path(),
+        topology,
+        providers.clone(),
+        None,
+        Some(old_ticket.graph_id.clone()),
+    )
+    .await;
     let mut recovered_candidate = services.recovered_candidate.take().unwrap();
     let (ticket, staged, release) = tokio::time::timeout(Duration::from_secs(120), async {
         let mut rounds = 0;
@@ -8663,7 +10307,9 @@ async fn real_blocked_a_survives_restart_and_b_binds_exact_source_before_outbox_
                 }
             }
         }
-    }).await.expect("restarted blocked terminal candidate deadline");
+    })
+    .await
+    .expect("restarted blocked terminal candidate deadline");
     assert_eq!(ticket.graph_id, old_ticket.graph_id);
     assert_eq!(ticket.node_id, old_ticket.node_id);
     assert_eq!(ticket.idempotency_key, old_ticket.idempotency_key);
@@ -8672,18 +10318,65 @@ async fn real_blocked_a_survives_restart_and_b_binds_exact_source_before_outbox_
     assert_eq!(staged.terminal_id, old_staged.terminal_id);
     let runtime = services.runtime.runtime_services();
     assert_eq!(runtime.goal_store().get(&goal_id).unwrap().unwrap(), a_goal);
-    assert_eq!(services.topology.runtime_event_store.list_stream(&program_stream).unwrap().last().unwrap(), &program_a);
-    assert_eq!(services.topology.runtime_event_store.list_stream(&format!("goal:{goal_id}")).unwrap().last().unwrap(), &goal_a);
-    assert!(services.topology.runtime_event_store.session_terminal(&staged.terminal_id).unwrap().is_none());
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .list_stream(&program_stream)
+            .unwrap()
+            .last()
+            .unwrap(),
+        &program_a
+    );
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .list_stream(&format!("goal:{goal_id}"))
+            .unwrap()
+            .last()
+            .unwrap(),
+        &goal_a
+    );
+    assert!(services
+        .topology
+        .runtime_event_store
+        .session_terminal(&staged.terminal_id)
+        .unwrap()
+        .is_none());
     let before_graph = runtime.graph_state_store().load(&ticket.graph_id).unwrap();
-    assert_eq!(before_graph.node_statuses.get(&ticket.node_id),
-        Some(&harness_contract::execution_graph::ExecutionNodeStatus::Running));
-    assert_eq!(services.topology.runtime_event_store.stream_revision(&ticket.graph_id).unwrap(), before_graph.revision);
-    let before_terminal_revision = services.topology.runtime_event_store
-        .stream_revision(&format!("session-terminal:{request_id}")).unwrap();
-    let input = services.session.runtime_input(&request_id).await.unwrap().unwrap();
-    let failed = runtime.commit_service().observe_terminal_append_failure_for_test(&staged.terminal_id).unwrap();
-    let witness = TerminalCheckWitness::new(&services.topology, "v3_blocked_terminal_hit", "runtime_events");
+    assert_eq!(
+        before_graph.node_statuses.get(&ticket.node_id),
+        Some(&harness_contract::execution_graph::ExecutionNodeStatus::Running)
+    );
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .stream_revision(&ticket.graph_id)
+            .unwrap(),
+        before_graph.revision
+    );
+    let before_terminal_revision = services
+        .topology
+        .runtime_event_store
+        .stream_revision(&format!("session-terminal:{request_id}"))
+        .unwrap();
+    let input = services
+        .session
+        .runtime_input(&request_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let failed = runtime
+        .commit_service()
+        .observe_terminal_append_failure_for_test(&staged.terminal_id)
+        .unwrap();
+    let witness = TerminalCheckWitness::new(
+        &services.topology,
+        "v3_blocked_terminal_hit",
+        "runtime_events",
+    );
     let terminal_literal = staged.terminal_id.replace('\'', "''");
     services.topology.postgres_executor.checkout_critical().unwrap().batch_execute(&format!(
         "ALTER TABLE {} ADD CONSTRAINT v3_blocked_terminal_reject CHECK (CASE WHEN kind = 'runtime.session.terminal_requested' AND payload->>'terminal_id' = '{terminal_literal}' THEN nextval('{}'::regclass) = 0 ELSE TRUE END)",
@@ -8692,24 +10385,83 @@ async fn real_blocked_a_survives_restart_and_b_binds_exact_source_before_outbox_
     assert_eq!(witness.state(&services.topology), (1, false));
     services.supervisor.stop_accepting();
     release.send(()).unwrap();
-    let error = tokio::time::timeout(Duration::from_secs(30), failed).await.unwrap().unwrap();
-    assert_eq!(error.class, runtime::execution_core::graph::TerminalAppendFailureClass::Storage, "{error:?}");
+    let error = tokio::time::timeout(Duration::from_secs(30), failed)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        error.class,
+        runtime::execution_core::graph::TerminalAppendFailureClass::Storage,
+        "{error:?}"
+    );
     runtime.shutdown_execution().await;
     assert_eq!(witness.state(&services.topology), (1, true));
-    assert_eq!(runtime.graph_state_store().load(&ticket.graph_id).unwrap(), before_graph);
-    assert_eq!(services.topology.runtime_event_store.stream_revision(&ticket.graph_id).unwrap(), before_graph.revision);
+    assert_eq!(
+        runtime.graph_state_store().load(&ticket.graph_id).unwrap(),
+        before_graph
+    );
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .stream_revision(&ticket.graph_id)
+            .unwrap(),
+        before_graph.revision
+    );
     assert_eq!(runtime.goal_store().get(&goal_id).unwrap().unwrap(), a_goal);
-    assert_eq!(services.topology.runtime_event_store.stream_revision(&format!("session-terminal:{request_id}")).unwrap(), before_terminal_revision);
-    assert!(services.topology.runtime_event_store.session_terminal(&staged.terminal_id).unwrap().is_none());
-    assert_eq!(services.topology.runtime_event_store.list_stream(&program_stream).unwrap().last().unwrap(), &program_a);
-    assert_eq!(services.topology.runtime_event_store.list_stream(&format!("goal:{goal_id}")).unwrap().last().unwrap(), &goal_a);
-    services.topology.postgres_executor.checkout_critical().unwrap()
-        .batch_execute(&format!("ALTER TABLE {} DROP CONSTRAINT v3_blocked_terminal_reject", witness.table)).unwrap();
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .stream_revision(&format!("session-terminal:{request_id}"))
+            .unwrap(),
+        before_terminal_revision
+    );
+    assert!(services
+        .topology
+        .runtime_event_store
+        .session_terminal(&staged.terminal_id)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .list_stream(&program_stream)
+            .unwrap()
+            .last()
+            .unwrap(),
+        &program_a
+    );
+    assert_eq!(
+        services
+            .topology
+            .runtime_event_store
+            .list_stream(&format!("goal:{goal_id}"))
+            .unwrap()
+            .last()
+            .unwrap(),
+        &goal_a
+    );
+    services
+        .topology
+        .postgres_executor
+        .checkout_critical()
+        .unwrap()
+        .batch_execute(&format!(
+            "ALTER TABLE {} DROP CONSTRAINT v3_blocked_terminal_reject",
+            witness.table
+        ))
+        .unwrap();
     drop(runtime);
     let identity = RequestIdentity {
-        session_id: session_id.clone(), request_id: request_id.clone(), turn_id: turn_id.clone(),
-        generation: input.session_generation, sequence: input.sequence as u64,
-        terminal_id: staged.terminal_id.clone(), execution_id: ticket.graph_id.clone(),
+        session_id: session_id.clone(),
+        request_id: request_id.clone(),
+        turn_id: turn_id.clone(),
+        generation: input.session_generation,
+        sequence: input.sequence as u64,
+        terminal_id: staged.terminal_id.clone(),
+        execution_id: ticket.graph_id.clone(),
     };
     let mut observer = observe(identity.clone()).unwrap();
     let rebuilt = restart_services(root.path(), services, providers).await;
@@ -8742,87 +10494,273 @@ async fn real_blocked_a_survives_restart_and_b_binds_exact_source_before_outbox_
         panic!("blocked recovery did not reach its current Session claim")
     }).await.expect("original recovered B delivery deadline");
     assert_eq!(record.terminal_id, staged.terminal_id);
-    assert_eq!(record.execution_id.as_deref(), Some(ticket.graph_id.as_str()));
+    assert_eq!(
+        record.execution_id.as_deref(),
+        Some(ticket.graph_id.as_str())
+    );
     assert_eq!(record.request_id.as_deref(), Some(request_id.as_str()));
     assert_eq!(record.turn_id.as_deref(), Some(turn_id.as_str()));
     assert_eq!(record.session_generation, Some(input.session_generation));
     assert_eq!(record.input_sequence, Some(input.sequence as u64));
     assert_eq!(record.claim_owner.as_deref(), Some(worker.as_str()));
-    let mut before_commit = register(&record.terminal_id, &worker, record.revision, Point::BeforeSessionCommit).unwrap();
-    let mut after_commit = register(&record.terminal_id, &worker, record.revision, Point::AfterSessionCommit).unwrap();
-    let mut before_ack = register(&record.terminal_id, &worker, record.revision, Point::BeforeAck).unwrap();
-    let mut after_ack = register(&record.terminal_id, &worker, record.revision, Point::AfterAck).unwrap();
+    let mut before_commit = register(
+        &record.terminal_id,
+        &worker,
+        record.revision,
+        Point::BeforeSessionCommit,
+    )
+    .unwrap();
+    let mut after_commit = register(
+        &record.terminal_id,
+        &worker,
+        record.revision,
+        Point::AfterSessionCommit,
+    )
+    .unwrap();
+    let mut before_ack = register(
+        &record.terminal_id,
+        &worker,
+        record.revision,
+        Point::BeforeAck,
+    )
+    .unwrap();
+    let mut after_ack = register(
+        &record.terminal_id,
+        &worker,
+        record.revision,
+        Point::AfterAck,
+    )
+    .unwrap();
     observer.bind().unwrap();
-    tokio::time::timeout(Duration::from_secs(30), &mut before_commit.hit).await.unwrap().unwrap();
-    let b_event = rebuilt.topology.runtime_event_store.list_stream(&format!("session-terminal:{request_id}")).unwrap().pop().unwrap();
-    assert_eq!(b_event.payload["objective_verdict"]["a_commit_cursor"], a_cursor);
-    assert_eq!(b_event.payload["objective_verdict"]["verdict"]["kind"], "blocked");
-    let backend = runtime_postgres::PostgresRuntimeEventStore::new(rebuilt.topology.postgres_executor.clone()).unwrap();
-    let receipt = backend.original_transaction_receipt(&b_event.transaction_id).unwrap().unwrap();
-    assert!(receipt.stream_revisions.iter().any(|source| source.stream_id == format!("goal:{goal_id}")
-        && source.expected_revision == rebuilt.topology.runtime_event_store.stream_revision(&format!("goal:{goal_id}")).unwrap()));
-    assert_eq!(rebuilt.topology.runtime_event_store.list_stream(&program_stream).unwrap().last().unwrap(), &program_a);
+    tokio::time::timeout(Duration::from_secs(30), &mut before_commit.hit)
+        .await
+        .unwrap()
+        .unwrap();
+    let b_event = rebuilt
+        .topology
+        .runtime_event_store
+        .list_stream(&format!("session-terminal:{request_id}"))
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(
+        b_event.payload["objective_verdict"]["a_commit_cursor"],
+        a_cursor
+    );
+    assert_eq!(
+        b_event.payload["objective_verdict"]["verdict"]["kind"],
+        "blocked"
+    );
+    let backend = runtime_postgres::PostgresRuntimeEventStore::new(
+        rebuilt.topology.postgres_executor.clone(),
+    )
+    .unwrap();
+    let receipt = backend
+        .original_transaction_receipt(&b_event.transaction_id)
+        .unwrap()
+        .unwrap();
+    assert!(receipt
+        .stream_revisions
+        .iter()
+        .any(|source| source.stream_id == format!("goal:{goal_id}")
+            && source.expected_revision
+                == rebuilt
+                    .topology
+                    .runtime_event_store
+                    .stream_revision(&format!("goal:{goal_id}"))
+                    .unwrap()));
+    assert_eq!(
+        rebuilt
+            .topology
+            .runtime_event_store
+            .list_stream(&program_stream)
+            .unwrap()
+            .last()
+            .unwrap(),
+        &program_a
+    );
 
     // Reconstruct the exact original Session write from the already produced B
     // artifact, with the same annotation function as the delivery owner.
-    let payload = crate::session_runtime_bridge::load_terminal_payload(&rebuilt.topology.artifact_store, &record).await.unwrap();
+    let payload = crate::session_runtime_bridge::load_terminal_payload(
+        &rebuilt.topology.artifact_store,
+        &record,
+    )
+    .await
+    .unwrap();
     let ingress_message_id = payload.ingress_message_id.clone().unwrap();
-    let mut rows = payload.transcript.clone().unwrap_or_else(|| vec![crate::session_runtime_bridge::DecodedTerminalTranscriptMessage {
-        role: "assistant".into(), content_json: json!([{"type":"text","text":payload.text.clone()}]).to_string(),
-        blocks_count:1, tool_use_id:None, tool_name:None, token_usage_json:payload.token_usage_json.clone(),
-    }]);
+    let mut rows = payload.transcript.clone().unwrap_or_else(|| {
+        vec![
+            crate::session_runtime_bridge::DecodedTerminalTranscriptMessage {
+                role: "assistant".into(),
+                content_json: json!([{"type":"text","text":payload.text.clone()}]).to_string(),
+                blocks_count: 1,
+                tool_use_id: None,
+                tool_name: None,
+                token_usage_json: payload.token_usage_json.clone(),
+            },
+        ]
+    });
     crate::session_runtime_bridge::fixture_annotate_terminal_tool_instances(
-        &mut rows, record.execution_id.as_deref(), record.turn_id.as_deref(), Some(&ingress_message_id));
+        &mut rows,
+        record.execution_id.as_deref(),
+        record.turn_id.as_deref(),
+        Some(&ingress_message_id),
+    );
     let row_count = rows.len();
-    let messages = rows.into_iter().enumerate().map(|(index, row)| session::SessionMessage {
-        stable_message_id:if index + 1 == row_count { record.message_id.clone() } else { format!("{}:transcript:{index}", record.message_id) },
-        session_id:session_id.clone(), sequence:index, role:row.role, content_json:row.content_json,
-        blocks_count:row.blocks_count, tool_use_id:row.tool_use_id, tool_name:row.tool_name,
-        token_usage_json:row.token_usage_json, created_at_ms:0,
-    }).collect();
+    let messages = rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| session::SessionMessage {
+            stable_message_id: if index + 1 == row_count {
+                record.message_id.clone()
+            } else {
+                format!("{}:transcript:{index}", record.message_id)
+            },
+            session_id: session_id.clone(),
+            sequence: index,
+            role: row.role,
+            content_json: row.content_json,
+            blocks_count: row.blocks_count,
+            tool_use_id: row.tool_use_id,
+            tool_name: row.tool_name,
+            token_usage_json: row.token_usage_json,
+            created_at_ms: 0,
+        })
+        .collect();
     let original = session::SessionTerminalTranscriptCommit {
-        terminal_message_id:record.message_id.clone(), ingress_message_id, session_id:session_id.clone(), turn_id:turn_id.clone(), messages,
-        runtime_commit_cursor:record.commit_cursor,
-        consumed_input_sequence:payload.consumed_input_sequence.unwrap_or(record.input_sequence.unwrap() as usize).max(record.input_sequence.unwrap() as usize),
-        created_at_ms:recovery_now_ms(),
-        fence:session::SessionTerminalExecutionFence { request_id:request_id.clone(), input_sequence:record.input_sequence.unwrap() as usize,
-            session_generation:record.session_generation.unwrap(), claim_owner:record.input_claim_owner.clone().unwrap(),
-            claim_token:record.input_claim_token.clone().unwrap(), claim_fence_epoch:record.input_claim_revision.unwrap() },
+        terminal_message_id: record.message_id.clone(),
+        ingress_message_id,
+        session_id: session_id.clone(),
+        turn_id: turn_id.clone(),
+        messages,
+        runtime_commit_cursor: record.commit_cursor,
+        consumed_input_sequence: payload
+            .consumed_input_sequence
+            .unwrap_or(record.input_sequence.unwrap() as usize)
+            .max(record.input_sequence.unwrap() as usize),
+        created_at_ms: recovery_now_ms(),
+        fence: session::SessionTerminalExecutionFence {
+            request_id: request_id.clone(),
+            input_sequence: record.input_sequence.unwrap() as usize,
+            session_generation: record.session_generation.unwrap(),
+            claim_owner: record.input_claim_owner.clone().unwrap(),
+            claim_token: record.input_claim_token.clone().unwrap(),
+            claim_fence_epoch: record.input_claim_revision.unwrap(),
+        },
     };
-    let sessions = session_postgres::PostgresSessionStore::new(rebuilt.topology.postgres_executor.clone()).unwrap();
+    let sessions =
+        session_postgres::PostgresSessionStore::new(rebuilt.topology.postgres_executor.clone())
+            .unwrap();
     let before_count = sessions.get_message_count(&session_id).unwrap();
-    let mut stale = original.clone(); stale.fence.claim_fence_epoch += 1;
-    assert!(matches!(sessions.commit_terminal_transcript_if_fenced(&stale), Err(session::SessionError::StaleExecutionFence(_))));
-    assert_eq!(sessions.get_message_count(&session_id).unwrap(), before_count);
-    let committed = sessions.commit_terminal_transcript_if_fenced(&original).unwrap();
+    let mut stale = original.clone();
+    stale.fence.claim_fence_epoch += 1;
+    assert!(matches!(
+        sessions.commit_terminal_transcript_if_fenced(&stale),
+        Err(session::SessionError::StaleExecutionFence(_))
+    ));
+    assert_eq!(
+        sessions.get_message_count(&session_id).unwrap(),
+        before_count
+    );
+    let committed = sessions
+        .commit_terminal_transcript_if_fenced(&original)
+        .unwrap();
     assert!(committed.inserted);
-    assert_eq!(committed.input.status, session::SessionRuntimeInputStatus::Completed);
+    assert_eq!(
+        committed.input.status,
+        session::SessionRuntimeInputStatus::Completed
+    );
     let after_count = sessions.get_message_count(&session_id).unwrap();
     assert_eq!(after_count, before_count + row_count);
-    assert!(!sessions.commit_terminal_transcript_if_fenced(&original).unwrap().inserted);
-    assert_eq!(sessions.get_message_count(&session_id).unwrap(), after_count);
+    assert!(
+        !sessions
+            .commit_terminal_transcript_if_fenced(&original)
+            .unwrap()
+            .inserted
+    );
+    assert_eq!(
+        sessions.get_message_count(&session_id).unwrap(),
+        after_count
+    );
     before_commit.release(Release::Continue).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), &mut after_commit.hit).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(30), &mut after_commit.hit)
+        .await
+        .unwrap()
+        .unwrap();
     after_commit.release(Release::Continue).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), &mut before_ack.hit).await.unwrap().unwrap();
-    assert_eq!(sessions.get_message_count(&session_id).unwrap(), after_count,
-        "the real worker consumed the already committed transcript idempotently");
+    tokio::time::timeout(Duration::from_secs(30), &mut before_ack.hit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sessions.get_message_count(&session_id).unwrap(),
+        after_count,
+        "the real worker consumed the already committed transcript idempotently"
+    );
 
-    let reopened = Arc::new(runtime_postgres::PostgresRuntimeEventStore::new(rebuilt.topology.postgres_executor.clone()).unwrap().into_runtime_event_store());
-    reopened.bind_artifact_store(Arc::clone(&rebuilt.topology.artifact_store)).unwrap();
+    let reopened = Arc::new(
+        runtime_postgres::PostgresRuntimeEventStore::new(
+            rebuilt.topology.postgres_executor.clone(),
+        )
+        .unwrap()
+        .into_runtime_event_store(),
+    );
+    reopened
+        .bind_artifact_store(Arc::clone(&rebuilt.topology.artifact_store))
+        .unwrap();
     let reclaim_at = record.claim_expires_at_ms.unwrap() + 1;
-    let second_claim = reopened.claim_session_terminals("v3-recovery-worker", reclaim_at, 10, 1).unwrap().remove(0);
+    let second_claim = reopened
+        .claim_session_terminals("v3-recovery-worker", reclaim_at, 10, 1)
+        .unwrap()
+        .remove(0);
     assert_eq!(second_claim.message_id, record.message_id);
     assert_eq!(second_claim.commit_cursor, record.commit_cursor);
-    assert!(reopened.ack_session_terminal(&record.terminal_id, &worker, record.revision, reclaim_at + 1).is_err());
-    let materialized = reopened.ack_session_terminal(&second_claim.terminal_id, "v3-recovery-worker", second_claim.revision, reclaim_at + 1).unwrap();
+    assert!(reopened
+        .ack_session_terminal(
+            &record.terminal_id,
+            &worker,
+            record.revision,
+            reclaim_at + 1
+        )
+        .is_err());
+    let materialized = reopened
+        .ack_session_terminal(
+            &second_claim.terminal_id,
+            "v3-recovery-worker",
+            second_claim.revision,
+            reclaim_at + 1,
+        )
+        .unwrap();
     assert_eq!(materialized.status, "materialized");
-    assert_eq!(reopened.list_stream(&program_stream).unwrap().last().unwrap().commit_cursor, a_cursor);
+    assert_eq!(
+        reopened
+            .list_stream(&program_stream)
+            .unwrap()
+            .last()
+            .unwrap()
+            .commit_cursor,
+        a_cursor
+    );
     before_ack.release(Release::Continue).unwrap();
-    tokio::time::timeout(Duration::from_secs(30), &mut after_ack.hit).await.unwrap().unwrap();
-    assert_eq!(sessions.get_message_count(&session_id).unwrap(), after_count);
-    assert_eq!(reopened.session_terminal(&record.terminal_id).unwrap().unwrap().status, "materialized");
+    tokio::time::timeout(Duration::from_secs(30), &mut after_ack.hit)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sessions.get_message_count(&session_id).unwrap(),
+        after_count
+    );
+    assert_eq!(
+        reopened
+            .session_terminal(&record.terminal_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        "materialized"
+    );
     after_ack.release(Release::Continue).unwrap();
-    drop(sessions); drop(reopened);
+    drop(sessions);
+    drop(reopened);
     let _lease = rebuilt.stop().await;
 }

@@ -1327,7 +1327,7 @@ impl ChatView {
             lines.push(Line::from(Span::styled(
                 format!(
                     "  tools {} · memory {}/{} · approvals {} · files {}",
-                    metrics.tool_calls,
+                    metrics.tool_invocations,
                     metrics.memory_recalls,
                     metrics.memory_evidence,
                     metrics.approvals,
@@ -2087,7 +2087,7 @@ mod tests {
         app.execution.last_progress_at_ms = Some(current_time_ms().saturating_sub(500));
         app.execution.current_run_metrics =
             Some(harness_contract::projection::RunMetricsProjection {
-                tool_calls: 4,
+                tool_invocations: 4,
                 memory_recalls: 2,
                 memory_evidence: 1,
                 approvals: 1,

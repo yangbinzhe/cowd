@@ -27,9 +27,20 @@ mod semantic_progress;
 #[cfg(feature = "test-fixtures")]
 pub fn k02_semantic_progress_fixture() -> Result<(), String> {
     use crate::conversation::AssistantEvent;
-    let store = Arc::new(ExecutionLiveStore::with_hot_state(Arc::new(RuntimeEventStore::for_test()), Arc::new(RuntimeHotStatePlane::default())));
-    let context = crate::CowdExecutionContext { execution_id: "k02-fixture-exec".into(), session_id: "k02-fixture-session".into(), turn_id: "k02-fixture-turn".into() };
-    store.record_queued(&context.session_id, context.execution_id.clone(), context.turn_id.clone());
+    let store = Arc::new(ExecutionLiveStore::with_hot_state(
+        Arc::new(RuntimeEventStore::for_test()),
+        Arc::new(RuntimeHotStatePlane::default()),
+    ));
+    let context = crate::CowdExecutionContext {
+        execution_id: "k02-fixture-exec".into(),
+        session_id: "k02-fixture-session".into(),
+        turn_id: "k02-fixture-turn".into(),
+    };
+    store.record_queued(
+        &context.session_id,
+        context.execution_id.clone(),
+        context.turn_id.clone(),
+    );
     let generation = store.allocate_model_usage_generation(&context.execution_id)?;
     let bus = crate::CowdEventBus::new();
     let observer = Arc::clone(&store);
@@ -40,31 +51,95 @@ pub fn k02_semantic_progress_fixture() -> Result<(), String> {
     });
     let _scope = bus.enter_execution(context.clone());
     let mut surface = bus.subscribe();
-    let before = store.execution_live(&context.execution_id).ok_or("missing initial projection")?;
-    crate::conversation::k02_apply_fixture_event(&bus, AssistantEvent::PrivateReasoningDelta(String::new()))?;
-    let empty = store.execution_live(&context.execution_id).ok_or("missing empty projection")?;
-    if empty.revision != before.revision { return Err("empty event advanced revision".into()); }
-    while surface.try_recv().is_ok() {}
-    crate::conversation::k02_apply_fixture_event(&bus, AssistantEvent::PrivateReasoningDelta("fixture-private-content".into()))?;
-    let progressed = store.execution_live(&context.execution_id).ok_or("missing progressed projection")?;
-    if progressed.revision <= empty.revision || progressed.output_bytes != 0 || progressed.output_preview.is_some() { return Err("private progress missing or exposed".into()); }
-    while let Ok(event) = surface.try_recv() {
-        if serde_json::to_string(&event).map_err(|error| error.to_string())?.contains("fixture-private-content") { return Err("private content escaped to Surface".into()); }
+    let before = store
+        .execution_live(&context.execution_id)
+        .ok_or("missing initial projection")?;
+    crate::conversation::k02_apply_fixture_event(
+        &bus,
+        AssistantEvent::PrivateReasoningDelta(String::new()),
+    )?;
+    let empty = store
+        .execution_live(&context.execution_id)
+        .ok_or("missing empty projection")?;
+    if empty.revision != before.revision {
+        return Err("empty event advanced revision".into());
     }
-    let scoped = |sequence| CowdEvent::ExecutionScoped { context: context.clone(), activity_binding: None, event: Box::new(CowdEvent::RuntimeSemanticProgress { sequence }) };
+    while surface.try_recv().is_ok() {}
+    crate::conversation::k02_apply_fixture_event(
+        &bus,
+        AssistantEvent::PrivateReasoningDelta("fixture-private-content".into()),
+    )?;
+    let progressed = store
+        .execution_live(&context.execution_id)
+        .ok_or("missing progressed projection")?;
+    if progressed.revision <= empty.revision
+        || progressed.output_bytes != 0
+        || progressed.output_preview.is_some()
+    {
+        return Err("private progress missing or exposed".into());
+    }
+    while let Ok(event) = surface.try_recv() {
+        if serde_json::to_string(&event)
+            .map_err(|error| error.to_string())?
+            .contains("fixture-private-content")
+        {
+            return Err("private content escaped to Surface".into());
+        }
+    }
+    let scoped = |sequence| CowdEvent::ExecutionScoped {
+        context: context.clone(),
+        activity_binding: None,
+        event: Box::new(CowdEvent::RuntimeSemanticProgress { sequence }),
+    };
     store.observe_event_with_generation(&context.session_id, &scoped(1), generation);
     store.observe_event_with_generation(&context.session_id, &scoped(2), 0);
-    if store.execution_live(&context.execution_id).ok_or("missing replay projection")?.revision != progressed.revision { return Err("replay or generation zero advanced".into()); }
+    if store
+        .execution_live(&context.execution_id)
+        .ok_or("missing replay projection")?
+        .revision
+        != progressed.revision
+    {
+        return Err("replay or generation zero advanced".into());
+    }
     let next_generation = store.allocate_model_usage_generation(&context.execution_id)?;
-    let current = store.execution_live(&context.execution_id).ok_or("missing generation projection")?.revision;
+    let current = store
+        .execution_live(&context.execution_id)
+        .ok_or("missing generation projection")?
+        .revision;
     store.observe_event_with_generation(&context.session_id, &scoped(2), generation);
-    if store.execution_live(&context.execution_id).ok_or("missing stale projection")?.revision != current { return Err("stale generation advanced".into()); }
+    if store
+        .execution_live(&context.execution_id)
+        .ok_or("missing stale projection")?
+        .revision
+        != current
+    {
+        return Err("stale generation advanced".into());
+    }
     store.observe_event_with_generation(&context.session_id, &scoped(1), next_generation);
-    if store.execution_live(&context.execution_id).ok_or("missing new generation projection")?.revision <= current { return Err("new generation did not advance".into()); }
-    if !store.cancel(&context.execution_id, "fixture cancel".into())? { return Err("fixture cancellation failed".into()); }
-    let terminal = store.execution_live(&context.execution_id).ok_or("missing terminal projection")?.revision;
+    if store
+        .execution_live(&context.execution_id)
+        .ok_or("missing new generation projection")?
+        .revision
+        <= current
+    {
+        return Err("new generation did not advance".into());
+    }
+    if !store.cancel(&context.execution_id, "fixture cancel".into())? {
+        return Err("fixture cancellation failed".into());
+    }
+    let terminal = store
+        .execution_live(&context.execution_id)
+        .ok_or("missing terminal projection")?
+        .revision;
     store.observe_event_with_generation(&context.session_id, &scoped(2), next_generation);
-    if store.execution_live(&context.execution_id).ok_or("missing final projection")?.revision != terminal { return Err("terminal revision changed".into()); }
+    if store
+        .execution_live(&context.execution_id)
+        .ok_or("missing final projection")?
+        .revision
+        != terminal
+    {
+        return Err("terminal revision changed".into());
+    }
     Ok(())
 }
 
@@ -441,10 +516,10 @@ impl LiveExecutionRecord {
         if self.live.context_usage.is_none() {
             self.live.context_usage = previous_context;
         }
-        self.live.metrics.tool_calls = self
+        self.live.metrics.tool_invocations = self
             .live
             .metrics
-            .tool_calls
+            .tool_invocations
             .max(report.observations.len() as u64);
         self.live.metrics.memory_recalls = self.live.metrics.memory_recalls.max(
             report
@@ -600,7 +675,8 @@ impl LiveExecutionRecord {
         }
         for reference in &event.refs {
             if reference.kind == "tool_invocation" && self.tool_ids.insert(reference.id.clone()) {
-                self.live.metrics.tool_calls = self.live.metrics.tool_calls.saturating_add(1);
+                self.live.metrics.tool_invocations =
+                    self.live.metrics.tool_invocations.saturating_add(1);
                 changed = true;
             }
         }
@@ -977,8 +1053,8 @@ impl ExecutionLiveStore {
                     return;
                 };
                 if record.tool_ids.insert(tool_call_id.clone()) {
-                    record.live.metrics.tool_calls =
-                        record.live.metrics.tool_calls.saturating_add(1);
+                    record.live.metrics.tool_invocations =
+                        record.live.metrics.tool_invocations.saturating_add(1);
                     record.touch();
                     true
                 } else {
@@ -988,8 +1064,8 @@ impl ExecutionLiveStore {
             CowdEvent::ToolStart { id, name, preview } => {
                 let mut changed = false;
                 if record.tool_ids.insert(id.clone()) {
-                    record.live.metrics.tool_calls =
-                        record.live.metrics.tool_calls.saturating_add(1);
+                    record.live.metrics.tool_invocations =
+                        record.live.metrics.tool_invocations.saturating_add(1);
                     changed = true;
                 }
                 if let Some(path) = file_touch_path(name, preview) {
@@ -1150,7 +1226,9 @@ impl ExecutionLiveStore {
         let checkpoint = changed
             && !matches!(
                 event.domain_event(),
-                CowdEvent::TextDelta { .. } | CowdEvent::ToolProgress { .. } | CowdEvent::RuntimeSemanticProgress { .. }
+                CowdEvent::TextDelta { .. }
+                    | CowdEvent::ToolProgress { .. }
+                    | CowdEvent::RuntimeSemanticProgress { .. }
             );
         let lifecycle_boundary = matches!(
             event.domain_event(),
@@ -1249,8 +1327,8 @@ impl ExecutionLiveStore {
                         .tool_ids
                         .insert(format!("{child_prefix}{tool_call_id}"))
                     {
-                        record.live.metrics.tool_calls =
-                            record.live.metrics.tool_calls.saturating_add(1);
+                        record.live.metrics.tool_invocations =
+                            record.live.metrics.tool_invocations.saturating_add(1);
                         record.touch();
                         true
                     } else {
@@ -1260,8 +1338,8 @@ impl ExecutionLiveStore {
             CowdEvent::ToolStart { id, name, preview } => {
                 let mut changed = false;
                 if record.tool_ids.insert(format!("{child_prefix}{id}")) {
-                    record.live.metrics.tool_calls =
-                        record.live.metrics.tool_calls.saturating_add(1);
+                    record.live.metrics.tool_invocations =
+                        record.live.metrics.tool_invocations.saturating_add(1);
                     changed = true;
                 }
                 if let Some(path) = file_touch_path(name, preview) {
@@ -2586,7 +2664,7 @@ mod tests {
                 .execution_live(&context.execution_id)
                 .unwrap()
                 .metrics
-                .tool_calls,
+                .tool_invocations,
             1,
         );
     }
@@ -2627,13 +2705,21 @@ mod tests {
 
         let root = store.execution_live("root-execution").unwrap();
         assert_eq!(root.status, ExecutionLiveStatus::Queued);
-        assert_eq!(root.metrics.tool_calls, 1);
+        assert_eq!(root.metrics.tool_invocations, 1);
+        assert_eq!(
+            root.metrics.metrics_schema_revision,
+            harness_contract::projection::RUN_METRICS_SCHEMA_REVISION
+        );
+        assert_eq!(
+            root.metrics.scope,
+            harness_contract::projection::RUN_METRICS_SCOPE
+        );
         assert_eq!(
             store
                 .execution_live("agent-run")
                 .unwrap()
                 .metrics
-                .tool_calls,
+                .tool_invocations,
             1
         );
         let store = ExecutionLiveStore::new(event_store);
@@ -3479,7 +3565,7 @@ mod tests {
         let hot = store
             .execution_live(&context.execution_id)
             .expect("hot record");
-        assert_eq!(hot.metrics.tool_calls, 8);
+        assert_eq!(hot.metrics.tool_invocations, 8);
         let queued: LiveExecutionRecord =
             serde_json::from_value(queued_checkpoint.payload.clone()).unwrap();
         assert!(hot.revision > queued.live.revision);
@@ -3514,7 +3600,7 @@ mod tests {
         let recovered = rehydrated
             .execution_live(&context.execution_id)
             .expect("recovered boundary record");
-        assert_eq!(recovered.metrics.tool_calls, 8);
+        assert_eq!(recovered.metrics.tool_invocations, 8);
         assert_eq!(recovered.status, ExecutionLiveStatus::CallingModel);
         assert!(event_store.all_events(10).unwrap().is_empty());
     }
@@ -3523,10 +3609,24 @@ mod tests {
     fn semantic_progress_is_generation_fenced_replay_safe_and_content_free() {
         let event_store = Arc::new(RuntimeEventStore::for_test());
         let store = ExecutionLiveStore::new(event_store);
-        let context = CowdExecutionContext { execution_id: "semantic-exec".into(), session_id: "semantic-session".into(), turn_id: "semantic-turn".into() };
-        store.record_queued(&context.session_id, context.execution_id.clone(), context.turn_id.clone());
-        let generation1 = store.allocate_model_usage_generation(&context.execution_id).unwrap();
-        let event = |sequence| CowdEvent::ExecutionScoped { context: context.clone(), activity_binding: None, event: Box::new(CowdEvent::RuntimeSemanticProgress { sequence }) };
+        let context = CowdExecutionContext {
+            execution_id: "semantic-exec".into(),
+            session_id: "semantic-session".into(),
+            turn_id: "semantic-turn".into(),
+        };
+        store.record_queued(
+            &context.session_id,
+            context.execution_id.clone(),
+            context.turn_id.clone(),
+        );
+        let generation1 = store
+            .allocate_model_usage_generation(&context.execution_id)
+            .unwrap();
+        let event = |sequence| CowdEvent::ExecutionScoped {
+            context: context.clone(),
+            activity_binding: None,
+            event: Box::new(CowdEvent::RuntimeSemanticProgress { sequence }),
+        };
         let initial = store.execution_live(&context.execution_id).unwrap();
         store.observe_event_with_generation(&context.session_id, &event(1), generation1);
         let first = store.execution_live(&context.execution_id).unwrap();
@@ -3536,17 +3636,51 @@ mod tests {
         store.observe_event_with_generation(&context.session_id, &event(1), generation1);
         store.observe_event_with_generation(&context.session_id, &event(0), generation1);
         store.observe_event_with_generation(&context.session_id, &event(2), 0);
-        assert_eq!(store.execution_live(&context.execution_id).unwrap().revision, first.revision);
-        let generation2 = store.allocate_model_usage_generation(&context.execution_id).unwrap();
-        let revision = store.execution_live(&context.execution_id).unwrap().revision;
+        assert_eq!(
+            store
+                .execution_live(&context.execution_id)
+                .unwrap()
+                .revision,
+            first.revision
+        );
+        let generation2 = store
+            .allocate_model_usage_generation(&context.execution_id)
+            .unwrap();
+        let revision = store
+            .execution_live(&context.execution_id)
+            .unwrap()
+            .revision;
         store.observe_event_with_generation(&context.session_id, &event(2), generation1);
-        assert_eq!(store.execution_live(&context.execution_id).unwrap().revision, revision);
+        assert_eq!(
+            store
+                .execution_live(&context.execution_id)
+                .unwrap()
+                .revision,
+            revision
+        );
         store.observe_event_with_generation(&context.session_id, &event(1), generation2);
-        assert!(store.execution_live(&context.execution_id).unwrap().revision > revision);
-        assert!(store.cancel(&context.execution_id, "cancelled".into()).unwrap());
-        let terminal = store.execution_live(&context.execution_id).unwrap().revision;
+        assert!(
+            store
+                .execution_live(&context.execution_id)
+                .unwrap()
+                .revision
+                > revision
+        );
+        assert!(store
+            .cancel(&context.execution_id, "cancelled".into())
+            .unwrap());
+        let terminal = store
+            .execution_live(&context.execution_id)
+            .unwrap()
+            .revision;
         store.observe_event_with_generation(&context.session_id, &event(2), generation2);
-        assert_eq!(store.execution_live(&context.execution_id).unwrap().revision, terminal);
+        assert_eq!(
+            store
+                .execution_live(&context.execution_id)
+                .unwrap()
+                .revision,
+            terminal
+        );
     }
 
     #[test]
@@ -3691,11 +3825,9 @@ mod tests {
 
         let records = store.all_records();
         assert!(records.len() < 65);
-        assert!(
-            records
-                .iter()
-                .any(|record| record.execution_id == "active-execution")
-        );
+        assert!(records
+            .iter()
+            .any(|record| record.execution_id == "active-execution"));
     }
 
     #[test]
@@ -3722,11 +3854,9 @@ mod tests {
             "cancel-wins".to_string(),
             "turn-cancel-wins".to_string(),
         );
-        assert!(
-            store
-                .cancel("cancel-wins", "user cancelled".to_string())
-                .unwrap()
-        );
+        assert!(store
+            .cancel("cancel-wins", "user cancelled".to_string())
+            .unwrap());
         assert_eq!(
             store
                 .claim_terminal(
@@ -3758,18 +3888,14 @@ mod tests {
                 .unwrap(),
             TerminalFenceClaim::Claimed
         );
-        assert!(
-            !store
-                .cancel("terminal-wins", "late cancel".to_string())
-                .unwrap()
-        );
-        assert!(
-            !store
-                .execution_live("terminal-wins")
-                .unwrap()
-                .status
-                .is_terminal()
-        );
+        assert!(!store
+            .cancel("terminal-wins", "late cancel".to_string())
+            .unwrap());
+        assert!(!store
+            .execution_live("terminal-wins")
+            .unwrap()
+            .status
+            .is_terminal());
         assert_eq!(
             store
                 .finalize_terminal(
@@ -3873,11 +3999,9 @@ mod tests {
         );
         recovered.release_terminal_checkpoint("execution-restart");
         drop(recovered);
-        assert!(
-            ExecutionLiveStore::new(event_store)
-                .execution_live("execution-restart")
-                .is_none()
-        );
+        assert!(ExecutionLiveStore::new(event_store)
+            .execution_live("execution-restart")
+            .is_none());
     }
 
     #[test]
@@ -3901,24 +4025,18 @@ mod tests {
                 .unwrap(),
             TerminalFenceClaim::Claimed
         );
-        assert!(
-            !store
-                .cancel(
-                    execution_id,
-                    "cancel waits for prepared delivery".to_string()
-                )
-                .unwrap()
-        );
-        assert!(
-            store
-                .abort_terminal_claim(execution_id, "terminal-stale", 3)
-                .unwrap()
-        );
-        assert!(
-            store
-                .cancel(execution_id, "cancel after deterministic abort".to_string())
-                .unwrap()
-        );
+        assert!(!store
+            .cancel(
+                execution_id,
+                "cancel waits for prepared delivery".to_string()
+            )
+            .unwrap());
+        assert!(store
+            .abort_terminal_claim(execution_id, "terminal-stale", 3)
+            .unwrap());
+        assert!(store
+            .cancel(execution_id, "cancel after deterministic abort".to_string())
+            .unwrap());
         assert_eq!(
             store.execution_live(execution_id).unwrap().status,
             ExecutionLiveStatus::Cancelled
@@ -3963,13 +4081,11 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.contains("enrichment rejected"));
-        assert!(
-            !store
-                .execution_live(execution_id)
-                .unwrap()
-                .status
-                .is_terminal()
-        );
+        assert!(!store
+            .execution_live(execution_id)
+            .unwrap()
+            .status
+            .is_terminal());
         assert_eq!(
             store
                 .claim_terminal(
@@ -3982,18 +4098,14 @@ mod tests {
             TerminalFenceClaim::SamePending,
             "foreground enrichment must not remove the delivery winner"
         );
-        assert!(
-            store
-                .abort_terminal_claim(execution_id, terminal_ref, 11)
-                .unwrap()
-        );
-        assert!(
-            !store
-                .execution_live(execution_id)
-                .unwrap()
-                .status
-                .is_terminal()
-        );
+        assert!(store
+            .abort_terminal_claim(execution_id, terminal_ref, 11)
+            .unwrap());
+        assert!(!store
+            .execution_live(execution_id)
+            .unwrap()
+            .status
+            .is_terminal());
     }
 
     #[test]
@@ -4006,14 +4118,12 @@ mod tests {
                 "execution-cancel-restart".to_string(),
                 "turn-cancel-restart".to_string(),
             );
-            assert!(
-                store
-                    .cancel(
-                        "execution-cancel-restart",
-                        "user cancellation won".to_string(),
-                    )
-                    .unwrap()
-            );
+            assert!(store
+                .cancel(
+                    "execution-cancel-restart",
+                    "user cancellation won".to_string(),
+                )
+                .unwrap());
         }
         assert_eq!(
             ExecutionLiveStore::new(event_store)
@@ -4057,12 +4167,10 @@ mod tests {
             store.persist(&stale).is_ok(),
             "released checkpoint rejects resurrection"
         );
-        assert!(
-            event_store
-                .projection_checkpoint(&live_projection_id(execution_id))
-                .unwrap()
-                .is_none()
-        );
+        assert!(event_store
+            .projection_checkpoint(&live_projection_id(execution_id))
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -4378,12 +4486,10 @@ mod tests {
         let rehydrated = ExecutionLiveStore::new(Arc::clone(&event_store));
         assert_blocked(rehydrated.execution_live(execution_id).unwrap());
         rehydrated.release_terminal_checkpoint(execution_id);
-        assert!(
-            event_store
-                .projection_checkpoint(&live_projection_id(execution_id))
-                .unwrap()
-                .is_none()
-        );
+        assert!(event_store
+            .projection_checkpoint(&live_projection_id(execution_id))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

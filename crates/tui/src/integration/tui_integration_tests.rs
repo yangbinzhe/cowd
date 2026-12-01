@@ -165,7 +165,7 @@ fn integration_clean_mode_renders_current_turn_live_stats() {
         Some(harness_contract::projection::ExecutionLiveStatus::CallingTool);
     state.app.execution.current_run_metrics =
         Some(harness_contract::projection::RunMetricsProjection {
-            tool_calls: 4,
+            tool_invocations: 4,
             memory_recalls: 2,
             memory_evidence: 1,
             approvals: 1,
@@ -514,7 +514,16 @@ fn integration_search_flow() {
     assert!(!state.app.timeline.search_active);
     assert!(!state.app.timeline.search_matches.is_empty());
 
-    assert_eq!(state.app.timeline.search_matches.iter().collect::<std::collections::BTreeSet<_>>().len(), 2);
+    assert_eq!(
+        state
+            .app
+            .timeline
+            .search_matches
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        2
+    );
     assert_eq!(state.app.timeline.search_matches.len(), 2);
     state.process_raw_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
     assert_eq!(state.app.timeline.search_current, 1);

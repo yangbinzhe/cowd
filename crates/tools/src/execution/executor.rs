@@ -9,6 +9,7 @@ use base64::Engine;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Digest;
 
 use crate::bash::{BashCommandInput, BashCommandOutput};
 use crate::checkpoint::{
@@ -16,8 +17,7 @@ use crate::checkpoint::{
     CheckpointCreateInput, CheckpointDiffInput, CheckpointRestoreInput,
 };
 use crate::file_ops::{
-    edit_file, glob_search_with_options, read_file, write_file, GrepSearchInput,
-    SearchOptions,
+    edit_file, glob_search_with_options, write_file, GrepSearchInput, SearchOptions,
 };
 use crate::lane_events::{LaneEvent, LaneEventName, LaneEventStatus, LaneFailureClass};
 use crate::lane_policy::{iso8601_now, LaneContext};
@@ -411,42 +411,24 @@ fn branch_divergence_output(
         process_closure: None,
     }
 }
-
 #[allow(clippy::needless_pass_by_value)]
 fn run_read_file(lease: &ToolHostLease, input: ReadFileInput) -> Result<String, String> {
     let resolved = lease
         .path_policy()
         .resolve(&input.path)
         .map_err(io_to_string)?;
-    // A plain `read_file {path}` reads the whole file (bounded by the tool's size
-    // cap); a window is read only when the caller asks for one with `offset` or
-    // `limit`. The old 1,000-line default made every larger file a truncated first
-    // page that the model then treated as the whole file (level 9, 2026-11-24:
-    // 4 of 11 read_file receipts truncated, the producer side of each
-    // "page is incomplete" review refusal).
-    let complete = input.complete.unwrap_or(input.offset.is_none() && input.limit.is_none());
-    let operation = || {
-        read_file(
-            lease.path_policy(),
-            &input.path,
-            input.offset,
-            input.limit,
-            complete,
-        )
-        .map_err(io_to_string)
-    };
+    let complete = input
+        .complete
+        .unwrap_or(input.offset.is_none() && input.limit.is_none());
     let Some(authority) = lease.read_cache_authority_digest() else {
-        return to_pretty_json(operation()?);
+        return read_from_source(lease, &input, complete);
     };
-    // A windowed read fingerprints at most 16 KiB; an explicit whole-file
-    // (`complete`) read keeps the full content hash so an EOF receipt stays
-    // bound to the exact bytes.
     let fingerprint = file_fingerprint(&resolved, complete);
     let scope = file_cache_scope(&resolved);
     let cache_input = serde_json::to_string(
         &json!({"input":input,"fingerprint":fingerprint,"authority":authority}),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| error.to_string())?;
     lease.cache().with_read_flight(
         lease.workspace_id(),
         &scope,
@@ -454,41 +436,30 @@ fn run_read_file(lease: &ToolHostLease, input: ReadFileInput) -> Result<String, 
         &cache_input,
         lease.schema_revision(),
         || {
-            if let Some(cached) = lease.cache().get(
-                lease.workspace_id(),
-                &scope,
-                "read_file",
-                &cache_input,
-                lease.schema_revision(),
-            ) {
-                return Ok(cached);
+            let plane = lease.cache().read_plane();
+            if let Some((_, bytes)) = plane.window_by_fingerprint(&cache_input) {
+                lease.cache().record_read_access(true);
+                return project_read(&resolved, &bytes, &input, complete);
             }
-            let token = lease.cache().epoch_token(&scope);
-            let output = to_pretty_json(operation()?)?;
-            if file_fingerprint(&resolved, complete) == fingerprint {
-                if let Some(token) = token {
-                    lease.cache().put_if_current(
-                        lease.workspace_id(),
-                        &scope,
-                        "read_file",
-                        &cache_input,
-                        lease.schema_revision(),
-                        &output,
-                        token,
-                    );
-                }
-            }
-            Ok(output)
+            lease.cache().record_read_access(false);
+            let bytes = crate::file_ops::read_file_bytes(lease.path_policy(), &input.path)
+                .map_err(io_to_string)?;
+            let source_sha256 = format!("{:x}", sha2::Sha256::digest(&bytes));
+            let key = crate::read_plane::ReadSourceKey {
+                visibility_scope: format!("workspace:{}", lease.workspace_id()),
+                canonical_source_id: resolved.to_string_lossy().into_owned(),
+                source_sha256: source_sha256.clone(),
+                extent: format!("bytes:0..{}", bytes.len()),
+            };
+            let window = plane.read_window(key.clone(), &source_sha256, || Ok(bytes))?;
+            plane.bind_fingerprint(cache_input.clone(), key);
+            project_read(&resolved, &window.bytes, &input, complete)
         },
     )
 }
 
 #[allow(clippy::needless_pass_by_value)]
 /// Maximum items one flat batch tool call may enqueue in a single request.
-///
-/// Matches the orchestration engine's own per-step item limit, so the two batch
-/// surfaces behave the same, and stops one call from enqueuing unbounded work
-/// while only `max_concurrency` of it can run at a time.
 const MAX_BATCH_ITEMS: usize = 200;
 
 fn require_batch_bound(tool: &str, items: usize) -> Result<(), String> {
@@ -517,6 +488,32 @@ fn run_write_file(lease: &ToolHostLease, input: WriteFileInput) -> Result<String
         lease.cache().invalidate_scope(&scope);
     }
     output
+}
+
+fn read_from_source(
+    lease: &ToolHostLease,
+    input: &ReadFileInput,
+    complete: bool,
+) -> Result<String, String> {
+    let resolved = lease
+        .path_policy()
+        .resolve(&input.path)
+        .map_err(io_to_string)?;
+    let bytes =
+        crate::file_ops::read_file_bytes(lease.path_policy(), &input.path).map_err(io_to_string)?;
+    project_read(&resolved, &bytes, input, complete)
+}
+
+fn project_read(
+    resolved: &std::path::Path,
+    bytes: &[u8],
+    input: &ReadFileInput,
+    complete: bool,
+) -> Result<String, String> {
+    to_pretty_json(
+        crate::file_ops::read_file_from_bytes(resolved, bytes, input.offset, input.limit, complete)
+            .map_err(io_to_string)?,
+    )
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -1266,7 +1263,10 @@ fn run_glob_search(lease: &ToolHostLease, input: GlobSearchInputValue) -> Result
 const MAX_GREP_FOLLOW_PAGES: usize = 64;
 const MAX_GREP_FOLLOW_BYTES: usize = 2 * 1024 * 1024;
 
-fn merge_grep_page(page: &mut crate::file_ops::GrepSearchOutput, more: crate::file_ops::GrepSearchOutput) {
+fn merge_grep_page(
+    page: &mut crate::file_ops::GrepSearchOutput,
+    more: crate::file_ops::GrepSearchOutput,
+) {
     for name in more.filenames {
         if !page.filenames.contains(&name) {
             page.filenames.push(name);
@@ -1279,8 +1279,18 @@ fn merge_grep_page(page: &mut crate::file_ops::GrepSearchOutput, more: crate::fi
             None => content,
         });
     }
-    page.num_lines = page.num_lines.zip(more.num_lines).map(|(a, b)| a + b).or(more.num_lines).or(page.num_lines);
-    page.num_matches = page.num_matches.zip(more.num_matches).map(|(a, b)| a + b).or(more.num_matches).or(page.num_matches);
+    page.num_lines = page
+        .num_lines
+        .zip(more.num_lines)
+        .map(|(a, b)| a + b)
+        .or(more.num_lines)
+        .or(page.num_lines);
+    page.num_matches = page
+        .num_matches
+        .zip(more.num_matches)
+        .map(|(a, b)| a + b)
+        .or(more.num_matches)
+        .or(page.num_matches);
     for omission in more.omissions {
         if !page.omissions.contains(&omission) {
             page.omissions.push(omission);
@@ -1294,18 +1304,52 @@ fn merge_grep_page(page: &mut crate::file_ops::GrepSearchOutput, more: crate::fi
     page.applied_offset = more.applied_offset;
 }
 
-fn run_grep_search(lease: &ToolHostLease, input: GrepSearchInput, original: &Value) -> Result<String, String> {
-    let (mut page, windows) = crate::file_ops::grep_search_with_windows(lease.path_policy(), &input, lease.captures_reads(), lease.grep_bounded_root()).map_err(io_to_string)?;
-    let windows = if page.scan_complete && !page.truncated && page.omissions.is_empty()
-        && input.cursor.is_none() && input.offset.unwrap_or(0) == 0 { windows } else { None };
+fn run_grep_search(
+    lease: &ToolHostLease,
+    input: GrepSearchInput,
+    original: &Value,
+) -> Result<String, String> {
+    let (mut page, windows) = crate::file_ops::grep_search_with_windows(
+        lease.path_policy(),
+        &input,
+        lease.captures_reads(),
+        lease.grep_bounded_root(),
+    )
+    .map_err(io_to_string)?;
+    let windows = if page.scan_complete
+        && !page.truncated
+        && page.omissions.is_empty()
+        && input.cursor.is_none()
+        && input.offset.unwrap_or(0) == 0
+    {
+        windows
+    } else {
+        None
+    };
     let mut followed_pages = 1usize;
-    let mut followed_bytes = page.content.as_deref().map_or(0, str::len) + page.filenames.iter().map(String::len).sum::<usize>();
-    let follow = input.head_limit.is_none() && input.cursor.is_none() && input.offset.unwrap_or(0) == 0;
-    while follow && page.truncated && followed_pages < MAX_GREP_FOLLOW_PAGES && followed_bytes < MAX_GREP_FOLLOW_BYTES {
-        let Some(next) = page.next_request.as_ref() else { break };
-        let next_input: GrepSearchInput = serde_json::from_value(next.clone()).map_err(|error| format!("grep continuation is not a valid request: {error}"))?;
-        let (more, _) = crate::file_ops::grep_search_with_windows(lease.path_policy(), &next_input, lease.captures_reads(), lease.grep_bounded_root()).map_err(io_to_string)?;
-        followed_bytes += more.content.as_deref().map_or(0, str::len) + more.filenames.iter().map(String::len).sum::<usize>();
+    let mut followed_bytes = page.content.as_deref().map_or(0, str::len)
+        + page.filenames.iter().map(String::len).sum::<usize>();
+    let follow =
+        input.head_limit.is_none() && input.cursor.is_none() && input.offset.unwrap_or(0) == 0;
+    while follow
+        && page.truncated
+        && followed_pages < MAX_GREP_FOLLOW_PAGES
+        && followed_bytes < MAX_GREP_FOLLOW_BYTES
+    {
+        let Some(next) = page.next_request.as_ref() else {
+            break;
+        };
+        let next_input: GrepSearchInput = serde_json::from_value(next.clone())
+            .map_err(|error| format!("grep continuation is not a valid request: {error}"))?;
+        let (more, _) = crate::file_ops::grep_search_with_windows(
+            lease.path_policy(),
+            &next_input,
+            lease.captures_reads(),
+            lease.grep_bounded_root(),
+        )
+        .map_err(io_to_string)?;
+        followed_bytes += more.content.as_deref().map_or(0, str::len)
+            + more.filenames.iter().map(String::len).sum::<usize>();
         followed_pages += 1;
         merge_grep_page(&mut page, more);
     }
@@ -1345,11 +1389,17 @@ fn run_grep_search_batch(
     original: &Value,
 ) -> Result<String, String> {
     require_batch_bound("grep_search", input.searches.len())?;
-    let results = run_ordered_batch(input.searches.into_iter().enumerate().collect(), input.max_concurrency, |(index, item)| {
-        let child = original["searches"].get(index).ok_or("original grep batch member absent")?;
-        let output = run_grep_search(&lease.with_grep_batch_index(index), item, child)?;
-        serde_json::from_str(&output).or(Ok(Value::String(output)))
-    });
+    let results = run_ordered_batch(
+        input.searches.into_iter().enumerate().collect(),
+        input.max_concurrency,
+        |(index, item)| {
+            let child = original["searches"]
+                .get(index)
+                .ok_or("original grep batch member absent")?;
+            let output = run_grep_search(&lease.with_grep_batch_index(index), item, child)?;
+            serde_json::from_str(&output).or(Ok(Value::String(output)))
+        },
+    );
     to_pretty_json(batch_output("grep_search", results))
 }
 
@@ -2187,8 +2237,14 @@ struct StructuredOutputResult {
     structured_output: BTreeMap<String, Value>,
 }
 
-fn execute_web_fetch(lease: &ToolHostLease, input: &WebFetchInput) -> Result<WebFetchOutput, String> {
-    let operation = lease.begin_local_network_operation(&serde_json::to_value(input).map_err(|error| error.to_string())?, &input.url)?;
+fn execute_web_fetch(
+    lease: &ToolHostLease,
+    input: &WebFetchInput,
+) -> Result<WebFetchOutput, String> {
+    let operation = lease.begin_local_network_operation(
+        &serde_json::to_value(input).map_err(|error| error.to_string())?,
+        &input.url,
+    )?;
     let started = Instant::now();
     let policy = crate::network_policy::NetworkDomainPolicy::from_env();
     let policy_receipt = policy.merge_call_filters(
@@ -2196,9 +2252,12 @@ fn execute_web_fetch(lease: &ToolHostLease, input: &WebFetchInput) -> Result<Web
         input.blocked_domains.as_deref(),
     );
     if policy_receipt.denied || policy_receipt.requires_approval {
-        lease.finish_local_network_operation(operation, harness_contract::context::LocalNetworkTerminal::NotStarted {
-            reason_code: "network_policy_before_send".into(),
-        })?;
+        lease.finish_local_network_operation(
+            operation,
+            harness_contract::context::LocalNetworkTerminal::NotStarted {
+                reason_code: "network_policy_before_send".into(),
+            },
+        )?;
         return Ok(WebFetchOutput {
             bytes: 0,
             code: 0,
@@ -2216,12 +2275,17 @@ fn execute_web_fetch(lease: &ToolHostLease, input: &WebFetchInput) -> Result<Web
     }
     let request_url = normalize_fetch_url(&input.url)?;
     let url_receipt = policy.enforce_url_with_filters(
-        &request_url, input.allowed_domains.as_deref(), input.blocked_domains.as_deref(),
+        &request_url,
+        input.allowed_domains.as_deref(),
+        input.blocked_domains.as_deref(),
     )?;
     if url_receipt.denied || url_receipt.requires_approval {
-        lease.finish_local_network_operation(operation, harness_contract::context::LocalNetworkTerminal::NotStarted {
-            reason_code: "network_url_policy_before_send".into(),
-        })?;
+        lease.finish_local_network_operation(
+            operation,
+            harness_contract::context::LocalNetworkTerminal::NotStarted {
+                reason_code: "network_url_policy_before_send".into(),
+            },
+        )?;
         return Ok(WebFetchOutput {
             bytes: 0,
             code: 0,
@@ -2237,7 +2301,11 @@ fn execute_web_fetch(lease: &ToolHostLease, input: &WebFetchInput) -> Result<Web
             url: input.url.clone(),
         });
     }
-    let client = build_http_client(&policy, input.allowed_domains.clone(), input.blocked_domains.clone())?;
+    let client = build_http_client(
+        &policy,
+        input.allowed_domains.clone(),
+        input.blocked_domains.clone(),
+    )?;
     let response = client
         .get(request_url.clone())
         .send()
@@ -2248,7 +2316,9 @@ fn execute_web_fetch(lease: &ToolHostLease, input: &WebFetchInput) -> Result<Web
     let code = status.as_u16();
     let code_text = status.canonical_reason().unwrap_or("Unknown").to_string();
     if let Ok(final_receipt) = policy.enforce_url_with_filters(
-        &final_url, input.allowed_domains.as_deref(), input.blocked_domains.as_deref(),
+        &final_url,
+        input.allowed_domains.as_deref(),
+        input.blocked_domains.as_deref(),
     ) {
         if final_receipt.denied || final_receipt.requires_approval {
             return Ok(WebFetchOutput {
@@ -2273,11 +2343,14 @@ fn execute_web_fetch(lease: &ToolHostLease, input: &WebFetchInput) -> Result<Web
     let bytes = body.len();
     {
         use sha2::{Digest, Sha256};
-        lease.finish_local_network_operation(operation, harness_contract::context::LocalNetworkTerminal::BodyDone {
-            status: code,
-            body_bytes: bytes as u64,
-            body_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
-        })?;
+        lease.finish_local_network_operation(
+            operation,
+            harness_contract::context::LocalNetworkTerminal::BodyDone {
+                status: code,
+                body_bytes: bytes as u64,
+                body_sha256: format!("{:x}", Sha256::digest(body.as_bytes())),
+            },
+        )?;
     }
     let normalized = normalize_fetched_content(&body, &content_type);
     let result = summarize_web_fetch(&final_url, &input.prompt, &normalized, &body, &content_type);
@@ -2319,7 +2392,10 @@ mod effective_fetch_redirect_tests {
         let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         target.set_nonblocking(true).unwrap();
         let origin_url = format!("http://{}/redirect", origin.local_addr().unwrap());
-        let target_url = format!("http://localhost:{}/blocked", target.local_addr().unwrap().port());
+        let target_url = format!(
+            "http://localhost:{}/blocked",
+            target.local_addr().unwrap().port()
+        );
         let server = std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut stream = loop {
@@ -2332,19 +2408,26 @@ mod effective_fetch_redirect_tests {
                     Err(error) => panic!("origin accept failed: {error}"),
                 }
             };
-            stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
             let mut bytes = [0; 4096];
             assert!(stream.read(&mut bytes).unwrap() > 0);
             write!(stream, "HTTP/1.1 302 Found\r\nLocation: {target_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         });
         let client = build_http_client(
-            &crate::network_policy::NetworkDomainPolicy::default(), None, Some(vec!["localhost".into()]),
-        ).unwrap();
+            &crate::network_policy::NetworkDomainPolicy::default(),
+            None,
+            Some(vec!["localhost".into()]),
+        )
+        .unwrap();
         let result = client.get(origin_url).send();
         server.join().unwrap();
         let error = result.expect_err("blocked redirect must not be followed");
         assert!(error.is_redirect(), "{error}");
-        assert!(matches!(target.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock));
+        assert!(
+            matches!(target.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+        );
     }
 }
 
@@ -2360,7 +2443,11 @@ fn build_http_client(
             if attempt.previous().len() > 10 {
                 return attempt.error("too many redirects");
             }
-            match policy.enforce_url_with_filters(attempt.url().as_str(), allowed.as_deref(), blocked.as_deref()) {
+            match policy.enforce_url_with_filters(
+                attempt.url().as_str(),
+                allowed.as_deref(),
+                blocked.as_deref(),
+            ) {
                 Ok(receipt) if !receipt.denied && !receipt.requires_approval => attempt.follow(),
                 _ => attempt.error("redirect target refused by effective network policy"),
             }

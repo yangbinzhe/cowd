@@ -269,7 +269,7 @@ impl crate::RuntimeServices {
         Ok(artifact)
     }
 
-    fn authorized_publication_source(
+    pub fn authorized_publication_source(
         &self,
         content_ref: &str,
         expected_sha256: &str,
@@ -429,10 +429,44 @@ impl crate::RuntimeServices {
             }
             Some(_) => return Err("publication continuation source revision/range changed".into()),
         };
-        let end = start.saturating_add(max_bytes).min(artifact.bytes);
-        let body = self
+        let mut end = start.saturating_add(max_bytes).min(artifact.bytes);
+        let text_source = artifact
+            .media_type
+            .split(";")
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let identity_text = text_source.starts_with("text/")
+            || matches!(
+                text_source.as_str(),
+                "application/json" | "application/xml" | "application/javascript"
+            );
+        let mut body = self
             .read_publication_range(&artifact, start..end, session_id)
             .await?;
+        if identity_text
+            && !artifact
+                .media_type
+                .to_ascii_lowercase()
+                .contains("content-encoding")
+        {
+            if let Err(error) = std::str::from_utf8(&body) {
+                if error.error_len().is_none() {
+                    let mut boundary = body.len();
+                    while boundary > 0 && std::str::from_utf8(&body[..boundary]).is_err() {
+                        boundary -= 1;
+                    }
+                    if boundary == 0 {
+                        return Err(PublicationReadError::Source(
+                            "window_too_small: UTF-8 character crosses the byte budget".into(),
+                        ));
+                    }
+                    end = start + boundary as u64;
+                    body.bytes.truncate(boundary);
+                }
+            }
+        }
         Ok(AuthorizedPublicationPage {
             total_bytes: artifact.bytes,
             source: artifact.clone(),
@@ -464,7 +498,6 @@ impl crate::RuntimeServices {
             .await?;
         Ok((artifact, bytes))
     }
-
 }
 
 #[cfg(test)]
@@ -486,7 +519,8 @@ pub(crate) mod tests {
         page_events: std::sync::atomic::AtomicUsize,
         full_reads: std::sync::atomic::AtomicUsize,
         projection_cursor_race: AtomicU8,
-        source_reads_763: Mutex<Option<(std::thread::ThreadId, Vec<(String, String, usize, usize)>)>>,
+        source_reads_763:
+            Mutex<Option<(std::thread::ThreadId, Vec<(String, String, usize, usize)>)>>,
     }
 
     impl JournalFault {
@@ -521,7 +555,8 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn begin_source_reads_763(&self) {
-            *self.source_reads_763.lock().unwrap() = Some((std::thread::current().id(), Vec::new()));
+            *self.source_reads_763.lock().unwrap() =
+                Some((std::thread::current().id(), Vec::new()));
         }
 
         pub(crate) fn take_source_reads_763(&self) -> Vec<(String, String, usize, usize)> {
@@ -534,7 +569,10 @@ pub(crate) mod tests {
                 if *thread != std::thread::current().id() {
                     return;
                 }
-                let bytes = events.iter().map(|event| serde_json::to_vec(event).unwrap().len()).sum();
+                let bytes = events
+                    .iter()
+                    .map(|event| serde_json::to_vec(event).unwrap().len())
+                    .sum();
                 reads.push((port.into(), stream.into(), events.len(), bytes));
             }
         }
@@ -564,7 +602,6 @@ pub(crate) mod tests {
             })*
         };
     }
-
 
     fn resident_active(services: &crate::RuntimeServices) -> usize {
         services
@@ -917,49 +954,93 @@ pub(crate) mod tests {
     fn own843_journal_source_view_fences_replace_read_and_head_fault_without_forwarding() {
         let (store, backend) = JournalFault::new_journal();
         let before = backend.source_mutation_fence().unwrap();
-        let original = store.append(RuntimeEventInput {
-            stream_id: "843-journal-view".into(), scope: RuntimeEventScope::Session,
-            kind: "843.view".into(), status: None, actor: None, refs: Vec::new(),
-            payload: serde_json::json!({"original":true}),
-        }).unwrap();
+        let original = store
+            .append(RuntimeEventInput {
+                stream_id: "843-journal-view".into(),
+                scope: RuntimeEventScope::Session,
+                kind: "843.view".into(),
+                status: None,
+                actor: None,
+                refs: Vec::new(),
+                payload: serde_json::json!({"original":true}),
+            })
+            .unwrap();
         assert_eq!(backend.source_mutation_fence().unwrap(), before);
         let mut changed = original.clone();
         changed.payload = serde_json::json!({"original":false});
         backend.replace_read(&original.stream_id, Some(vec![changed.clone()]));
         let replaced = backend.source_mutation_fence().unwrap();
         assert_ne!(replaced, before);
-        assert_eq!(backend.list_stream(&original.stream_id).unwrap(), vec![changed]);
+        assert_eq!(
+            backend.list_stream(&original.stream_id).unwrap(),
+            vec![changed]
+        );
         assert!(backend.history_reads().1 > 0);
-        assert!(backend.compare_and_put_projection_checkpoint_fenced(
-            "843-journal-fence", original.commit_cursor, 0, &serde_json::json!({}), 0, &before,
-        ).is_err());
+        assert!(backend
+            .compare_and_put_projection_checkpoint_fenced(
+                "843-journal-fence",
+                original.commit_cursor,
+                0,
+                &serde_json::json!({}),
+                0,
+                &before,
+            )
+            .is_err());
         backend.replace_read(&original.stream_id, None);
         let restored = backend.source_mutation_fence().unwrap();
         assert_ne!(restored, before);
         let inner = backend.inner.source_mutation_fence().unwrap();
-        assert!(backend.compare_and_put_projection_checkpoint_fenced(
-            "843-journal-fence", original.commit_cursor, 0, &serde_json::json!({}), 0, &inner,
-        ).is_err());
+        assert!(backend
+            .compare_and_put_projection_checkpoint_fenced(
+                "843-journal-fence",
+                original.commit_cursor,
+                0,
+                &serde_json::json!({}),
+                0,
+                &inner,
+            )
+            .is_err());
         backend.set_mode(1);
         assert!(backend.stream_revision(&original.stream_id).is_err());
-        assert!(backend.compare_and_put_projection_checkpoint_fenced(
-            "843-journal-fence", original.commit_cursor, 0, &serde_json::json!({}), 0, &restored,
-        ).is_err());
+        assert!(backend
+            .compare_and_put_projection_checkpoint_fenced(
+                "843-journal-fence",
+                original.commit_cursor,
+                0,
+                &serde_json::json!({}),
+                0,
+                &restored,
+            )
+            .is_err());
         backend.set_mode(0);
         let current = backend.source_mutation_fence().unwrap();
-        backend.compare_and_put_projection_checkpoint_fenced(
-            "843-journal-fence", original.commit_cursor, 0, &serde_json::json!({}), 0, &current,
-        ).unwrap();
+        backend
+            .compare_and_put_projection_checkpoint_fenced(
+                "843-journal-fence",
+                original.commit_cursor,
+                0,
+                &serde_json::json!({}),
+                0,
+                &current,
+            )
+            .unwrap();
     }
 
     impl RuntimeEventStoreBackend for JournalFault {
         fn bounded_event_by_idempotency_key(
-            &self, stream: &str, key: &str, through: u64, max_bytes: usize,
+            &self,
+            stream: &str,
+            key: &str,
+            through: u64,
+            max_bytes: usize,
         ) -> RuntimeEventStoreResult<crate::RuntimeBoundedEventLookup> {
-            self.inner.bounded_event_by_idempotency_key(stream, key, through, max_bytes)
+            self.inner
+                .bounded_event_by_idempotency_key(stream, key, through, max_bytes)
         }
 
-        fn source_mutation_fence(&self) -> RuntimeEventStoreResult<crate::RuntimeSourceMutationFence> {
+        fn source_mutation_fence(
+            &self,
+        ) -> RuntimeEventStoreResult<crate::RuntimeSourceMutationFence> {
             let view = self.source_view.lock().unwrap();
             let inner = self.inner.source_mutation_fence()?;
             Ok(crate::RuntimeSourceMutationFence {
@@ -969,8 +1050,13 @@ pub(crate) mod tests {
         }
 
         fn compare_and_put_projection_checkpoint_fenced(
-            &self, id: &str, cursor: u64, expected: u64,
-            payload: &serde_json::Value, at: u64, source: &crate::RuntimeSourceMutationFence,
+            &self,
+            id: &str,
+            cursor: u64,
+            expected: u64,
+            payload: &serde_json::Value,
+            at: u64,
+            source: &crate::RuntimeSourceMutationFence,
         ) -> RuntimeEventStoreResult<RuntimeProjectionCheckpoint> {
             let view = self.source_view.lock().unwrap();
             let inner = self.inner.source_mutation_fence()?;
@@ -979,7 +1065,9 @@ pub(crate) mod tests {
                 mutation_epoch: inner.mutation_epoch,
             };
             if current != *source {
-                return Err(RuntimeEventStoreError::Corrupt("journal source view fence changed".into()));
+                return Err(RuntimeEventStoreError::Corrupt(
+                    "journal source view fence changed".into(),
+                ));
             }
             self.inner.compare_and_put_projection_checkpoint_fenced(
                 id, cursor, expected, payload, at, &inner,
@@ -1032,13 +1120,13 @@ pub(crate) mod tests {
         }
         fn stream_revision(&self, stream_id: &str) -> RuntimeEventStoreResult<u64> {
             let result = (|| {
-            if self.mode.load(Ordering::SeqCst) == 1 {
-                Err(RuntimeEventStoreError::Corrupt(
-                    "injected head failure".into(),
-                ))
-            } else {
-                self.inner.stream_revision(stream_id)
-            }
+                if self.mode.load(Ordering::SeqCst) == 1 {
+                    Err(RuntimeEventStoreError::Corrupt(
+                        "injected head failure".into(),
+                    ))
+                } else {
+                    self.inner.stream_revision(stream_id)
+                }
             })();
             self.record_source_read_763("stream_revision", stream_id, &[]);
             result
@@ -1048,15 +1136,19 @@ pub(crate) mod tests {
         }
         fn list_stream(&self, stream_id: &str) -> Result<Vec<DurableRuntimeEvent>, String> {
             let result = (|| {
-            self.full_reads.fetch_add(1, Ordering::SeqCst);
-            if let Some((stream, events)) = self.read_override.lock().unwrap().as_ref() {
-                if stream == stream_id {
-                    return Ok(events.clone());
+                self.full_reads.fetch_add(1, Ordering::SeqCst);
+                if let Some((stream, events)) = self.read_override.lock().unwrap().as_ref() {
+                    if stream == stream_id {
+                        return Ok(events.clone());
+                    }
                 }
-            }
-            self.inner.list_stream(stream_id)
+                self.inner.list_stream(stream_id)
             })();
-            self.record_source_read_763("list_stream", stream_id, result.as_ref().map(Vec::as_slice).unwrap_or(&[]));
+            self.record_source_read_763(
+                "list_stream",
+                stream_id,
+                result.as_ref().map(Vec::as_slice).unwrap_or(&[]),
+            );
             result
         }
         fn position_page(
@@ -1111,57 +1203,61 @@ pub(crate) mod tests {
             max_bytes: usize,
         ) -> Result<Vec<DurableRuntimeEvent>, String> {
             let result = (|| {
-            let overridden = self
-                .read_override
-                .lock()
-                .unwrap()
-                .as_ref()
-                .filter(|(stream, _)| stream == stream_id)
-                .map(|(_, events)| events.clone());
-            let Some(mut events) = overridden else {
-                return self.inner.list_stream_after(
-                    stream_id,
-                    after_sequence,
-                    through_sequence,
-                    max_events,
-                    max_bytes,
-                );
-            };
-            i64::try_from(through_sequence).map_err(|_| "through_sequence overflow".to_string())?;
-            i64::try_from(after_sequence).map_err(|_| "after_sequence overflow".to_string())?;
-            if max_events == 0 || max_bytes == 0 || through_sequence <= after_sequence {
-                return Ok(Vec::new());
-            }
-            events.sort_by_key(|event| event.sequence);
-            let budget = max_bytes.min(1024 * 1024);
-            let mut total = 0usize;
-            let mut selected = Vec::new();
-            for event in events
-                .into_iter()
-                .filter(|event| {
-                    event.sequence > after_sequence && event.sequence <= through_sequence
-                })
-                .take(max_events.min(100))
-            {
-                let bytes = serde_json::to_vec(&event)
-                    .map_err(|error| error.to_string())?
-                    .len();
-                if bytes > budget.saturating_sub(total) {
-                    if selected.is_empty() {
-                        return Err(RuntimeEventStoreError::HistoryBudgetExceeded(
-                            event.event_id.clone(),
-                        )
-                        .to_string());
-                    }
-                    break;
+                let overridden = self
+                    .read_override
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .filter(|(stream, _)| stream == stream_id)
+                    .map(|(_, events)| events.clone());
+                let Some(mut events) = overridden else {
+                    return self.inner.list_stream_after(
+                        stream_id,
+                        after_sequence,
+                        through_sequence,
+                        max_events,
+                        max_bytes,
+                    );
+                };
+                i64::try_from(through_sequence)
+                    .map_err(|_| "through_sequence overflow".to_string())?;
+                i64::try_from(after_sequence).map_err(|_| "after_sequence overflow".to_string())?;
+                if max_events == 0 || max_bytes == 0 || through_sequence <= after_sequence {
+                    return Ok(Vec::new());
                 }
-                total += bytes;
-                selected.push(event);
-            }
-            Ok(selected)
+                events.sort_by_key(|event| event.sequence);
+                let budget = max_bytes.min(1024 * 1024);
+                let mut total = 0usize;
+                let mut selected = Vec::new();
+                for event in events
+                    .into_iter()
+                    .filter(|event| {
+                        event.sequence > after_sequence && event.sequence <= through_sequence
+                    })
+                    .take(max_events.min(100))
+                {
+                    let bytes = serde_json::to_vec(&event)
+                        .map_err(|error| error.to_string())?
+                        .len();
+                    if bytes > budget.saturating_sub(total) {
+                        if selected.is_empty() {
+                            return Err(RuntimeEventStoreError::HistoryBudgetExceeded(
+                                event.event_id.clone(),
+                            )
+                            .to_string());
+                        }
+                        break;
+                    }
+                    total += bytes;
+                    selected.push(event);
+                }
+                Ok(selected)
             })();
-            self.record_source_read_763("list_stream_after", stream_id,
-                result.as_ref().map(Vec::as_slice).unwrap_or(&[]));
+            self.record_source_read_763(
+                "list_stream_after",
+                stream_id,
+                result.as_ref().map(Vec::as_slice).unwrap_or(&[]),
+            );
             result
         }
         fn event_by_idempotency_key(
@@ -1169,9 +1265,15 @@ pub(crate) mod tests {
             stream_id: &str,
             idempotency_key: &str,
         ) -> RuntimeEventStoreResult<Option<RuntimeEventRecord>> {
-            let result = self.inner.event_by_idempotency_key(stream_id, idempotency_key);
-            let events = result.as_ref().ok().and_then(Option::as_ref)
-                .map(std::slice::from_ref).unwrap_or(&[]);
+            let result = self
+                .inner
+                .event_by_idempotency_key(stream_id, idempotency_key);
+            let events = result
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map(std::slice::from_ref)
+                .unwrap_or(&[]);
             self.record_source_read_763("event_by_idempotency_key", stream_id, events);
             result
         }

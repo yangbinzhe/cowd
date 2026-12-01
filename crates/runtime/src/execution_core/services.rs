@@ -258,9 +258,8 @@ fn publish_requested_source(
 /// the scope that escalated it.  Test-fixture only: it carries no production
 /// behaviour and exists because a captured child trace keeps only its tail.
 #[cfg(feature = "test-fixtures")]
-static LAST_OPERATIONAL_CANCEL: std::sync::OnceLock<
-    std::sync::Mutex<Option<std::string::String>>,
-> = std::sync::OnceLock::new();
+static LAST_OPERATIONAL_CANCEL: std::sync::OnceLock<std::sync::Mutex<Option<std::string::String>>> =
+    std::sync::OnceLock::new();
 
 #[cfg(feature = "test-fixtures")]
 pub(crate) fn record_last_operational_cancel(site: &str) {
@@ -632,7 +631,12 @@ impl std::fmt::Debug for TurnCancellationControl {
 impl TurnCancellationControl {
     /// Unbound helpers can stop work, but can never carry Requested evidence.
     pub fn operational(session_id: &str, turn_id: &str, execution_id: &str) -> Arc<Self> {
-        Self::operational_with_token(session_id, turn_id, execution_id, crate::CancellationToken::new())
+        Self::operational_with_token(
+            session_id,
+            turn_id,
+            execution_id,
+            crate::CancellationToken::new(),
+        )
     }
 
     /// Bind an unprivileged delegated turn to its existing physical run owner.
@@ -1292,31 +1296,70 @@ impl RuntimeEventReader {
     /// Page the body of an exact Session event. The content identity and
     /// authorization owner are recovered from the durable event, not input.
     pub fn session_timeline_body_page(
-        &self, session_id: &str, event_id: &str, cursor: u64, index: u32,
-        offset: u64, limit: u64,
+        &self,
+        session_id: &str,
+        event_id: &str,
+        cursor: u64,
+        index: u32,
+        offset: u64,
+        limit: u64,
     ) -> Result<serde_json::Value, String> {
-        if session_id.is_empty() || event_id.is_empty() || cursor == 0 || limit == 0 || limit > 65_536 {
+        if session_id.is_empty()
+            || event_id.is_empty()
+            || cursor == 0
+            || limit == 0
+            || limit > 65_536
+        {
             return Err("invalid timeline body page request".into());
         }
-        let after = if index == 0 { (cursor - 1, u32::MAX) } else { (cursor, index - 1) };
-        let mut events = self.store.position_page_classified(
-            RuntimeEventScope::Session, session_id, None, Some(after), cursor, 1, 1024 * 1024,
-        ).map_err(|error| error.to_string())?;
-        if events.len() != 1 { return Err("timeline body event not found".into()); }
+        let after = if index == 0 {
+            (cursor - 1, u32::MAX)
+        } else {
+            (cursor, index - 1)
+        };
+        let mut events = self
+            .store
+            .position_page_classified(
+                RuntimeEventScope::Session,
+                session_id,
+                None,
+                Some(after),
+                cursor,
+                1,
+                1024 * 1024,
+            )
+            .map_err(|error| error.to_string())?;
+        if events.len() != 1 {
+            return Err("timeline body event not found".into());
+        }
         let record = events.remove(0);
-        if record.event_id != event_id || record.commit_cursor != cursor || record.transaction_index != index {
+        if record.event_id != event_id
+            || record.commit_cursor != cursor
+            || record.transaction_index != index
+        {
             return Err("timeline body event binding mismatch".into());
         }
         let descriptor = RuntimeEventStore::timeline_unobserved_body(record.clone(), session_id)?;
         let body = &descriptor.payload["_timeline_body"];
         let total = body["bytes"].as_u64().ok_or("timeline body size missing")?;
-        let digest = body["sha256"].as_str().ok_or("timeline body digest missing")?;
-        if offset >= total { return Err("timeline body offset outside content".into()); }
-        let end = offset.checked_add(limit).ok_or("timeline body range overflow")?.min(total);
-        let bytes = self.store.timeline_body_page(&record, session_id, offset..end)?;
-        Ok(serde_json::json!({"session_id":session_id,"event_id":event_id,
+        let digest = body["sha256"]
+            .as_str()
+            .ok_or("timeline body digest missing")?;
+        if offset >= total {
+            return Err("timeline body offset outside content".into());
+        }
+        let end = offset
+            .checked_add(limit)
+            .ok_or("timeline body range overflow")?
+            .min(total);
+        let bytes = self
+            .store
+            .timeline_body_page(&record, session_id, offset..end)?;
+        Ok(
+            serde_json::json!({"session_id":session_id,"event_id":event_id,
             "stream_id":record.stream_id,"commit_cursor":cursor,"transaction_index":index,
-            "offset":offset,"next_offset":end,"total_bytes":total,"sha256":digest,"bytes":bytes}))
+            "offset":offset,"next_offset":end,"total_bytes":total,"sha256":digest,"bytes":bytes}),
+        )
     }
     #[must_use]
     pub fn subscribe_commits(&self) -> tokio::sync::watch::Receiver<u64> {
@@ -1355,7 +1398,10 @@ impl RuntimeEventReader {
 
     /// Read a bounded slice of one original public projection. The caller must
     /// authorize access to the supplied session before invoking this port.
-    pub fn session_timeline_event_range(&self, request: &crate::TimelineEventRangeRequest<'_>) -> Result<Option<crate::TimelineEventRange>, String> {
+    pub fn session_timeline_event_range(
+        &self,
+        request: &crate::TimelineEventRangeRequest<'_>,
+    ) -> Result<Option<crate::TimelineEventRange>, String> {
         self.store.timeline_event_range(request)
     }
 
@@ -1371,32 +1417,72 @@ impl RuntimeEventReader {
             .map_err(|error| error.to_string())?;
         const PAGE_BYTES: usize = 1024 * 1024;
         let events = match self.store.position_page_classified(
-            RuntimeEventScope::Session, session_id, None, after_position, head, limit.min(100), PAGE_BYTES,
+            RuntimeEventScope::Session,
+            session_id,
+            None,
+            after_position,
+            head,
+            limit.min(100),
+            PAGE_BYTES,
         ) {
             Ok(events) => events,
             Err(crate::PositionPageError::FirstRowExceedsBudget(event_id)) => {
-                let descriptor = self.store.timeline_oversize_descriptor(session_id, after_position, head, &event_id)?
+                let descriptor = self
+                    .store
+                    .timeline_oversize_descriptor(session_id, after_position, head, &event_id)?
                     .ok_or("timeline descriptor disappeared")?;
                 let position = (descriptor.commit_cursor, descriptor.transaction_index);
-                if descriptor.event_id != event_id || descriptor.encoded_bytes <= PAGE_BYTES as u64
+                if descriptor.event_id != event_id
+                    || descriptor.encoded_bytes <= PAGE_BYTES as u64
                     || descriptor.commit_cursor > head
                     || position <= after_position.unwrap_or((0, 0))
                 {
                     return Err("timeline descriptor binding changed".into());
                 }
                 let payload = descriptor.projection_payload(session_id)?;
-                let descriptor_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?.len()
-                    .checked_add(serde_json::to_vec(&descriptor).map_err(|e| e.to_string())?.len())
+                let descriptor_bytes = serde_json::to_vec(&payload)
+                    .map_err(|e| e.to_string())?
+                    .len()
+                    .checked_add(
+                        serde_json::to_vec(&descriptor)
+                            .map_err(|e| e.to_string())?
+                            .len(),
+                    )
                     .ok_or("timeline descriptor size overflow")?;
-                if descriptor_bytes > PAGE_BYTES { return Err("HistoryBudgetExceeded: timeline descriptor".into()); }
-                let next = self.store.position_page(RuntimeEventScope::Session, session_id, None, Some(position), head, 1, PAGE_BYTES - descriptor_bytes);
+                if descriptor_bytes > PAGE_BYTES {
+                    return Err("HistoryBudgetExceeded: timeline descriptor".into());
+                }
+                let next = self.store.position_page(
+                    RuntimeEventScope::Session,
+                    session_id,
+                    None,
+                    Some(position),
+                    head,
+                    1,
+                    PAGE_BYTES - descriptor_bytes,
+                );
                 let (has_more, next_position) = match next {
-                    Ok(events) => ( !events.is_empty(), events.first().map(|event| (event.commit_cursor, event.transaction_index)) ),
+                    Ok(events) => (
+                        !events.is_empty(),
+                        events
+                            .first()
+                            .map(|event| (event.commit_cursor, event.transaction_index)),
+                    ),
                     Err(error) if error.starts_with("HistoryBudgetExceeded:") => (true, None),
                     Err(error) => return Err(error),
                 };
-                let complete_through_cursor = if has_more && next_position.is_none_or(|next| next.0 == position.0) { position.0.saturating_sub(1) } else { position.0 };
-                return Ok(RuntimeTimelinePage { events: vec![], descriptor: Some(descriptor), has_more, complete_through_cursor });
+                let complete_through_cursor =
+                    if has_more && next_position.is_none_or(|next| next.0 == position.0) {
+                        position.0.saturating_sub(1)
+                    } else {
+                        position.0
+                    };
+                return Ok(RuntimeTimelinePage {
+                    events: vec![],
+                    descriptor: Some(descriptor),
+                    has_more,
+                    complete_through_cursor,
+                });
             }
             Err(error) => return Err(error.to_string()),
         };
@@ -1493,7 +1579,9 @@ impl RuntimeEventReader {
             }
         }
         let complete_through_cursor = match resolved.last() {
-            Some(last) if has_more && next_position.is_none_or(|next| next.0 == last.commit_cursor) => {
+            Some(last)
+                if has_more && next_position.is_none_or(|next| next.0 == last.commit_cursor) =>
+            {
                 last.commit_cursor.saturating_sub(1)
             }
             Some(last) => last.commit_cursor,
@@ -1751,6 +1839,7 @@ pub struct RuntimeServices {
         Arc<crate::conversation::EvaluationProviderTokenLeaseRegistry>,
     tool_execution_host: Option<Arc<dyn crate::RuntimeExecutionHost>>,
     artifact_store: Arc<crate::ArtifactStore>,
+    read_plane: RwLock<Arc<crate::read_plane::ReadPlane>>,
     memory_manager: Option<Arc<memory::CognitiveContextManager>>,
     evolution_eval_runner: RwLock<Option<Arc<dyn crate::EvolutionEvalRunner>>>,
     evolution_evaluation_flights: Arc<Mutex<BTreeSet<String>>>,
@@ -1796,7 +1885,9 @@ struct ActiveExecutionBus {
 
 /// Original ingress-derived Session identity, created only by the active
 /// root execution lease after checking its original turn control.
-pub(crate) struct OriginalSessionClaim { ingress: crate::TurnIngressRef }
+pub(crate) struct OriginalSessionClaim {
+    ingress: crate::TurnIngressRef,
+}
 impl std::fmt::Debug for OriginalSessionClaim {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("OriginalSessionClaim { .. }")
@@ -1812,26 +1903,39 @@ impl OriginalSessionClaim {
     pub(crate) fn for_isolated_turn(ingress: crate::TurnIngressRef) -> Arc<OriginalSessionClaim> {
         Arc::new(OriginalSessionClaim { ingress })
     }
-    pub(crate) fn session_id(&self) -> &str { &self.ingress.session_id }
-    pub(crate) fn message_id(&self) -> &str { &self.ingress.message_id }
-    pub(crate) fn turn_id(&self) -> &str { &self.ingress.turn_id }
-    pub(crate) fn request_id(&self) -> &str { &self.ingress.request_id }
+    pub(crate) fn session_id(&self) -> &str {
+        &self.ingress.session_id
+    }
+    pub(crate) fn message_id(&self) -> &str {
+        &self.ingress.message_id
+    }
+    pub(crate) fn turn_id(&self) -> &str {
+        &self.ingress.turn_id
+    }
+    pub(crate) fn request_id(&self) -> &str {
+        &self.ingress.request_id
+    }
     /// The identity of one original Session claim: the Session, the turn and
     /// the ingress request that carried it.
     pub(crate) fn identity(&self) -> (&str, &str, &str) {
-        (&self.ingress.session_id, &self.ingress.turn_id, &self.ingress.request_id)
+        (
+            &self.ingress.session_id,
+            &self.ingress.turn_id,
+            &self.ingress.request_id,
+        )
     }
     pub(crate) fn fence(&self) -> Result<session::SessionTerminalExecutionFence, String> {
         Ok(session::SessionTerminalExecutionFence {
             request_id: self.ingress.request_id.clone(),
-            input_sequence: usize::try_from(self.ingress.input_sequence).map_err(|_| "original input sequence overflow")?,
+            input_sequence: usize::try_from(self.ingress.input_sequence)
+                .map_err(|_| "original input sequence overflow")?,
             session_generation: self.ingress.session_generation,
-            claim_owner: self.ingress.claim_owner.clone(), claim_token: self.ingress.claim_token.clone(),
+            claim_owner: self.ingress.claim_owner.clone(),
+            claim_token: self.ingress.claim_token.clone(),
             claim_fence_epoch: self.ingress.claim_revision,
         })
     }
 }
-
 
 #[derive(Clone)]
 pub(crate) struct ActiveSessionFence {
@@ -1847,9 +1951,26 @@ pub(crate) struct ActiveSessionFence {
 }
 
 impl ActiveSessionFence {
-    pub(crate) fn for_lineage(&self, session_id: &str, turn_id: &str) -> Option<(crate::SessionExecutionFence, Arc<TurnCancellationControl>, Arc<OriginalSessionClaim>, crate::SessionInputStream, Arc<crate::conversation::OriginalTurnInputControl>)> {
-        (self.session_id == session_id && self.turn_id == turn_id)
-            .then(|| (self.fence.clone(), Arc::clone(&self.root_control), Arc::clone(&self.claim), self.input.clone(), Arc::clone(&self.control_requested)))
+    pub(crate) fn for_lineage(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Option<(
+        crate::SessionExecutionFence,
+        Arc<TurnCancellationControl>,
+        Arc<OriginalSessionClaim>,
+        crate::SessionInputStream,
+        Arc<crate::conversation::OriginalTurnInputControl>,
+    )> {
+        (self.session_id == session_id && self.turn_id == turn_id).then(|| {
+            (
+                self.fence.clone(),
+                Arc::clone(&self.root_control),
+                Arc::clone(&self.claim),
+                self.input.clone(),
+                Arc::clone(&self.control_requested),
+            )
+        })
     }
 
     pub(crate) fn policy_owner_for_lineage(
@@ -1859,9 +1980,15 @@ impl ActiveSessionFence {
         store: &Arc<crate::RuntimeEventStore>,
     ) -> Option<Arc<crate::conversation::SharedPolicyOwner>> {
         let owner = self.original_policy_owner.as_ref()?;
-        (self.session_id == session_id && self.turn_id == turn_id
-            && owner.matches_original_lineage(&self.claim, &self.original_policy.execution_policy_control(),
-                &self.control_requested, store)).then(|| Arc::clone(owner))
+        (self.session_id == session_id
+            && self.turn_id == turn_id
+            && owner.matches_original_lineage(
+                &self.claim,
+                &self.original_policy.execution_policy_control(),
+                &self.control_requested,
+                store,
+            ))
+        .then(|| Arc::clone(owner))
     }
 }
 
@@ -1901,35 +2028,69 @@ pub(crate) struct OriginalGraphRegistrationOwner {
     requested: Arc<crate::conversation::OriginalTurnInputControl>,
     input: crate::SessionInputStream,
     policy: crate::permissions::PermissionPolicy,
-    policy_controls: Arc<RwLock<BTreeMap<String, crate::permissions::SessionExecutionPolicyControl>>>,
+    policy_controls:
+        Arc<RwLock<BTreeMap<String, crate::permissions::SessionExecutionPolicyControl>>>,
     admission_blocks: Arc<RwLock<BTreeMap<String, String>>>,
 }
 
 impl OriginalGraphRegistrationOwner {
-    pub(crate) fn with_action<T>(&self, f: impl FnOnce(&OriginalSessionClaim, Arc<crate::conversation::MemberCommitControl>, usize) -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn with_action<T>(
+        &self,
+        f: impl FnOnce(
+            &OriginalSessionClaim,
+            Arc<crate::conversation::MemberCommitControl>,
+            usize,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.with_current(|claim, control| f(&self.claim, control, claim.consumed_input_sequence))
     }
 
-    pub(crate) fn with_current<T>(&self, f: impl FnOnce(&crate::RuntimeOriginalSessionClaim<'_>, Arc<crate::conversation::MemberCommitControl>) -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn with_current<T>(
+        &self,
+        f: impl FnOnce(
+            &crate::RuntimeOriginalSessionClaim<'_>,
+            Arc<crate::conversation::MemberCommitControl>,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
         let original = self.policy.execution_policy_control();
-        with_original_session_policy_handles(&self.admission_blocks, &self.policy_controls, self.claim.session_id(), &original, |_| {
-            let turn = harness_contract::turn::TurnId::from_string(self.claim.turn_id());
-            if self.input.active_turn_id().as_ref() != Some(&turn) { return Err("original registration turn changed".into()); }
-            let fence = self.claim.fence()?;
-            let cursor = self.input.highest_consumed_cursor(&turn);
-            if self.input.active_turn_id().as_ref() != Some(&turn) { return Err("original registration turn changed while reading cursor".into()); }
-            let consumed_input_sequence = match cursor {
-                Some(cursor) if cursor.generation == fence.session_generation =>
-                    usize::try_from(cursor.sequence).map_err(|_| "registration consumed cursor overflow")?.max(fence.input_sequence),
-                Some(_) => return Err("registration consumed cursor generation mismatch".into()),
-                None => fence.input_sequence,
-            };
-            let claim = crate::RuntimeOriginalSessionClaim { session_id: self.claim.session_id(), ingress_message_id: self.claim.message_id(),
-                turn_id: self.claim.turn_id(), fence: &fence, consumed_input_sequence };
-            let control = self.root_control.token().member_commit_control();
-            self.requested.register(&control);
-            f(&claim, control)
-        })
+        with_original_session_policy_handles(
+            &self.admission_blocks,
+            &self.policy_controls,
+            self.claim.session_id(),
+            &original,
+            |_| {
+                let turn = harness_contract::turn::TurnId::from_string(self.claim.turn_id());
+                if self.input.active_turn_id().as_ref() != Some(&turn) {
+                    return Err("original registration turn changed".into());
+                }
+                let fence = self.claim.fence()?;
+                let cursor = self.input.highest_consumed_cursor(&turn);
+                if self.input.active_turn_id().as_ref() != Some(&turn) {
+                    return Err("original registration turn changed while reading cursor".into());
+                }
+                let consumed_input_sequence = match cursor {
+                    Some(cursor) if cursor.generation == fence.session_generation => {
+                        usize::try_from(cursor.sequence)
+                            .map_err(|_| "registration consumed cursor overflow")?
+                            .max(fence.input_sequence)
+                    }
+                    Some(_) => {
+                        return Err("registration consumed cursor generation mismatch".into())
+                    }
+                    None => fence.input_sequence,
+                };
+                let claim = crate::RuntimeOriginalSessionClaim {
+                    session_id: self.claim.session_id(),
+                    ingress_message_id: self.claim.message_id(),
+                    turn_id: self.claim.turn_id(),
+                    fence: &fence,
+                    consumed_input_sequence,
+                };
+                let control = self.root_control.token().member_commit_control();
+                self.requested.register(&control);
+                f(&claim, control)
+            },
+        )
     }
 }
 
@@ -1947,7 +2108,8 @@ enum SessionProgramJournal {
 /// its original store and policy-owner handles, not the Runtime service graph.
 pub(crate) struct OriginalTerminalCommitOwner {
     store: std::sync::Weak<RuntimeEventStore>,
-    policy_controls: Arc<RwLock<BTreeMap<String, crate::permissions::SessionExecutionPolicyControl>>>,
+    policy_controls:
+        Arc<RwLock<BTreeMap<String, crate::permissions::SessionExecutionPolicyControl>>>,
     admission_blocks: Arc<RwLock<BTreeMap<String, String>>>,
     /// Close the recovery window for one Session turn, if the members of that
     /// turn have all settled.
@@ -1980,19 +2142,33 @@ struct OriginalReplacementAttempt {
 }
 
 impl OriginalTerminalCommitOwner {
-    pub(crate) fn record_retired_replan(&self, receipt: &crate::AppendTransactionReceipt) -> Result<(), String> {
-        let mut retired = self.retired_replan.lock().map_err(|_| "original terminal retirement poisoned")?;
+    pub(crate) fn record_retired_replan(
+        &self,
+        receipt: &crate::AppendTransactionReceipt,
+    ) -> Result<(), String> {
+        let mut retired = self
+            .retired_replan
+            .lock()
+            .map_err(|_| "original terminal retirement poisoned")?;
         if let Some(existing) = retired.as_ref() {
             let mut normalized = receipt.clone();
             normalized.duplicate = existing.duplicate;
-            if *existing != normalized { return Err("original terminal retirement receipt differs".into()); }
+            if *existing != normalized {
+                return Err("original terminal retirement receipt differs".into());
+            }
         } else {
             *retired = Some(receipt.clone());
         }
         Ok(())
     }
-    pub(crate) fn retired_replan_matches(&self, receipt: &crate::AppendTransactionReceipt) -> Result<bool, String> {
-        let retired = self.retired_replan.lock().map_err(|_| "original terminal retirement poisoned")?;
+    pub(crate) fn retired_replan_matches(
+        &self,
+        receipt: &crate::AppendTransactionReceipt,
+    ) -> Result<bool, String> {
+        let retired = self
+            .retired_replan
+            .lock()
+            .map_err(|_| "original terminal retirement poisoned")?;
         Ok(retired.as_ref().is_some_and(|existing| {
             let mut normalized = receipt.clone();
             normalized.duplicate = existing.duplicate;
@@ -2000,130 +2176,281 @@ impl OriginalTerminalCommitOwner {
         }))
     }
     pub(crate) fn retain_replacement_request(
-        &self, request: Arc<crate::CheckedAppendRequest>, control: Arc<crate::conversation::MemberCommitControl>,
+        &self,
+        request: Arc<crate::CheckedAppendRequest>,
+        control: Arc<crate::conversation::MemberCommitControl>,
     ) -> Result<(), String> {
-        if !self.owner.control.original_noncommit_reconciled()? || !self.matches_replan_transaction(&request.transaction) {
+        if !self.owner.control.original_noncommit_reconciled()?
+            || !self.matches_replan_transaction(&request.transaction)
+        {
             return Err("original terminal replacement request is not authorized".into());
         }
-        let mut terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-        if terminal.released || terminal.event.is_some() { return Err("original terminal already closed".into()); }
-        if terminal.replacement_requests.iter().any(|old|
-            old.request.transaction.transaction_id == request.transaction.transaction_id && !old.confirmed_rollback) {
+        let mut terminal = self
+            .terminal
+            .lock()
+            .map_err(|_| "original terminal owner poisoned")?;
+        if terminal.released || terminal.event.is_some() {
+            return Err("original terminal already closed".into());
+        }
+        if terminal.replacement_requests.iter().any(|old| {
+            old.request.transaction.transaction_id == request.transaction.transaction_id
+                && !old.confirmed_rollback
+        }) {
             return Err("original terminal replacement transaction is still unresolved".into());
         }
-        terminal.replacement_requests.push(OriginalReplacementAttempt { request, control, confirmed_rollback: false });
+        terminal
+            .replacement_requests
+            .push(OriginalReplacementAttempt {
+                request,
+                control,
+                confirmed_rollback: false,
+            });
         Ok(())
     }
 
     pub(crate) fn confirm_replacement_rollback(
-        &self, request: &Arc<crate::CheckedAppendRequest>, control: &Arc<crate::conversation::MemberCommitControl>,
+        &self,
+        request: &Arc<crate::CheckedAppendRequest>,
+        control: &Arc<crate::conversation::MemberCommitControl>,
     ) -> Result<(), String> {
-        if !control.original_noncommit_reconciled()? { return Err("replacement rollback is not confirmed".into()); }
-        let mut terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-        let attempt = terminal.replacement_requests.iter_mut().find(|attempt|
-            Arc::ptr_eq(&attempt.request, request) && Arc::ptr_eq(&attempt.control, control))
+        if !control.original_noncommit_reconciled()? {
+            return Err("replacement rollback is not confirmed".into());
+        }
+        let mut terminal = self
+            .terminal
+            .lock()
+            .map_err(|_| "original terminal owner poisoned")?;
+        let attempt = terminal
+            .replacement_requests
+            .iter_mut()
+            .find(|attempt| {
+                Arc::ptr_eq(&attempt.request, request) && Arc::ptr_eq(&attempt.control, control)
+            })
             .ok_or("original replacement control or request differs")?;
         attempt.confirmed_rollback = true;
         Ok(())
     }
 
     pub(crate) fn replacement_requests_for_outcome(
-        &self, ticket: &crate::execution_core::graph::NodeExecutionTicket,
+        &self,
+        ticket: &crate::execution_core::graph::NodeExecutionTicket,
         outcome: &crate::execution_core::graph::NodeExecutionOutcome,
     ) -> Result<Vec<Arc<crate::CheckedAppendRequest>>, String> {
-        if &self.ticket != ticket { return Err("original terminal replacement ticket differs".into()); }
+        if &self.ticket != ticket {
+            return Err("original terminal replacement ticket differs".into());
+        }
         let payload = serde_json::to_value(outcome).map_err(|error| error.to_string())?;
         let key = format!("{}:receipt", ticket.idempotency_key);
-        let terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-        Ok(terminal.replacement_requests.iter().filter(|attempt| {
-            attempt.request.transaction.events.iter().any(|event| event.event.kind == "execution.effect.receipt"
-                && event.idempotency_key.as_deref() == Some(key.as_str()) && event.event.payload == payload)
-        }).map(|attempt| Arc::clone(&attempt.request)).collect())
+        let terminal = self
+            .terminal
+            .lock()
+            .map_err(|_| "original terminal owner poisoned")?;
+        Ok(terminal
+            .replacement_requests
+            .iter()
+            .filter(|attempt| {
+                attempt.request.transaction.events.iter().any(|event| {
+                    event.event.kind == "execution.effect.receipt"
+                        && event.idempotency_key.as_deref() == Some(key.as_str())
+                        && event.event.payload == payload
+                })
+            })
+            .map(|attempt| Arc::clone(&attempt.request))
+            .collect())
     }
     pub(crate) fn replacement_rollback_confirmed_for_outcome(
-        &self, ticket: &crate::execution_core::graph::NodeExecutionTicket,
+        &self,
+        ticket: &crate::execution_core::graph::NodeExecutionTicket,
         outcome: &crate::execution_core::graph::NodeExecutionOutcome,
     ) -> Result<bool, String> {
-        if &self.ticket != ticket { return Err("original terminal replacement ticket differs".into()); }
+        if &self.ticket != ticket {
+            return Err("original terminal replacement ticket differs".into());
+        }
         let payload = serde_json::to_value(outcome).map_err(|error| error.to_string())?;
         let key = format!("{}:receipt", ticket.idempotency_key);
-        let terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-        let Some(attempt) = terminal.replacement_requests.iter().rev().find(|attempt|
-            attempt.request.transaction.events.iter().any(|event| event.event.kind == "execution.effect.receipt"
-                && event.idempotency_key.as_deref() == Some(key.as_str()) && event.event.payload == payload)) else { return Ok(false); };
+        let terminal = self
+            .terminal
+            .lock()
+            .map_err(|_| "original terminal owner poisoned")?;
+        let Some(attempt) = terminal.replacement_requests.iter().rev().find(|attempt| {
+            attempt.request.transaction.events.iter().any(|event| {
+                event.event.kind == "execution.effect.receipt"
+                    && event.idempotency_key.as_deref() == Some(key.as_str())
+                    && event.event.payload == payload
+            })
+        }) else {
+            return Ok(false);
+        };
         Ok(attempt.confirmed_rollback && attempt.control.original_noncommit_reconciled()?)
     }
-    pub(crate) fn matches_replan_transaction(&self, transaction: &crate::AppendTransactionRequest) -> bool {
-        let Some(expected) = transaction.expected_streams.iter().find(|source| source.stream_id == self.ticket.graph_id) else { return false; };
-        expected.expected_revision.checked_add(1).is_some_and(|revision|
-            transaction.transaction_id == format!("{}:{}:{revision}:terminal-replan", self.ticket.graph_id, self.ticket.node_id))
+    pub(crate) fn matches_replan_transaction(
+        &self,
+        transaction: &crate::AppendTransactionRequest,
+    ) -> bool {
+        let Some(expected) = transaction
+            .expected_streams
+            .iter()
+            .find(|source| source.stream_id == self.ticket.graph_id)
+        else {
+            return false;
+        };
+        expected
+            .expected_revision
+            .checked_add(1)
+            .is_some_and(|revision| {
+                transaction.transaction_id
+                    == format!(
+                        "{}:{}:{revision}:terminal-replan",
+                        self.ticket.graph_id, self.ticket.node_id
+                    )
+            })
     }
     pub(crate) fn with_rollback_replacement<T>(
-        &self, f: impl FnOnce(&crate::RuntimeOriginalSessionClaim<'_>, Arc<crate::conversation::MemberCommitControl>) -> Result<T, String>,
+        &self,
+        f: impl FnOnce(
+            &crate::RuntimeOriginalSessionClaim<'_>,
+            Arc<crate::conversation::MemberCommitControl>,
+        ) -> Result<T, String>,
     ) -> Result<T, String> {
         if !self.owner.control.original_noncommit_reconciled()? {
             return Err("original terminal attempt rollback is not confirmed".into());
         }
         {
-            let terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-            if terminal.released || terminal.event.is_some() { return Err("original terminal already closed".into()); }
+            let terminal = self
+                .terminal
+                .lock()
+                .map_err(|_| "original terminal owner poisoned")?;
+            if terminal.released || terminal.event.is_some() {
+                return Err("original terminal already closed".into());
+            }
         }
         let original = self.owner.policy.execution_policy_control();
-        with_original_session_policy_handles(&self.admission_blocks, &self.policy_controls, self.owner.claim.session_id(), &original, |_| {
-            let turn = harness_contract::turn::TurnId::from_string(self.owner.claim.turn_id());
-            if self.owner.input.active_turn_id().as_ref() != Some(&turn) { return Err("original terminal turn changed".into()); }
-            let fence = self.owner.claim.fence()?;
-            let cursor = self.owner.input.highest_consumed_cursor(&turn);
-            if self.owner.input.active_turn_id().as_ref() != Some(&turn) { return Err("original terminal turn changed while reading cursor".into()); }
-            let consumed_input_sequence = match cursor {
-                Some(cursor) if cursor.generation == fence.session_generation =>
-                    usize::try_from(cursor.sequence).map_err(|_| "terminal consumed cursor overflow")?.max(fence.input_sequence),
-                Some(_) => return Err("terminal consumed cursor generation mismatch".into()),
-                None => fence.input_sequence,
-            };
-            let claim = crate::RuntimeOriginalSessionClaim { session_id: self.owner.claim.session_id(),
-                ingress_message_id: self.owner.claim.message_id(), turn_id: self.owner.claim.turn_id(),
-                fence: &fence, consumed_input_sequence };
-            let control = self.root_control.token().member_commit_control();
-            self.requested.register(&control);
-            f(&claim, control)
-        })
+        with_original_session_policy_handles(
+            &self.admission_blocks,
+            &self.policy_controls,
+            self.owner.claim.session_id(),
+            &original,
+            |_| {
+                let turn = harness_contract::turn::TurnId::from_string(self.owner.claim.turn_id());
+                if self.owner.input.active_turn_id().as_ref() != Some(&turn) {
+                    return Err("original terminal turn changed".into());
+                }
+                let fence = self.owner.claim.fence()?;
+                let cursor = self.owner.input.highest_consumed_cursor(&turn);
+                if self.owner.input.active_turn_id().as_ref() != Some(&turn) {
+                    return Err("original terminal turn changed while reading cursor".into());
+                }
+                let consumed_input_sequence = match cursor {
+                    Some(cursor) if cursor.generation == fence.session_generation => {
+                        usize::try_from(cursor.sequence)
+                            .map_err(|_| "terminal consumed cursor overflow")?
+                            .max(fence.input_sequence)
+                    }
+                    Some(_) => return Err("terminal consumed cursor generation mismatch".into()),
+                    None => fence.input_sequence,
+                };
+                let claim = crate::RuntimeOriginalSessionClaim {
+                    session_id: self.owner.claim.session_id(),
+                    ingress_message_id: self.owner.claim.message_id(),
+                    turn_id: self.owner.claim.turn_id(),
+                    fence: &fence,
+                    consumed_input_sequence,
+                };
+                let control = self.root_control.token().member_commit_control();
+                self.requested.register(&control);
+                f(&claim, control)
+            },
+        )
     }
-    pub(crate) fn record_terminal(&self, ticket: &crate::execution_core::graph::NodeExecutionTicket, event: crate::DurableRuntimeEvent) -> Result<(), String> {
-        if self.ticket != *ticket { return Err("original terminal ticket differs".into()); }
-        let mut terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-        if terminal.released { return Err("original terminal owner already released".into()); }
-        if terminal.event.as_ref().is_some_and(|old| old != &event) { return Err("original terminal event differs".into()); }
+    pub(crate) fn record_terminal(
+        &self,
+        ticket: &crate::execution_core::graph::NodeExecutionTicket,
+        event: crate::DurableRuntimeEvent,
+    ) -> Result<(), String> {
+        if self.ticket != *ticket {
+            return Err("original terminal ticket differs".into());
+        }
+        let mut terminal = self
+            .terminal
+            .lock()
+            .map_err(|_| "original terminal owner poisoned")?;
+        if terminal.released {
+            return Err("original terminal owner already released".into());
+        }
+        if terminal.event.as_ref().is_some_and(|old| old != &event) {
+            return Err("original terminal event differs".into());
+        }
         terminal.event = Some(event);
         Ok(())
     }
 
     /// Called by the original runner only after the exact binding's callback,
     /// driver return and physical-source witness have all completed.
-    pub(crate) fn release_after_original_physical_close(&self, ticket: &crate::execution_core::graph::NodeExecutionTicket) -> Result<(), String> {
-        if self.ticket != *ticket { return Err("original terminal release ticket differs".into()); }
-        let mut terminal = self.terminal.lock().map_err(|_| "original terminal owner poisoned")?;
-        if terminal.released { return Ok(()); }
-        let event = terminal.event.as_ref().ok_or("original authenticated terminal event unavailable")?.clone();
-        let store = self.store.upgrade().ok_or("original terminal store unavailable")?;
+    pub(crate) fn release_after_original_physical_close(
+        &self,
+        ticket: &crate::execution_core::graph::NodeExecutionTicket,
+    ) -> Result<(), String> {
+        if self.ticket != *ticket {
+            return Err("original terminal release ticket differs".into());
+        }
+        let mut terminal = self
+            .terminal
+            .lock()
+            .map_err(|_| "original terminal owner poisoned")?;
+        if terminal.released {
+            return Ok(());
+        }
+        let event = terminal
+            .event
+            .as_ref()
+            .ok_or("original authenticated terminal event unavailable")?
+            .clone();
+        let store = self
+            .store
+            .upgrade()
+            .ok_or("original terminal store unavailable")?;
         let metadata = event.payload.get("objective_verdict");
         if let Some(metadata) = metadata {
-            let program_id = metadata["program_id"].as_str().ok_or("terminal Program identity missing")?;
+            let program_id = metadata["program_id"]
+                .as_str()
+                .ok_or("terminal Program identity missing")?;
             let verdict = &metadata["verdict"];
-            let goal_id = verdict["goal_id"].as_str().ok_or("terminal Goal identity missing")?;
-            let authority = verdict["authority_revision"].as_u64().ok_or("terminal authority missing")?;
-            let a_cursor = metadata["a_commit_cursor"].as_u64().ok_or("terminal conclusion cursor missing")?;
-            let terminal_receipt = store.original_transaction_receipt(&event.transaction_id)
-                .map_err(|error| error.to_string())?.ok_or("terminal transaction receipt missing")?;
+            let goal_id = verdict["goal_id"]
+                .as_str()
+                .ok_or("terminal Goal identity missing")?;
+            let authority = verdict["authority_revision"]
+                .as_u64()
+                .ok_or("terminal authority missing")?;
+            let a_cursor = metadata["a_commit_cursor"]
+                .as_u64()
+                .ok_or("terminal conclusion cursor missing")?;
+            let terminal_receipt = store
+                .original_transaction_receipt(&event.transaction_id)
+                .map_err(|error| error.to_string())?
+                .ok_or("terminal transaction receipt missing")?;
             if terminal_receipt.commit_cursor != event.commit_cursor
-                || terminal_receipt.event_ids.get(event.transaction_index as usize) != Some(&event.event_id) {
+                || terminal_receipt
+                    .event_ids
+                    .get(event.transaction_index as usize)
+                    != Some(&event.event_id)
+            {
                 return Err("terminal transaction event differs".into());
             }
             let program_stream = format!("agentic-program:{program_id}");
-            let conclusion = store.event_by_idempotency_key(&program_stream, &format!("program-conclusion:{authority}"))
+            let conclusion = store
+                .event_by_idempotency_key(
+                    &program_stream,
+                    &format!("program-conclusion:{authority}"),
+                )
                 .map_err(|error| error.to_string())?;
-            let fence = verdict["terminal_fence"].as_str().ok_or("terminal fence missing")?;
-            let bound = store.event_by_idempotency_key(&program_stream, &format!("agentic-objective-verdict:{fence}"))
+            let fence = verdict["terminal_fence"]
+                .as_str()
+                .ok_or("terminal fence missing")?;
+            let bound = store
+                .event_by_idempotency_key(
+                    &program_stream,
+                    &format!("agentic-objective-verdict:{fence}"),
+                )
                 .map_err(|error| error.to_string())?;
             let original = match (conclusion, bound) {
                 (Some(first), Some(second)) if first == second => first,
@@ -2131,27 +2458,55 @@ impl OriginalTerminalCommitOwner {
                 (None, None) => return Err("original Program conclusion event missing".into()),
                 _ => return Err("original Program conclusion identities conflict".into()),
             };
-            if original.kind != "agentic.objective_verdict_bound" || original.payload["program_id"] != program_id
-                || &original.payload["verdict"] != verdict || original.commit_cursor != a_cursor {
+            if original.kind != "agentic.objective_verdict_bound"
+                || original.payload["program_id"] != program_id
+                || &original.payload["verdict"] != verdict
+                || original.commit_cursor != a_cursor
+            {
                 return Err("terminal Program conclusion differs".into());
             }
-            let goal = GoalStore::new(Arc::clone(&store)).projection(goal_id)?
-                .ok_or("terminal Goal unavailable")?.goal;
-            let binding = goal.execution_binding.as_ref().ok_or("terminal Goal owner missing")?;
-            if binding.agentic_program_id != program_id || binding.root_execution_id != ticket.graph_id
-                || goal.revision != verdict["goal_revision"].as_u64().ok_or("terminal Goal revision missing")? {
+            let goal = GoalStore::new(Arc::clone(&store))
+                .projection(goal_id)?
+                .ok_or("terminal Goal unavailable")?
+                .goal;
+            let binding = goal
+                .execution_binding
+                .as_ref()
+                .ok_or("terminal Goal owner missing")?;
+            if binding.agentic_program_id != program_id
+                || binding.root_execution_id != ticket.graph_id
+                || goal.revision
+                    != verdict["goal_revision"]
+                        .as_u64()
+                        .ok_or("terminal Goal revision missing")?
+            {
                 return Err("terminal Goal binding differs".into());
             }
-            match store.original_conclusion_proof_custody(&original.transaction_id, program_id, &goal)
-                .map_err(|error| error.to_string())? {
-                Some((proof, receipt)) => store.release_original_conclusion_proof(
-                    &original.transaction_id, &proof, &receipt, &original, &goal, &event,
-                ).map_err(|error| error.to_string())?,
-                None if goal.completion != harness_contract::goal::GoalCompletion::Satisfied => store.release_original_checked_terminal(&event).map_err(|error| error.to_string())?,
+            match store
+                .original_conclusion_proof_custody(&original.transaction_id, program_id, &goal)
+                .map_err(|error| error.to_string())?
+            {
+                Some((proof, receipt)) => store
+                    .release_original_conclusion_proof(
+                        &original.transaction_id,
+                        &proof,
+                        &receipt,
+                        &original,
+                        &goal,
+                        &event,
+                    )
+                    .map_err(|error| error.to_string())?,
+                None if goal.completion != harness_contract::goal::GoalCompletion::Satisfied => {
+                    store
+                        .release_original_checked_terminal(&event)
+                        .map_err(|error| error.to_string())?
+                }
                 None => return Err("original conclusion proof custody unavailable".into()),
             }
         } else {
-            store.release_original_checked_terminal(&event).map_err(|error| error.to_string())?;
+            store
+                .release_original_checked_terminal(&event)
+                .map_err(|error| error.to_string())?;
         }
         terminal.event = None;
         terminal.released = true;
@@ -2166,26 +2521,48 @@ impl OriginalTerminalCommitOwner {
         Ok(())
     }
 
-    pub(crate) fn with_current<T>(&self, f: impl FnOnce(&crate::RuntimeOriginalSessionClaim<'_>, &Arc<crate::conversation::MemberCommitControl>) -> Result<T, String>) -> Result<T, String> {
+    pub(crate) fn with_current<T>(
+        &self,
+        f: impl FnOnce(
+            &crate::RuntimeOriginalSessionClaim<'_>,
+            &Arc<crate::conversation::MemberCommitControl>,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
         let original = self.owner.policy.execution_policy_control();
-        with_original_session_policy_handles(&self.admission_blocks, &self.policy_controls, self.owner.claim.session_id(), &original, |_| {
-            let turn = harness_contract::turn::TurnId::from_string(self.owner.claim.turn_id());
-            if self.owner.input.active_turn_id().as_ref() != Some(&turn) { return Err("original terminal turn changed".into()); }
-            let fence = self.owner.claim.fence()?;
-            let cursor = self.owner.input.highest_consumed_cursor(&turn);
-            if self.owner.input.active_turn_id().as_ref() != Some(&turn) { return Err("original terminal turn changed while reading cursor".into()); }
-            let consumed_input_sequence = match cursor {
-                Some(cursor) if cursor.generation == fence.session_generation =>
-                    usize::try_from(cursor.sequence).map_err(|_| "terminal consumed cursor overflow")?.max(fence.input_sequence),
-                Some(_) => return Err("terminal consumed cursor generation mismatch".into()),
-                None => fence.input_sequence,
-            };
-            let claim = crate::RuntimeOriginalSessionClaim {
-                session_id: self.owner.claim.session_id(), ingress_message_id: self.owner.claim.message_id(),
-                turn_id: self.owner.claim.turn_id(), fence: &fence, consumed_input_sequence,
-            };
-            f(&claim, &self.owner.control)
-        })
+        with_original_session_policy_handles(
+            &self.admission_blocks,
+            &self.policy_controls,
+            self.owner.claim.session_id(),
+            &original,
+            |_| {
+                let turn = harness_contract::turn::TurnId::from_string(self.owner.claim.turn_id());
+                if self.owner.input.active_turn_id().as_ref() != Some(&turn) {
+                    return Err("original terminal turn changed".into());
+                }
+                let fence = self.owner.claim.fence()?;
+                let cursor = self.owner.input.highest_consumed_cursor(&turn);
+                if self.owner.input.active_turn_id().as_ref() != Some(&turn) {
+                    return Err("original terminal turn changed while reading cursor".into());
+                }
+                let consumed_input_sequence = match cursor {
+                    Some(cursor) if cursor.generation == fence.session_generation => {
+                        usize::try_from(cursor.sequence)
+                            .map_err(|_| "terminal consumed cursor overflow")?
+                            .max(fence.input_sequence)
+                    }
+                    Some(_) => return Err("terminal consumed cursor generation mismatch".into()),
+                    None => fence.input_sequence,
+                };
+                let claim = crate::RuntimeOriginalSessionClaim {
+                    session_id: self.owner.claim.session_id(),
+                    ingress_message_id: self.owner.claim.message_id(),
+                    turn_id: self.owner.claim.turn_id(),
+                    fence: &fence,
+                    consumed_input_sequence,
+                };
+                f(&claim, &self.owner.control)
+            },
+        )
     }
 }
 
@@ -2193,14 +2570,25 @@ impl OriginalTerminalCommitOwner {
 fn with_original_session_policy_handles<T>(
     admission_blocks: &RwLock<BTreeMap<String, String>>,
     policy_controls: &RwLock<BTreeMap<String, crate::permissions::SessionExecutionPolicyControl>>,
-    session_id: &str, original: &crate::permissions::SessionExecutionPolicyControl,
+    session_id: &str,
+    original: &crate::permissions::SessionExecutionPolicyControl,
     f: impl FnOnce(&harness_contract::policy::SessionExecutionPolicy) -> Result<T, String>,
 ) -> Result<T, String> {
-    let blocked = admission_blocks.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if blocked.contains_key(session_id) { return Err("Session policy admission is frozen".into()); }
-    let controls = policy_controls.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let current = controls.get(session_id).ok_or("original Session policy is unavailable")?;
-    if !current.same_owner(original) { return Err("original Session policy owner was replaced".into()); }
+    let blocked = admission_blocks
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if blocked.contains_key(session_id) {
+        return Err("Session policy admission is frozen".into());
+    }
+    let controls = policy_controls
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = controls
+        .get(session_id)
+        .ok_or("original Session policy is unavailable")?;
+    if !current.same_owner(original) {
+        return Err("original Session policy owner was replaced".into());
+    }
     current.with_snapshot(f)
 }
 
@@ -2266,31 +2654,52 @@ impl ActiveExecutionBusLease {
         original_policy: crate::permissions::PermissionPolicy,
     ) -> Result<Arc<OriginalSessionClaim>, String> {
         if root_control.ingress.as_ref() != Some(ingress)
-            || !root_control.matches_target(&ingress.session_id, &ingress.turn_id, &self.execution_id)
-        { return Err("original Session turn control does not match ingress".into()); }
+            || !root_control.matches_target(
+                &ingress.session_id,
+                &ingress.turn_id,
+                &self.execution_id,
+            )
+        {
+            return Err("original Session turn control does not match ingress".into());
+        }
         if !fence.matches_ingress(ingress) {
             return Err("original Session fence does not match ingress".into());
         }
         let fence = fence.with_claim_fence_epoch(ingress.claim_revision);
-        if self.execution_id != crate::session_ingress_graph_id(
-            &ingress.session_id, &ingress.request_id, &ingress.turn_id,
-        ) {
+        if self.execution_id
+            != crate::session_ingress_graph_id(
+                &ingress.session_id,
+                &ingress.request_id,
+                &ingress.turn_id,
+            )
+        {
             return Err("Session ingress does not own the active execution bus".into());
         }
-        let mut buses = self.buses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = buses.get_mut(&self.execution_id)
+        let mut buses = self
+            .buses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = buses
+            .get_mut(&self.execution_id)
             .filter(|active| active.generation == self.generation)
             .ok_or_else(|| "Session execution bus binding is no longer current".to_string())?;
         if active.session_fence.is_some() {
             return Err("Session execution fence already installed".into());
         }
-        let claim = Arc::new(OriginalSessionClaim { ingress: ingress.clone() });
+        let claim = Arc::new(OriginalSessionClaim {
+            ingress: ingress.clone(),
+        });
         claim.fence()?;
         active.session_fence = Some(ActiveSessionFence {
-            session_id: ingress.session_id.clone(), turn_id: ingress.turn_id.clone(), fence: fence.clone(),
+            session_id: ingress.session_id.clone(),
+            turn_id: ingress.turn_id.clone(),
+            fence: fence.clone(),
             root_control: Arc::clone(&root_control),
-            claim: Arc::clone(&claim), input: input.clone(), control_requested: Arc::clone(&control_requested),
-            original_policy: original_policy.clone(), original_policy_owner: None,
+            claim: Arc::clone(&claim),
+            input: input.clone(),
+            control_requested: Arc::clone(&control_requested),
+            original_policy: original_policy.clone(),
+            original_policy_owner: None,
         });
         // The root bus lease is retired when the root graph ends, but the
         // original Session turn may still owe its members an owner. Keep the
@@ -2317,8 +2726,12 @@ impl ActiveExecutionBusLease {
         &self,
         owner: Arc<crate::conversation::SharedPolicyOwner>,
     ) -> Result<(), String> {
-        let mut buses = self.buses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let active = buses.get_mut(&self.execution_id)
+        let mut buses = self
+            .buses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let active = buses
+            .get_mut(&self.execution_id)
             .filter(|active| active.generation == self.generation)
             .and_then(|active| active.session_fence.as_mut())
             .ok_or_else(|| "original Session execution owner is no longer current".to_string())?;
@@ -2374,7 +2787,11 @@ pub struct ConclusionAttemptEvent {
 pub enum ConclusionAttemptOutcome {
     Committed,
     Cancelled,
-    Stale { stream_id: String, expected: u64, actual: u64 },
+    Stale {
+        stream_id: String,
+        expected: u64,
+        actual: u64,
+    },
     Conflict,
     Error(String),
 }
@@ -2704,7 +3121,10 @@ impl RuntimeServices {
         )?;
         executor_registry.install_builtin_tool_batch(&tool_batch_executor)?;
         let process_input_verifier =
-            crate::agentic::review_evidence::ProcessInputVerifier::with_workspace(Arc::clone(&scope_locks), workspace_root.clone());
+            crate::agentic::review_evidence::ProcessInputVerifier::with_workspace(
+                Arc::clone(&scope_locks),
+                workspace_root.clone(),
+            );
         let session_query_port = Arc::new(OnceLock::new());
         let commit_service = ExecutionCommitService::with_hot_state(
             Arc::clone(&event_store),
@@ -2853,13 +3273,13 @@ impl RuntimeServices {
         let mission_evidence = Arc::new(MissionEvidenceBus::new(Arc::clone(&event_store)));
         if background_work.evolution {
             projection_lanes.push(
-            crate::evolution::collaboration_experience::CollaborationExperienceProjector::new(
-                Arc::clone(&event_store),
-                graph_state_store.clone(),
-                workspace_key.clone(),
-            )
-            .projection_lane()
-            .map_err(RuntimeServicesError::Invariant)?,
+                crate::evolution::collaboration_experience::CollaborationExperienceProjector::new(
+                    Arc::clone(&event_store),
+                    graph_state_store.clone(),
+                    workspace_key.clone(),
+                )
+                .projection_lane()
+                .map_err(RuntimeServicesError::Invariant)?,
             );
             projection_lanes.push(
                 evolution_signal_projector
@@ -2933,6 +3353,7 @@ impl RuntimeServices {
             ))
         });
         let services = Self {
+            read_plane: RwLock::new(Arc::new(crate::read_plane::ReadPlane::new())),
             workspace_root,
             workspace_key: workspace_key.clone(),
             path_identity_resolver,
@@ -3445,35 +3866,60 @@ impl RuntimeServices {
 
     /// Stop the one Runtime execution owner and return auditable per-owner
     /// queue/abort/error evidence to the process host.
-    pub fn subscribe_execution_shutdown_completion(&self) -> Option<tokio::sync::watch::Receiver<Option<crate::RuntimeExecutionShutdownCompletion>>> {
-        self.execution_shutdown.lock().ok()?.as_ref().map(|owner| owner.completion.subscribe())
+    pub fn subscribe_execution_shutdown_completion(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Option<crate::RuntimeExecutionShutdownCompletion>>>
+    {
+        self.execution_shutdown
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|owner| owner.completion.subscribe())
     }
 
     pub fn execution_shutdown_deadline(&self) -> Option<tokio::time::Instant> {
-        self.execution_shutdown.lock().ok()?.as_ref().map(|owner| owner.deadline)
+        self.execution_shutdown
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|owner| owner.deadline)
     }
 
     pub async fn shutdown_execution(self: &Arc<Self>) -> crate::RuntimeExecutionShutdownReport {
         let (deadline, mut completion) = {
             let mut registered = match self.execution_shutdown.lock() {
                 Ok(registered) => registered,
-                Err(_) => return self.execution_supervisor.unresolved_shutdown_report("original Runtime shutdown owner unavailable"),
+                Err(_) => {
+                    return self
+                        .execution_supervisor
+                        .unresolved_shutdown_report("original Runtime shutdown owner unavailable")
+                }
             };
             if registered.is_none() {
                 self.agent_runtime.fence_run_admission();
                 let deadline = self.execution_supervisor.original_shutdown_deadline();
                 let (sender, _) = tokio::sync::watch::channel(None);
-                *registered = Some(ExecutionShutdownRegistration { deadline, completion: sender.clone() });
+                *registered = Some(ExecutionShutdownRegistration {
+                    deadline,
+                    completion: sender.clone(),
+                });
                 let original = Arc::clone(self);
                 tokio::spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(original.finish_original_execution_shutdown())
-                        .catch_unwind().await;
+                    let result =
+                        std::panic::AssertUnwindSafe(original.finish_original_execution_shutdown())
+                            .catch_unwind()
+                            .await;
                     let (report, custody_closed) = match result {
                         Ok(result) => result,
                         Err(_) => (original.execution_supervisor.unresolved_shutdown_report(
                             "original Runtime finalization driver panicked; custody is unconfirmed"), false),
                     };
-                    sender.send_replace(Some(crate::RuntimeExecutionShutdownCompletion::Finished { report, custody_closed }));
+                    sender.send_replace(Some(
+                        crate::RuntimeExecutionShutdownCompletion::Finished {
+                            report,
+                            custody_closed,
+                        },
+                    ));
                 });
             }
             let owner = registered.as_ref().expect("original shutdown registration");
@@ -3481,48 +3927,76 @@ impl RuntimeServices {
         };
         let observed = async {
             loop {
-                if let Some(crate::RuntimeExecutionShutdownCompletion::Finished { report, custody_closed }) = completion.borrow().clone() {
+                if let Some(crate::RuntimeExecutionShutdownCompletion::Finished {
+                    report,
+                    custody_closed,
+                }) = completion.borrow().clone()
+                {
                     let mut report = report;
                     if !custody_closed && report.errors.is_empty() {
-                        report.errors.push("original Runtime custody remains unconfirmed".into());
+                        report
+                            .errors
+                            .push("original Runtime custody remains unconfirmed".into());
                     }
                     return report;
                 }
                 if completion.changed().await.is_err() {
-                    return self.execution_supervisor.unresolved_shutdown_report("original Runtime finalization completion channel closed");
+                    return self.execution_supervisor.unresolved_shutdown_report(
+                        "original Runtime finalization completion channel closed",
+                    );
                 }
             }
         };
         match tokio::time::timeout_at(deadline, observed).await {
             Ok(report) => report,
             Err(_) => {
-                self.execution_supervisor.record_shutdown_observation_timeout();
-                self.execution_supervisor.unresolved_shutdown_report("original Runtime finalization remains unresolved after shutdown deadline")
+                self.execution_supervisor
+                    .record_shutdown_observation_timeout();
+                self.execution_supervisor.unresolved_shutdown_report(
+                    "original Runtime finalization remains unresolved after shutdown deadline",
+                )
             }
         }
     }
 
-    async fn finish_original_execution_shutdown(&self) -> (crate::RuntimeExecutionShutdownReport, bool) {
+    async fn finish_original_execution_shutdown(
+        &self,
+    ) -> (crate::RuntimeExecutionShutdownReport, bool) {
         let observation = self.execution_supervisor.shutdown_for_runtime().await;
         if self.execution_supervisor.has_shutdown_failure().await {
             return (observation, false);
         }
         let mut report = self.execution_supervisor.await_original_shutdown().await;
-        if !report.errors.is_empty() { return (report, false); }
+        if !report.errors.is_empty() {
+            return (report, false);
+        }
         if let Err(error) = self.agent_runtime.drain_retained_runs().await {
             report.errors.push(error);
             return (report, false);
         }
         if let Some(usage) = self.shutdown_skill_usage(Duration::from_secs(5)).await {
-            if !usage.clean { report.errors.push(format!("Skill usage shutdown incomplete: {usage:?}")); }
+            if !usage.clean {
+                report
+                    .errors
+                    .push(format!("Skill usage shutdown incomplete: {usage:?}"));
+            }
         }
         match self.event_store.has_unresolved_original_member_custody() {
             Ok(false) => {}
-            Ok(true) => report.errors.push("original member custody remains unresolved".into()),
-            Err(_) => report.errors.push("original member custody could not be inspected".into()),
+            Ok(true) => report
+                .errors
+                .push("original member custody remains unresolved".into()),
+            Err(_) => report
+                .errors
+                .push("original member custody could not be inspected".into()),
         }
-        let closed = report.errors.is_empty() && self.execution_supervisor.finish_runtime_shutdown().await;
-        if !closed && report.errors.is_empty() { report.errors.push("original execution custody remains unresolved".into()); }
+        let closed =
+            report.errors.is_empty() && self.execution_supervisor.finish_runtime_shutdown().await;
+        if !closed && report.errors.is_empty() {
+            report
+                .errors
+                .push("original execution custody remains unresolved".into());
+        }
         (report, closed)
     }
 
@@ -4091,11 +4565,20 @@ impl RuntimeServices {
     /// Test-only registration on this Runtime's original event store.
     #[cfg(feature = "test-fixtures")]
     pub fn fixture_arm_original_goal_read(
-        &self, graph: String, call: String, goal_stream: String,
+        &self,
+        graph: String,
+        call: String,
+        goal_stream: String,
         predicate: impl Fn(&RuntimeEventStore, &str, &str, u32) -> bool + Send + Sync + 'static,
         action: impl FnOnce(&RuntimeEventStore, &str, &str, u32) + Send + 'static,
     ) {
-        self.event_store.fixture_arm_original_goal_read(graph, call, goal_stream, predicate, action);
+        self.event_store.fixture_arm_original_goal_read(
+            graph,
+            call,
+            goal_stream,
+            predicate,
+            action,
+        );
     }
 
     /// Returns the single Agent-first collaboration mutation owner. The
@@ -4123,7 +4606,7 @@ impl RuntimeServices {
     /// the Program-journal fact, and the `(session, turn)` lookup record lets
     /// the new Turn's Host adopt that Program before its first model step.
     /// A retry of the same `(objective, turn, graph)` is idempotent.
-    pub fn resume_objective_program(
+    pub async fn resume_objective_program(
         &self,
         objective_id: &str,
         session_id: &str,
@@ -4155,41 +4638,183 @@ impl RuntimeServices {
             program.status,
             crate::AgenticProgramStatus::Open | crate::AgenticProgramStatus::CompletionRequested
         ) {
-            return Err(format!(
-                "program_not_resumable:{:?}",
-                program.status
-            ));
+            return Err(format!("program_not_resumable:{:?}", program.status));
         }
-        // A previous attempt may have committed the resume action and died
-        // before its lookup record. The Program journal is then the truth, and
-        // the audit trails it carries name the original Turn and graph.
+        // Crash window: the route may have committed `program_resumed` and its
+        // binding, then died before admitting Session input. A missing new graph
+        // is only an orphan reservation when the Session outbox affirmatively
+        // proves that exact request was never admitted. Otherwise the existing
+        // Turn remains the owner and a second resume must not strand its input.
+        let mut orphan_source = None;
+        if program.turn_id != turn_id {
+            if let Some(current) = self.resume_binding_for_turn(session_id, &program.turn_id)? {
+                if current.program_id != program_id
+                    || current.objective_id != objective_id
+                    || current.root_execution_id
+                        != program.root_execution_id.as_deref().unwrap_or_default()
+                {
+                    return Err("program_resumed_current_binding_mismatch".into());
+                }
+                let graph_exists = match self.graph_state_store.load(&current.root_execution_id) {
+                    Ok(_) => true,
+                    Err(crate::execution_core::graph::ExecutionStateStoreError::NotFound {
+                        ..
+                    }) => false,
+                    Err(error) => {
+                        return Err(format!("program_resumed_graph_lookup_failed:{error}"))
+                    }
+                };
+                let closure_advanced =
+                    crate::agentic::resume::closure_for_turn(&self.event_store, &current)?
+                        .is_some();
+                let input_exists = if graph_exists || closure_advanced {
+                    None
+                } else {
+                    let query = self
+                        .session_query_port()
+                        .ok_or_else(|| "program_resumed_admission_unknown".to_string())?;
+                    Some(
+                        query
+                            .runtime_input(&crate::agentic::resume::resume_request_id(
+                                &current.objective_id,
+                                &current.turn_id,
+                            ))
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .is_some(),
+                    )
+                };
+                orphan_source = Some(crate::agentic::resume::decide_resume_admission(
+                    Some(&current),
+                    crate::agentic::resume::ResumeAdmissionFacts {
+                        graph_exists,
+                        input_exists,
+                        closure_advanced,
+                    },
+                ));
+            }
+        }
+        // A previous attempt may also have committed only the Program action,
+        // before its lookup record. The journal then remains the source of the
+        // original Turn/root, but never a source inferred from a missing graph.
         let already_resumed = program.turn_id == turn_id
             && program.root_execution_id.as_deref() == Some(root_execution_id);
-        let (from_turn_id, from_root_execution_id) = if already_resumed {
-            let from_turn = program
-                .resumed_from_turns
-                .last()
-                .cloned()
-                .ok_or_else(|| "program_resumed_from_turn_unknown".to_string())?;
-            let from_root = program
-                .resumed_from_roots
-                .last()
-                .cloned()
-                .filter(|root| !root.trim().is_empty())
-                .ok_or_else(|| "program_resumed_from_root_unknown".to_string())?;
-            (from_turn, from_root)
+        let repairing_orphan = matches!(
+            &orphan_source,
+            Some(crate::agentic::resume::ResumeAdmissionDecision::Rebind { .. })
+        );
+        let (from_turn_id, from_root_execution_id) = if let Some(
+            crate::agentic::resume::ResumeAdmissionDecision::Rebind {
+                from_turn_id,
+                from_root_execution_id,
+            },
+        ) = orphan_source
+        {
+            (from_turn_id, from_root_execution_id)
         } else {
-            (
-                program.turn_id.clone(),
-                program
-                    .root_execution_id
-                    .clone()
-                    .ok_or_else(|| "program_resumed_root_missing".to_string())?,
-            )
+            if matches!(
+                orphan_source,
+                Some(crate::agentic::resume::ResumeAdmissionDecision::InputAlreadyAdmitted)
+            ) {
+                return Err("program_resumed_input_admission_pending".into());
+            }
+            if matches!(
+                orphan_source,
+                Some(crate::agentic::resume::ResumeAdmissionDecision::AdmissionUnknown)
+                    | Some(crate::agentic::resume::ResumeAdmissionDecision::ClosureAlreadyAdvanced)
+            ) {
+                return Err("program_resumed_admission_state_unresolved".into());
+            }
+            if already_resumed {
+                let mut from_turn = program
+                    .resumed_from_turns
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| "program_resumed_from_turn_unknown".to_string())?;
+                let mut from_root = program
+                    .resumed_from_roots
+                    .last()
+                    .cloned()
+                    .filter(|root| !root.trim().is_empty())
+                    .ok_or_else(|| "program_resumed_from_root_unknown".to_string())?;
+                // Crash after an orphan-rebind action but before its lookup record:
+                // the journal names the phantom Turn, while the prior binding proves
+                // which real root that phantom reservation had superseded.
+                if let Some(previous) = self.resume_binding_for_turn(session_id, &from_turn)? {
+                    if previous.program_id == program_id && previous.root_execution_id == from_root
+                    {
+                        let graph_exists = match self.graph_state_store.load(&from_root) {
+                            Ok(_) => true,
+                            Err(
+                                crate::execution_core::graph::ExecutionStateStoreError::NotFound {
+                                    ..
+                                },
+                            ) => false,
+                            Err(error) => {
+                                return Err(format!("program_resumed_graph_lookup_failed:{error}"))
+                            }
+                        };
+                        let closure_advanced =
+                            crate::agentic::resume::closure_for_turn(&self.event_store, &previous)?
+                                .is_some();
+                        let input_exists = if graph_exists || closure_advanced {
+                            None
+                        } else {
+                            let query = self
+                                .session_query_port()
+                                .ok_or_else(|| "program_resumed_admission_unknown".to_string())?;
+                            Some(
+                                query
+                                    .runtime_input(&crate::agentic::resume::resume_request_id(
+                                        &previous.objective_id,
+                                        &previous.turn_id,
+                                    ))
+                                    .await
+                                    .map_err(|error| error.to_string())?
+                                    .is_some(),
+                            )
+                        };
+                        if matches!(
+                            crate::agentic::resume::decide_resume_admission(
+                                Some(&previous),
+                                crate::agentic::resume::ResumeAdmissionFacts {
+                                    graph_exists,
+                                    input_exists,
+                                    closure_advanced,
+                                },
+                            ),
+                            crate::agentic::resume::ResumeAdmissionDecision::Rebind { .. }
+                        ) {
+                            from_turn = previous.from_turn_id;
+                            from_root = previous.from_root_execution_id;
+                        }
+                    }
+                }
+                (from_turn, from_root)
+            } else {
+                (
+                    program.turn_id.clone(),
+                    program
+                        .root_execution_id
+                        .clone()
+                        .ok_or_else(|| "program_resumed_root_missing".to_string())?,
+                )
+            }
         };
         if !already_resumed {
+            // The projection fold requires the action to start at the current
+            // (possibly phantom) Turn. The durable binding below still points
+            // past that orphan to the last real root, so a later crash can
+            // reconstruct the same canonical source.
+            let action_from_turn_id = if repairing_orphan {
+                program.turn_id.clone()
+            } else {
+                from_turn_id.clone()
+            };
             let envelope = harness_contract::agent_action::AgentActionEnvelope {
-                action_id: format!("program-resumed:{program_id}:{from_turn_id}"),
+                // The target Turn distinguishes a fresh retry from the orphaned
+                // reservation that used the same source Turn.
+                action_id: format!("program-resumed:{program_id}:{action_from_turn_id}:{turn_id}"),
                 actor: harness_contract::agent_action::AgentActorBinding {
                     original_execution: None,
                     objective_id: objective_id.to_string(),
@@ -4215,7 +4840,7 @@ impl RuntimeServices {
                         objective_id: objective_id.to_string(),
                         program_id: program_id.clone(),
                         root_execution_id: root_execution_id.to_string(),
-                        from_turn_id: from_turn_id.clone(),
+                        from_turn_id: action_from_turn_id,
                         turn_id: turn_id.to_string(),
                     },
                 ),
@@ -4271,15 +4896,31 @@ impl RuntimeServices {
     /// the original guarded commit point was reached on this same thread.
     #[cfg(feature = "test-fixtures")]
     pub fn reconcile_with_conclusion_append_hook_for_test(
-        &self, program_id: &str, transaction_id: &str,
+        &self,
+        program_id: &str,
+        transaction_id: &str,
         hook: impl FnOnce(&crate::AppendTransactionRequest) + 'static,
-    ) -> (Result<Option<crate::AgenticProgramProjection>, String>, bool, Option<ConclusionAttemptObservation>) {
+    ) -> (
+        Result<Option<crate::AgenticProgramProjection>, String>,
+        bool,
+        Option<ConclusionAttemptObservation>,
+    ) {
         let prefix = format!("program-conclusion:{program_id}:");
-        if transaction_id.strip_prefix(&prefix).and_then(|revision| revision.parse::<u64>().ok()).is_none() {
-            return (Err("conclusion hook transaction does not match Program".into()), false, None);
+        if transaction_id
+            .strip_prefix(&prefix)
+            .and_then(|revision| revision.parse::<u64>().ok())
+            .is_none()
+        {
+            return (
+                Err("conclusion hook transaction does not match Program".into()),
+                false,
+                None,
+            );
         }
         crate::AgentActionService::with_targeted_conclusion_append_hook_for_test(
-            transaction_id.to_owned(), hook, || self.reconcile_agentic_completion_request(program_id),
+            transaction_id.to_owned(),
+            hook,
+            || self.reconcile_agentic_completion_request(program_id),
         )
     }
 
@@ -4287,11 +4928,14 @@ impl RuntimeServices {
     /// its guarded commit. No authority is created by this fixture selector.
     #[cfg(feature = "test-fixtures")]
     pub fn fixture_arm_original_conclusion(
-        &self, program_id: String, goal_id: String,
+        &self,
+        program_id: String,
+        goal_id: String,
         hook: impl FnOnce(&crate::AppendTransactionRequest) + Send + 'static,
         observe: impl FnOnce(bool, Option<ConclusionAttemptObservation>) + Send + 'static,
     ) -> Result<(), String> {
-        self.event_store.fixture_arm_original_conclusion(program_id, goal_id, hook, observe)
+        self.event_store
+            .fixture_arm_original_conclusion(program_id, goal_id, hook, observe)
     }
 
     /// Resolve an actor from the request's physical attempt and its original
@@ -4307,7 +4951,10 @@ impl RuntimeServices {
             return Err("agent_actor_attempt_missing".into());
         }
         {
-            let graph = self.graph_state_store.load_async(&parent.execution_id).await
+            let graph = self
+                .graph_state_store
+                .load_async(&parent.execution_id)
+                .await
                 .map_err(|e| format!("agent_actor_graph_load_failed:{e}"))?;
             if graph.id != parent.execution_id
                 || graph.node_statuses.get(&parent.node_id) != Some(&ExecutionNodeStatus::Running)
@@ -4315,15 +4962,22 @@ impl RuntimeServices {
             {
                 return Err("agent_actor_attempt_not_running".into());
             }
-            let binding = self.graph_state_store.current_binding(&graph, &parent.node_id, attempt)
+            let binding = self
+                .graph_state_store
+                .current_binding(&graph, &parent.node_id, attempt)
                 .map_err(|e| format!("agent_actor_original_binding_invalid:{e}"))?;
-            let (ticket, original_node) = self.graph_state_store
+            let (ticket, original_node) = self
+                .graph_state_store
                 .binding_start_ticket(&graph, &parent.node_id, &binding)
                 .map_err(|e| format!("agent_actor_original_ticket_invalid:{e}"))?;
             let start = crate::execution_core::graph::validate_node_ticket_start(
-                &self.event_store, &ticket, None,
-            ).map_err(|e| format!("agent_actor_original_start_invalid:{e}"))?;
-            if ticket.graph_id != parent.execution_id || ticket.node_id != parent.node_id
+                &self.event_store,
+                &ticket,
+                None,
+            )
+            .map_err(|e| format!("agent_actor_original_start_invalid:{e}"))?;
+            if ticket.graph_id != parent.execution_id
+                || ticket.node_id != parent.node_id
                 || ticket.attempt != attempt
                 || start.nodes.iter().find(|n| n.id == parent.node_id) != Some(&original_node)
                 || graph.nodes.iter().find(|n| n.id == parent.node_id) != Some(&original_node)
@@ -4336,7 +4990,9 @@ impl RuntimeServices {
             return Err("agent_actor_unexpected_original_execution".into());
         }
         actor.original_execution = Some(harness_contract::agent_action::OriginalAgentExecution {
-            graph_id: parent.execution_id.clone(), node_id: parent.node_id.clone(), attempt,
+            graph_id: parent.execution_id.clone(),
+            node_id: parent.node_id.clone(),
+            attempt,
         });
         Ok(actor)
     }
@@ -4349,7 +5005,10 @@ impl RuntimeServices {
         parent: &harness_contract::execution_graph::ExecutionParentBinding,
         trusted_root: Option<harness_contract::agent_action::AgentActorBinding>,
     ) -> Result<harness_contract::agent_action::AgentActorBinding, String> {
-        if trusted_root.as_ref().is_some_and(|root| root.original_execution.is_some()) {
+        if trusted_root
+            .as_ref()
+            .is_some_and(|root| root.original_execution.is_some())
+        {
             return Err("agent_actor_untrusted_original_execution".into());
         }
         let graph = self
@@ -4689,7 +5348,8 @@ impl RuntimeServices {
     }
 
     pub(crate) fn resolve_active_execution_bus_with_fence(
-        &self, execution_id: &str,
+        &self,
+        execution_id: &str,
     ) -> Option<(String, crate::CowdEventBus, Option<ActiveSessionFence>)> {
         const MAX_LINEAGE_DEPTH: usize = 32;
         let mut candidate = execution_id.to_string();
@@ -4698,9 +5358,12 @@ impl RuntimeServices {
             if !visited.insert(candidate.clone()) {
                 return None;
             }
-            let active = self.active_execution_buses.lock()
+            let active = self
+                .active_execution_buses
+                .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&candidate).cloned();
+                .get(&candidate)
+                .cloned();
             if let Some(active) = active {
                 return Some((candidate, active.bus, active.session_fence));
             }
@@ -4715,15 +5378,21 @@ impl RuntimeServices {
     }
 
     pub(crate) fn commit_owned_program_conclusion(
-        &self, program: &crate::AgenticProgramProjection,
+        &self,
+        program: &crate::AgenticProgramProjection,
         prepared: crate::execution_core::goal::PreparedProgramConclusion,
     ) -> Result<crate::AgenticProgramProjection, crate::AgentActionServiceError> {
         let actions = self.agent_action_service();
         if program.completion_request.is_some()
             && actions.authenticated_existing_request_conclusion(program)?
-        { return actions.project(&program.program_id); }
-        let owner = self.original_conclusion_owner(program)
-            .ok_or_else(|| crate::AgentActionServiceError::EventStore("original active Session conclusion owner unavailable".into()))?;
+        {
+            return actions.project(&program.program_id);
+        }
+        let owner = self.original_conclusion_owner(program).ok_or_else(|| {
+            crate::AgentActionServiceError::EventStore(
+                "original active Session conclusion owner unavailable".into(),
+            )
+        })?;
         self.with_conclusion_policy(&owner, |_| {
             let turn = harness_contract::turn::TurnId::from_string(owner.claim.turn_id());
             if owner.input.active_turn_id().as_ref() != Some(&turn) {
@@ -4757,14 +5426,26 @@ impl RuntimeServices {
         }).map_err(crate::AgentActionServiceError::EventStore)?
     }
 
-    pub(crate) fn original_terminal_owner(self: &Arc<Self>, ticket: &crate::execution_core::graph::NodeExecutionTicket, session: &str, turn: &str) -> Option<Arc<OriginalTerminalCommitOwner>> {
+    pub(crate) fn original_terminal_owner(
+        self: &Arc<Self>,
+        ticket: &crate::execution_core::graph::NodeExecutionTicket,
+        session: &str,
+        turn: &str,
+    ) -> Option<Arc<OriginalTerminalCommitOwner>> {
         let (_, _, active) = self.resolve_active_execution_bus_with_fence(&ticket.graph_id)?;
         let active = active?;
         let (_, root_control, claim, input, requested) = active.for_lineage(session, turn)?;
-        if claim.session_id() != session || claim.turn_id() != turn { return None; }
+        if claim.session_id() != session || claim.turn_id() != turn {
+            return None;
+        }
         let control = root_control.token().member_commit_control();
         requested.register(&control);
-        let owner = OriginalConclusionOwner { claim, input, control, policy: active.original_policy.clone() };
+        let owner = OriginalConclusionOwner {
+            claim,
+            input,
+            control,
+            policy: active.original_policy.clone(),
+        };
         Some(Arc::new(OriginalTerminalCommitOwner {
             store: Arc::downgrade(&self.event_store),
             policy_controls: Arc::clone(&self.session_execution_policy_controls),
@@ -4777,7 +5458,11 @@ impl RuntimeServices {
                     })
                 }
             }),
-            owner, root_control, requested, ticket: ticket.clone(), terminal: Mutex::new(OriginalTerminalClosureState::default()),
+            owner,
+            root_control,
+            requested,
+            ticket: ticket.clone(),
+            terminal: Mutex::new(OriginalTerminalClosureState::default()),
             retired_replan: Mutex::new(None),
         }))
     }
@@ -4786,47 +5471,80 @@ impl RuntimeServices {
     /// control for the synchronous bounded decision transaction. No serialized
     /// request or event can construct this owner.
     pub(crate) fn with_original_bounded_decision<T>(
-        &self, ticket: &crate::execution_core::graph::NodeExecutionTicket,
+        &self,
+        ticket: &crate::execution_core::graph::NodeExecutionTicket,
         request: &crate::RuntimeToolExecutionRequest,
         stop: Option<&crate::bound_tool_batch::BoundToolStop>,
         parent_stop: Option<&crate::bound_tool_batch::BoundToolStop>,
         observation: &crate::execution_core::graph::executors::agent_tool::NoDispatchObservation,
-        f: impl FnOnce(&crate::RuntimeOriginalSessionClaim<'_>, &Arc<crate::conversation::MemberCommitControl>) -> Result<T, String>,
+        f: impl FnOnce(
+            &crate::RuntimeOriginalSessionClaim<'_>,
+            &Arc<crate::conversation::MemberCommitControl>,
+        ) -> Result<T, String>,
     ) -> Result<T, String> {
-        let step = request.step_binding.as_ref().ok_or("bounded decision original Step unavailable")?;
-        let session = request.session_id.as_deref().ok_or("bounded decision original Session unavailable")?;
+        let step = request
+            .step_binding
+            .as_ref()
+            .ok_or("bounded decision original Step unavailable")?;
+        let session = request
+            .session_id
+            .as_deref()
+            .ok_or("bounded decision original Session unavailable")?;
         let turn = &step.snapshot.identity.turn_id;
-        if step.snapshot.identity.session_id != session || step.origin.call_id != request.tool_use_id {
+        if step.snapshot.identity.session_id != session
+            || step.origin.call_id != request.tool_use_id
+        {
             return Err("bounded decision original Step differs".into());
         }
-        let (_, _, active) = self.resolve_active_execution_bus_with_fence(&ticket.graph_id)
+        let (_, _, active) = self
+            .resolve_active_execution_bus_with_fence(&ticket.graph_id)
             .ok_or("bounded decision active execution unavailable")?;
         let active = active.ok_or("bounded decision active Session fence unavailable")?;
-        let policy_owner = active.policy_owner_for_lineage(session, turn, &self.event_store)
+        let policy_owner = active
+            .policy_owner_for_lineage(session, turn, &self.event_store)
             .ok_or("bounded decision original policy owner unavailable")?;
-        let (_, root_control, claim, input, requested) = active.for_lineage(session, turn)
+        let (_, root_control, claim, input, requested) = active
+            .for_lineage(session, turn)
             .ok_or("bounded decision original Session turn differs")?;
         let control = root_control.token().member_commit_control();
         observation.register_bounded_control(ticket, &control)?;
         requested.register(&control);
-        if let Some(stop) = stop { stop.register_commit_control(&control); }
-        if let Some(stop) = parent_stop { stop.register_commit_control(&control); }
+        if let Some(stop) = stop {
+            stop.register_commit_control(&control);
+        }
+        if let Some(stop) = parent_stop {
+            stop.register_commit_control(&control);
+        }
         let policy = policy_owner.original_policy_control();
         self.with_original_session_policy(session, &policy, |snapshot| {
-            if snapshot.revision != request.policy_revision { return Err("bounded decision policy revision changed".into()); }
+            if snapshot.revision != request.policy_revision {
+                return Err("bounded decision policy revision changed".into());
+            }
             let turn_id = harness_contract::turn::TurnId::from_string(turn);
-            if input.active_turn_id().as_ref() != Some(&turn_id) { return Err("bounded decision original turn changed".into()); }
+            if input.active_turn_id().as_ref() != Some(&turn_id) {
+                return Err("bounded decision original turn changed".into());
+            }
             let fence = claim.fence()?;
             let cursor = input.highest_consumed_cursor(&turn_id);
-            if input.active_turn_id().as_ref() != Some(&turn_id) { return Err("bounded decision original turn changed while reading cursor".into()); }
+            if input.active_turn_id().as_ref() != Some(&turn_id) {
+                return Err("bounded decision original turn changed while reading cursor".into());
+            }
             let consumed_input_sequence = match cursor {
-                Some(cursor) if cursor.generation == fence.session_generation => usize::try_from(cursor.sequence)
-                    .map_err(|_| "bounded decision consumed cursor overflow")?.max(fence.input_sequence),
+                Some(cursor) if cursor.generation == fence.session_generation => {
+                    usize::try_from(cursor.sequence)
+                        .map_err(|_| "bounded decision consumed cursor overflow")?
+                        .max(fence.input_sequence)
+                }
                 Some(_) => return Err("bounded decision consumed cursor generation differs".into()),
                 None => fence.input_sequence,
             };
-            let claim = crate::RuntimeOriginalSessionClaim { session_id:claim.session_id(), ingress_message_id:claim.message_id(),
-                turn_id:claim.turn_id(), fence:&fence, consumed_input_sequence };
+            let claim = crate::RuntimeOriginalSessionClaim {
+                session_id: claim.session_id(),
+                ingress_message_id: claim.message_id(),
+                turn_id: claim.turn_id(),
+                fence: &fence,
+                consumed_input_sequence,
+            };
             f(&claim, &control)
         })
     }
@@ -4841,7 +5559,8 @@ impl RuntimeServices {
     }
 
     pub(crate) fn original_conclusion_owner(
-        &self, program: &crate::AgenticProgramProjection,
+        &self,
+        program: &crate::AgenticProgramProjection,
     ) -> Option<OriginalConclusionOwner> {
         let execution_id = program.root_execution_id.as_deref()?;
         let (_, _, active) = self.resolve_active_execution_bus_with_fence(execution_id)?;
@@ -4853,25 +5572,48 @@ impl RuntimeServices {
         }
         let control = root_control.token().member_commit_control();
         requested.register(&control);
-        Some(OriginalConclusionOwner { claim, input, control, policy: active.original_policy.clone() })
+        Some(OriginalConclusionOwner {
+            claim,
+            input,
+            control,
+            policy: active.original_policy.clone(),
+        })
     }
 
     pub(crate) fn original_graph_registration_owner(
-        &self, graph_id: &str, actor: &harness_contract::agent_action::AgentActorBinding,
+        &self,
+        graph_id: &str,
+        actor: &harness_contract::agent_action::AgentActorBinding,
     ) -> Result<Option<Arc<OriginalGraphRegistrationOwner>>, String> {
-        let active = self.resolve_active_execution_bus_with_fence(graph_id).and_then(|(_, _, active)| active);
+        let active = self
+            .resolve_active_execution_bus_with_fence(graph_id)
+            .and_then(|(_, _, active)| active);
         let Some(active) = active else {
             return if graph_id.starts_with("session-ingress-graph:") {
                 Err("original Session registration owner unavailable".into())
-            } else { Ok(None) };
+            } else {
+                Ok(None)
+            };
         };
-        let (_, root_control, claim, input, requested) = active.for_lineage(&actor.session_id, &actor.turn_id)
+        let (_, root_control, claim, input, requested) = active
+            .for_lineage(&actor.session_id, &actor.turn_id)
             .ok_or("original registration Session lineage differs")?;
-        if graph_id != crate::session_ingress_graph_id(&actor.session_id, claim.request_id(), &actor.turn_id)
+        if graph_id
+            != crate::session_ingress_graph_id(
+                &actor.session_id,
+                claim.request_id(),
+                &actor.turn_id,
+            )
             || actor.root_execution_id.as_deref() != Some(graph_id)
-        { return Err("original registration graph identity differs".into()); }
+        {
+            return Err("original registration graph identity differs".into());
+        }
         Ok(Some(Arc::new(OriginalGraphRegistrationOwner {
-            claim, root_control, requested, input, policy: active.original_policy.clone(),
+            claim,
+            root_control,
+            requested,
+            input,
+            policy: active.original_policy.clone(),
             policy_controls: Arc::clone(&self.session_execution_policy_controls),
             admission_blocks: Arc::clone(&self.session_execution_policy_admission_blocks),
         })))
@@ -4893,14 +5635,13 @@ impl RuntimeServices {
     ///   registered no member work, so the recovery refuses and the release
     ///   removes.
     /// * `Journal` - the journal of this turn.
-    fn session_program_journal(
-        &self,
-        session_id: &str,
-        turn_id: &str,
-    ) -> SessionProgramJournal {
+    fn session_program_journal(&self, session_id: &str, turn_id: &str) -> SessionProgramJournal {
         let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
         let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
-        match self.event_store.list_stream(&format!("agentic-program:{program_id}")) {
+        match self
+            .event_store
+            .list_stream(&format!("agentic-program:{program_id}"))
+        {
             Err(_) => SessionProgramJournal::Unknown,
             Ok(events) if events.is_empty() => SessionProgramJournal::NoProgram,
             Ok(events) => SessionProgramJournal::Journal(events),
@@ -4910,14 +5651,23 @@ impl RuntimeServices {
     /// Wait before terminal preparation while this exact ingress owns member work.
     /// The terminal transaction still decides against the current journal head.
     pub(crate) async fn wait_for_original_members_before_synthesis(
-        self: &Arc<Self>, graph_id: &str, session_id: &str, turn_id: &str,
+        self: &Arc<Self>,
+        graph_id: &str,
+        session_id: &str,
+        turn_id: &str,
     ) -> Result<bool, String> {
-        let parts = self.original_session_owners.lock()
+        let parts = self
+            .original_session_owners
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(session_id).cloned();
-        let Some(parts) = parts else { return Ok(false); };
+            .get(session_id)
+            .cloned();
+        let Some(parts) = parts else {
+            return Ok(false);
+        };
         if parts.claim.turn_id() != turn_id
-            || graph_id != crate::session_ingress_graph_id(session_id, parts.claim.request_id(), turn_id)
+            || graph_id
+                != crate::session_ingress_graph_id(session_id, parts.claim.request_id(), turn_id)
         {
             return Ok(false);
         }
@@ -4928,8 +5678,11 @@ impl RuntimeServices {
             if cancel.is_cancelled() || parts.requested.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("terminal_presentation_cancelled".into());
             }
-            parts.fence.verify_attempt(crate::SessionExecutionFencePhase::TerminalCommit, graph_id)
-                .await.map_err(|error| error.to_string())?;
+            parts
+                .fence
+                .verify_attempt(crate::SessionExecutionFencePhase::TerminalCommit, graph_id)
+                .await
+                .map_err(|error| error.to_string())?;
             let services = Arc::clone(self);
             let session = session_id.to_owned();
             let turn = turn_id.to_owned();
@@ -4942,7 +5695,9 @@ impl RuntimeServices {
                         .map_err(|error| format!("original Program attempt facts unavailable before synthesis: {error:?}")),
                 }
             }).await.map_err(|error| format!("original Program read failed before synthesis: {error}"))??;
-            if !pending { return Ok(waited); }
+            if !pending {
+                return Ok(waited);
+            }
             waited = true;
             tokio::select! {
                 () = cancel.cancelled() => return Err("terminal_presentation_cancelled".into()),
@@ -4957,32 +5712,68 @@ impl RuntimeServices {
         events: &[crate::DurableRuntimeEvent],
         session_id: &str,
         turn_id: &str,
-    ) -> Result<harness_contract::agent_action::MemberAttemptFold,
-                harness_contract::agent_action::MemberAttemptFactError> {
+    ) -> Result<
+        harness_contract::agent_action::MemberAttemptFold,
+        harness_contract::agent_action::MemberAttemptFactError,
+    > {
         use harness_contract::agent_action::MemberAttemptFactError;
         let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
         let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
         let stream = format!("agentic-program:{program_id}");
-        let root = self.original_session_owners.lock()
+        let root = self
+            .original_session_owners
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .filter(|owner| owner.claim.turn_id() == turn_id)
-            .map(|owner| crate::session_ingress_graph_id(session_id, owner.claim.request_id(), turn_id));
-        let mut openings = events.iter().filter(|event| event.kind == "agentic.program_opened");
-        openings.next().filter(|opened| {
-            opened.stream_id == stream && opened.scope == crate::RuntimeEventScope::Program
-                && opened.schema_version == 1
-                && opened.payload.get("program_id").and_then(serde_json::Value::as_str) == Some(program_id.as_str())
-                && opened.payload.get("objective_id").and_then(serde_json::Value::as_str) == Some(objective_id.as_str())
-                && opened.payload.get("session_id").and_then(serde_json::Value::as_str) == Some(session_id)
-                && opened.payload.get("turn_id").and_then(serde_json::Value::as_str) == Some(turn_id)
-                && root.is_some()
-                && opened.payload.get("root_execution_id").and_then(serde_json::Value::as_str) == root.as_deref()
-        }).ok_or(MemberAttemptFactError::UnverifiedSource)?;
-        if openings.next().is_some() { return Err(MemberAttemptFactError::UnverifiedSource); }
+            .map(|owner| {
+                crate::session_ingress_graph_id(session_id, owner.claim.request_id(), turn_id)
+            });
+        let mut openings = events
+            .iter()
+            .filter(|event| event.kind == "agentic.program_opened");
+        openings
+            .next()
+            .filter(|opened| {
+                opened.stream_id == stream
+                    && opened.scope == crate::RuntimeEventScope::Program
+                    && opened.schema_version == 1
+                    && opened
+                        .payload
+                        .get("program_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(program_id.as_str())
+                    && opened
+                        .payload
+                        .get("objective_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(objective_id.as_str())
+                    && opened
+                        .payload
+                        .get("session_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(session_id)
+                    && opened
+                        .payload
+                        .get("turn_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(turn_id)
+                    && root.is_some()
+                    && opened
+                        .payload
+                        .get("root_execution_id")
+                        .and_then(serde_json::Value::as_str)
+                        == root.as_deref()
+            })
+            .ok_or(MemberAttemptFactError::UnverifiedSource)?;
+        if openings.next().is_some() {
+            return Err(MemberAttemptFactError::UnverifiedSource);
+        }
         let mut fold = harness_contract::agent_action::MemberAttemptFold::default();
         for (index, event) in events.iter().enumerate() {
-            let expected = u64::try_from(index).ok().and_then(|index| index.checked_add(1));
+            let expected = u64::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_add(1));
             if event.stream_id != stream || Some(event.sequence) != expected {
                 return Err(MemberAttemptFactError::UnverifiedSource);
             }
@@ -4990,13 +5781,22 @@ impl RuntimeServices {
                 continue;
             }
             if event.scope != crate::RuntimeEventScope::Program
-                || event.status.as_deref() != Some("applied") || event.schema_version != 1
-                || event.actor.as_deref() != event.payload.pointer("/envelope/actor/actor_id").and_then(serde_json::Value::as_str)
+                || event.status.as_deref() != Some("applied")
+                || event.schema_version != 1
+                || event.actor.as_deref()
+                    != event
+                        .payload
+                        .pointer("/envelope/actor/actor_id")
+                        .and_then(serde_json::Value::as_str)
             {
                 return Err(MemberAttemptFactError::UnverifiedSource);
             }
             fold.observe_action_applied(
-                &event.payload, session_id, turn_id, &program_id, root.as_deref(),
+                &event.payload,
+                session_id,
+                turn_id,
+                &program_id,
+                root.as_deref(),
             )?;
         }
         Ok(fold)
@@ -5026,10 +5826,9 @@ impl RuntimeServices {
         member_execution_id: &str,
     ) -> bool {
         match self.session_program_journal(session_id, turn_id) {
-            SessionProgramJournal::Journal(events) => {
-                self.member_attempt_fold(&events, session_id, turn_id)
-                    .is_ok_and(|fold| fold.is_unsettled(member_execution_id))
-            }
+            SessionProgramJournal::Journal(events) => self
+                .member_attempt_fold(&events, session_id, turn_id)
+                .is_ok_and(|fold| fold.is_unsettled(member_execution_id)),
             SessionProgramJournal::Unknown | SessionProgramJournal::NoProgram => false,
         }
     }
@@ -5046,11 +5845,7 @@ impl RuntimeServices {
     /// whose members the read side already refuses - or the other way round.
     /// An unreadable journal keeps the owner: removing it would be a decision
     /// made on a fact nobody could read.
-    pub(crate) fn session_has_unsettled_attempts(
-        &self,
-        session_id: &str,
-        turn_id: &str,
-    ) -> bool {
+    pub(crate) fn session_has_unsettled_attempts(&self, session_id: &str, turn_id: &str) -> bool {
         match self.session_program_journal(session_id, turn_id) {
             SessionProgramJournal::Journal(events) => {
                 match self.member_attempt_fold(&events, session_id, turn_id) {
@@ -5092,7 +5887,14 @@ impl RuntimeServices {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(session_id)
             .cloned()?;
-        let OriginalSessionOwnerParts { fence, root_control, claim, input, requested, policy } = parts;
+        let OriginalSessionOwnerParts {
+            fence,
+            root_control,
+            claim,
+            input,
+            requested,
+            policy,
+        } = parts;
         if claim.session_id() != session_id || claim.turn_id() != turn_id {
             return None;
         }
@@ -5225,12 +6027,15 @@ impl RuntimeServices {
     }
 
     pub(crate) fn with_conclusion_policy<T>(
-        &self, owner: &OriginalConclusionOwner,
+        &self,
+        owner: &OriginalConclusionOwner,
         f: impl FnOnce(&crate::permissions::PermissionPolicy) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.with_original_session_policy(owner.claim.session_id(), &owner.policy.execution_policy_control(), |snapshot| {
-            f(&owner.policy.bound_to_snapshot(snapshot))
-        })
+        self.with_original_session_policy(
+            owner.claim.session_id(),
+            &owner.policy.execution_policy_control(),
+            |snapshot| f(&owner.policy.bound_to_snapshot(snapshot)),
+        )
     }
 
     /// Read-only durable event projection for Gateway and Surface consumers.
@@ -5691,26 +6496,60 @@ impl RuntimeServices {
         &self,
         graph: &ExecutionGraph,
     ) -> Result<Option<(String, super::graph::NodeExecutionTicket)>, RuntimeServicesError> {
-        if graph.nodes.iter().any(|node| graph.node_statuses.get(&node.id).is_none_or(|status|
-            !status.is_terminal() || matches!(status, ExecutionNodeStatus::Failed | ExecutionNodeStatus::Blocked))) {
+        if graph.nodes.iter().any(|node| {
+            graph.node_statuses.get(&node.id).is_none_or(|status| {
+                !status.is_terminal()
+                    || matches!(
+                        status,
+                        ExecutionNodeStatus::Failed | ExecutionNodeStatus::Blocked
+                    )
+            })
+        }) {
             return Ok(None);
         }
         let mut matching = graph.nodes.iter().filter(|node| {
-            node.kind == ExecutionNodeKind::InlineModel && node.executor_kind == "inline_model"
-                && graph.node_results.get(&node.id).is_some_and(|result|
+            node.kind == ExecutionNodeKind::InlineModel
+                && node.executor_kind == "inline_model"
+                && graph.node_results.get(&node.id).is_some_and(|result| {
                     result.status == ExecutionNodeStatus::Cancelled
-                    && result.summary.as_deref() == Some("original local provider response observed authorized cancellation"))
+                        && result.summary.as_deref()
+                            == Some(
+                                "original local provider response observed authorized cancellation",
+                            )
+                })
         });
-        let Some(node) = matching.next() else { return Ok(None) };
-        if matching.next().is_some() { return Ok(None); }
-        let attempt = *graph.recovery_cursor.node_attempts.get(&node.id)
-            .ok_or_else(|| RuntimeServicesError::Invariant("cancelled model attempt missing".into()))?;
-        let binding = self.graph_state_store.current_binding(graph, &node.id, attempt)?;
-        let (ticket, _) = self.graph_state_store.binding_start_ticket(graph, &node.id, &binding)?;
-        let Some((result, _)) = self.commit_service.committed_node_attempt(graph, &node.id, &binding)
-            .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))? else { return Ok(None) };
-        if graph.node_results.get(&node.id) != Some(&result) { return Ok(None); }
-        let cancellation_id = self.commit_service.validate_cold_provider_cancellation(&ticket, &result)
+        let Some(node) = matching.next() else {
+            return Ok(None);
+        };
+        if matching.next().is_some() {
+            return Ok(None);
+        }
+        let attempt = *graph
+            .recovery_cursor
+            .node_attempts
+            .get(&node.id)
+            .ok_or_else(|| {
+                RuntimeServicesError::Invariant("cancelled model attempt missing".into())
+            })?;
+        let binding = self
+            .graph_state_store
+            .current_binding(graph, &node.id, attempt)?;
+        let (ticket, _) = self
+            .graph_state_store
+            .binding_start_ticket(graph, &node.id, &binding)?;
+        let Some((result, _)) = self
+            .commit_service
+            .committed_node_attempt(graph, &node.id, &binding)
+            .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        if graph.node_results.get(&node.id) != Some(&result) {
+            return Ok(None);
+        }
+        let cancellation_id = self
+            .commit_service
+            .validate_cold_provider_cancellation(&ticket, &result)
             .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?;
         Ok(cancellation_id.map(|id| (id, ticket)))
     }
@@ -5731,26 +6570,50 @@ impl RuntimeServices {
             Err(ExecutionStateStoreError::NotFound { .. }) => return Ok(true),
             Err(error) => return Err(error.into()),
         };
-        if graph.lineage.as_ref().is_none_or(|lineage|
-            lineage.session_id != receipt.session_id || lineage.turn_id != receipt.turn_id) {
+        if graph.lineage.as_ref().is_none_or(|lineage| {
+            lineage.session_id != receipt.session_id || lineage.turn_id != receipt.turn_id
+        }) {
             return Ok(true);
         }
-        let Some((cancellation_id, ticket)) = self.authenticated_provider_graph_cancellation(&graph)? else { return Ok(true) };
-        if cancellation_id != receipt.cancellation_id { return Ok(true); }
+        let Some((cancellation_id, ticket)) =
+            self.authenticated_provider_graph_cancellation(&graph)?
+        else {
+            return Ok(true);
+        };
+        if cancellation_id != receipt.cancellation_id {
+            return Ok(true);
+        }
         let goal_id = format!("goal:{}", graph.id);
-        let Some(projection) = self.goal_store.projection(&goal_id).map_err(RuntimeServicesError::Invariant)? else { return Ok(true) };
+        let Some(projection) = self
+            .goal_store
+            .projection(&goal_id)
+            .map_err(RuntimeServicesError::Invariant)?
+        else {
+            return Ok(true);
+        };
         let goal = projection.goal;
-        let Some(binding) = goal.execution_binding.as_ref() else { return Ok(true) };
-        if binding.root_execution_id != graph.id || binding.session_id != receipt.session_id || binding.turn_id != receipt.turn_id {
+        let Some(binding) = goal.execution_binding.as_ref() else {
+            return Ok(true);
+        };
+        if binding.root_execution_id != graph.id
+            || binding.session_id != receipt.session_id
+            || binding.turn_id != receipt.turn_id
+        {
             return Ok(true);
         }
-        if self.agent_action_service().project_if_exists(&binding.agentic_program_id)
-            .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?.is_some() {
+        if self
+            .agent_action_service()
+            .project_if_exists(&binding.agentic_program_id)
+            .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?
+            .is_some()
+        {
             return Ok(true);
         }
         // Never overwrite a prior winning terminal or turn a cancellation
         // into an answer. Existing terminal facts retain their own owner.
-        if goal.completion != GoalCompletion::Open { return Ok(true); }
+        if goal.completion != GoalCompletion::Open {
+            return Ok(true);
+        }
         let goal_stream = format!("goal:{goal_id}");
         let cancellation_stream = format!("cancellation:{}", receipt.cancellation_id);
         let effect_stream = super::graph::ExecutionNodeBinding::effect_stream_id(&ticket);
@@ -5758,68 +6621,121 @@ impl RuntimeServices {
         // original Session strategy event supplies the Graph-to-Outcome link.
         let strategy_stream = format!("session:{}", receipt.session_id);
         let strategy_head = self.event_store.stream_revision(&strategy_stream)?;
-        if strategy_head == 0 { return Ok(false); }
+        if strategy_head == 0 {
+            return Ok(false);
+        }
         if strategy_head > 4096 {
-            return Err(RuntimeServicesError::Invariant("cancelled Goal strategy evidence budget exhausted".into()));
+            return Err(RuntimeServicesError::Invariant(
+                "cancelled Goal strategy evidence budget exhausted".into(),
+            ));
         }
         let mut after = 0;
         let mut decisions = BTreeSet::new();
         let mut bytes = 0usize;
         while after < strategy_head {
-            let page = self.event_store.list_stream_after(&strategy_stream, after, strategy_head, 100, 1024 * 1024)
+            let page = self
+                .event_store
+                .list_stream_after(&strategy_stream, after, strategy_head, 100, 1024 * 1024)
                 .map_err(RuntimeServicesError::Invariant)?;
-            if page.is_empty() { return Err(RuntimeServicesError::Invariant("original strategy history gap".into())); }
+            if page.is_empty() {
+                return Err(RuntimeServicesError::Invariant(
+                    "original strategy history gap".into(),
+                ));
+            }
             for source in page {
-                bytes = bytes.saturating_add(serde_json::to_vec(&source)
-                    .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?.len());
+                bytes = bytes.saturating_add(
+                    serde_json::to_vec(&source)
+                        .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?
+                        .len(),
+                );
                 if bytes > 8 * 1024 * 1024 {
-                    return Err(RuntimeServicesError::Invariant("cancelled Goal strategy byte budget exhausted".into()));
+                    return Err(RuntimeServicesError::Invariant(
+                        "cancelled Goal strategy byte budget exhausted".into(),
+                    ));
                 }
                 if source.sequence != after + 1 || source.stream_id != strategy_stream {
-                    return Err(RuntimeServicesError::Invariant("original strategy history position mismatch".into()));
+                    return Err(RuntimeServicesError::Invariant(
+                        "original strategy history position mismatch".into(),
+                    ));
                 }
                 after = source.sequence;
                 if source.kind == "runtime.strategy.outcome"
                     && source.payload["session_ref"] == receipt.session_id
                     && source.payload["turn_ref"] == receipt.turn_id
-                    && source.payload["execution_graph_ref"] == graph.id {
+                    && source.payload["execution_graph_ref"] == graph.id
+                {
                     if source.scope != RuntimeEventScope::Session
-                        || source.actor.as_deref() != Some("conversation_runtime.strategy_owner") {
-                        return Err(RuntimeServicesError::Invariant("original strategy outcome owner mismatch".into()));
+                        || source.actor.as_deref() != Some("conversation_runtime.strategy_owner")
+                    {
+                        return Err(RuntimeServicesError::Invariant(
+                            "original strategy outcome owner mismatch".into(),
+                        ));
                     }
-                    let decision = source.payload["decision_id"].as_str()
-                        .filter(|value| !value.is_empty()).ok_or_else(|| RuntimeServicesError::Invariant("original strategy decision missing".into()))?;
-                    let status = source.status.as_deref().filter(|value| !value.is_empty())
-                        .ok_or_else(|| RuntimeServicesError::Invariant("original strategy terminal status missing".into()))?;
+                    let decision = source.payload["decision_id"]
+                        .as_str()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            RuntimeServicesError::Invariant(
+                                "original strategy decision missing".into(),
+                            )
+                        })?;
+                    let status = source
+                        .status
+                        .as_deref()
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| {
+                            RuntimeServicesError::Invariant(
+                                "original strategy terminal status missing".into(),
+                            )
+                        })?;
                     decisions.insert((decision.to_owned(), status.to_owned()));
                 }
             }
         }
-        if decisions.is_empty() { return Ok(false); }
+        if decisions.is_empty() {
+            return Ok(false);
+        }
         // Multiple durable owners are a terminal conflict, not missing work
         // to retry forever. Preserve their original facts for their owner.
-        if decisions.len() != 1 { return Ok(true); }
-        let (decision, strategy_status) = decisions.into_iter().next().expect("one decision checked");
+        if decisions.len() != 1 {
+            return Ok(true);
+        }
+        let (decision, strategy_status) =
+            decisions.into_iter().next().expect("one decision checked");
         let outcome_stream = format!("outcome:turn:{decision}");
         let outcome_head = self.event_store.stream_revision(&outcome_stream)?;
-        if outcome_head == 0 { return Ok(false); }
+        if outcome_head == 0 {
+            return Ok(false);
+        }
         if outcome_head != 1 {
             return Ok(true);
         }
-        let outcome_event = self.event_store.list_stream_after(&outcome_stream, 0, outcome_head, 1, 1024 * 1024)
-            .map_err(RuntimeServicesError::Invariant)?.into_iter().next()
-            .ok_or_else(|| RuntimeServicesError::Invariant("original execution outcome missing".into()))?;
-        let outcome: harness_contract::outcome::ExecutionOutcome = serde_json::from_value(outcome_event.payload.clone())
-            .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?;
+        let outcome_event = self
+            .event_store
+            .list_stream_after(&outcome_stream, 0, outcome_head, 1, 1024 * 1024)
+            .map_err(RuntimeServicesError::Invariant)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                RuntimeServicesError::Invariant("original execution outcome missing".into())
+            })?;
+        let outcome: harness_contract::outcome::ExecutionOutcome =
+            serde_json::from_value(outcome_event.payload.clone())
+                .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?;
         if outcome_event.kind != crate::execution_core::outcome_service::OUTCOME_EVENT_KIND
             || outcome_event.actor.as_deref() != Some("runtime.outcome_service")
             || outcome_event.status.as_deref() != Some(outcome.terminal.class_name())
-            || outcome.identity.execution_scope != harness_contract::outcome::OutcomeExecutionScope::Session
+            || outcome.identity.execution_scope
+                != harness_contract::outcome::OutcomeExecutionScope::Session
             || outcome.identity.execution_id != format!("turn:{decision}")
             || outcome.identity.execution_graph_ref.as_deref() != Some(graph.id.as_str())
-            || outcome.strategy.decision_id != decision || outcome.identity.session_id != receipt.session_id
-            || outcome.identity.turn_id != receipt.turn_id {
-            return Err(RuntimeServicesError::Invariant("original execution outcome identity mismatch".into()));
+            || outcome.strategy.decision_id != decision
+            || outcome.identity.session_id != receipt.session_id
+            || outcome.identity.turn_id != receipt.turn_id
+        {
+            return Err(RuntimeServicesError::Invariant(
+                "original execution outcome identity mismatch".into(),
+            ));
         }
         if strategy_status != outcome.terminal.class_name() {
             // Both incompatible terminal facts are durable; neither can be
@@ -5827,9 +6743,17 @@ impl RuntimeServices {
             return Ok(true);
         }
         let (completion, reason) = match outcome.terminal {
-            harness_contract::outcome::OutcomeTerminalClass::Cancelled(_) => (GoalCompletion::Cancelled, "original Session-authorized provider cancellation"),
-            harness_contract::outcome::OutcomeTerminalClass::Failed(_) => (GoalCompletion::Failed, "original execution outcome failed"),
-            harness_contract::outcome::OutcomeTerminalClass::Blocked(_) => (GoalCompletion::Blocked, "original execution outcome blocked"),
+            harness_contract::outcome::OutcomeTerminalClass::Cancelled(_) => (
+                GoalCompletion::Cancelled,
+                "original Session-authorized provider cancellation",
+            ),
+            harness_contract::outcome::OutcomeTerminalClass::Failed(_) => {
+                (GoalCompletion::Failed, "original execution outcome failed")
+            }
+            harness_contract::outcome::OutcomeTerminalClass::Blocked(_) => (
+                GoalCompletion::Blocked,
+                "original execution outcome blocked",
+            ),
             // A durable success/partial belongs to its original terminal
             // owner. Do not fabricate cancellation or keep a retry alive for
             // an already committed conflicting outcome.
@@ -5839,43 +6763,84 @@ impl RuntimeServices {
         let cancellation_head = self.event_store.stream_revision(&cancellation_stream)?;
         let effect_head = self.event_store.stream_revision(&effect_stream)?;
         if cancellation_head != receipt.projection_revision || effect_head != 2 {
-            return Err(RuntimeServicesError::Invariant("cancelled Goal source heads changed".into()));
+            return Err(RuntimeServicesError::Invariant(
+                "cancelled Goal source heads changed".into(),
+            ));
         }
         let fence = format!("session-cancellation:{}", receipt.cancellation_id);
         let already_applied = || -> Result<bool, RuntimeServicesError> {
-            let existing = self.event_store.event_by_idempotency_key(&goal_stream, &fence)?;
-            Ok(existing.is_some_and(|event| event.kind == "goal.completed"
-                && event.actor.as_deref() == Some("runtime.session_cancellation")
-                && event.payload["goal"]["terminal"]["terminal_fence"] == fence
-                && event.payload["goal"]["completion"] == serde_json::to_value(completion).unwrap_or_default()))
+            let existing = self
+                .event_store
+                .event_by_idempotency_key(&goal_stream, &fence)?;
+            Ok(existing.is_some_and(|event| {
+                event.kind == "goal.completed"
+                    && event.actor.as_deref() == Some("runtime.session_cancellation")
+                    && event.payload["goal"]["terminal"]["terminal_fence"] == fence
+                    && event.payload["goal"]["completion"]
+                        == serde_json::to_value(completion).unwrap_or_default()
+            }))
         };
-        let mut event = match self.goal_store.terminal_event(&goal_id, completion,
-            vec![format!("cancellation:{}", receipt.cancellation_id), effect_stream.clone(), outcome_stream.clone()],
-            reason.into(), fence.clone()) {
-                Ok(event) => event,
-                Err(_error) if already_applied()? => return Ok(true),
-                Err(error) => return Err(RuntimeServicesError::Invariant(error)),
-            };
+        let mut event = match self.goal_store.terminal_event(
+            &goal_id,
+            completion,
+            vec![
+                format!("cancellation:{}", receipt.cancellation_id),
+                effect_stream.clone(),
+                outcome_stream.clone(),
+            ],
+            reason.into(),
+            fence.clone(),
+        ) {
+            Ok(event) => event,
+            Err(_error) if already_applied()? => return Ok(true),
+            Err(error) => return Err(RuntimeServicesError::Invariant(error)),
+        };
         if event.event.payload["goal"]["revision"].as_u64() != goal.revision.checked_add(1)
-            || event.event.payload["goal"]["execution_binding"] != serde_json::to_value(binding)
-                .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))? {
-            return Err(RuntimeServicesError::Invariant("cancelled Goal owner or revision changed".into()));
+            || event.event.payload["goal"]["execution_binding"]
+                != serde_json::to_value(binding)
+                    .map_err(|error| RuntimeServicesError::Invariant(error.to_string()))?
+        {
+            return Err(RuntimeServicesError::Invariant(
+                "cancelled Goal owner or revision changed".into(),
+            ));
         }
         event.event.actor = Some("runtime.session_cancellation".into());
-        let applied = self.event_store.append_transaction(crate::AppendTransactionRequest {
-            transaction_id: format!("goal-cancellation:{goal_id}:{}", receipt.cancellation_id),
-            expected_streams: vec![
-                crate::ExpectedStreamRevision { stream_id:goal_stream.clone(), expected_revision:goal_head },
-                crate::ExpectedStreamRevision { stream_id:graph.id.clone(), expected_revision:graph.revision },
-                crate::ExpectedStreamRevision { stream_id:cancellation_stream, expected_revision:cancellation_head },
-                crate::ExpectedStreamRevision { stream_id:effect_stream, expected_revision:effect_head },
-                crate::ExpectedStreamRevision { stream_id:strategy_stream, expected_revision:strategy_head },
-                crate::ExpectedStreamRevision { stream_id:outcome_stream, expected_revision:outcome_head },
-            ],
-            events:vec![event],
-        });
+        let applied = self
+            .event_store
+            .append_transaction(crate::AppendTransactionRequest {
+                transaction_id: format!("goal-cancellation:{goal_id}:{}", receipt.cancellation_id),
+                expected_streams: vec![
+                    crate::ExpectedStreamRevision {
+                        stream_id: goal_stream.clone(),
+                        expected_revision: goal_head,
+                    },
+                    crate::ExpectedStreamRevision {
+                        stream_id: graph.id.clone(),
+                        expected_revision: graph.revision,
+                    },
+                    crate::ExpectedStreamRevision {
+                        stream_id: cancellation_stream,
+                        expected_revision: cancellation_head,
+                    },
+                    crate::ExpectedStreamRevision {
+                        stream_id: effect_stream,
+                        expected_revision: effect_head,
+                    },
+                    crate::ExpectedStreamRevision {
+                        stream_id: strategy_stream,
+                        expected_revision: strategy_head,
+                    },
+                    crate::ExpectedStreamRevision {
+                        stream_id: outcome_stream,
+                        expected_revision: outcome_head,
+                    },
+                ],
+                events: vec![event],
+            });
         if let Err(error) = applied {
-            if already_applied()? { return Ok(true); }
+            if already_applied()? {
+                return Ok(true);
+            }
             return Err(error.into());
         }
         Ok(true)
@@ -5890,16 +6855,28 @@ impl RuntimeServices {
             Err(ExecutionStateStoreError::NotFound { .. }) => return Ok(()),
             Err(error) => return Err(error.to_string()),
         };
-        let Some((cancellation_id, _)) = self.authenticated_provider_graph_cancellation(&graph)
-            .map_err(|error| error.to_string())? else { return Ok(()) };
-        let Some(receipt) = self.cancellation_receipt(&cancellation_id).map_err(|error| error.to_string())? else {
+        let Some((cancellation_id, _)) = self
+            .authenticated_provider_graph_cancellation(&graph)
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        let Some(receipt) = self
+            .cancellation_receipt(&cancellation_id)
+            .map_err(|error| error.to_string())?
+        else {
             return Err("original Session cancellation receipt pending".into());
         };
         match receipt.status {
-            harness_contract::turn::CancellationStatus::Requested => Err("original Session cancellation receipt pending".into()),
+            harness_contract::turn::CancellationStatus::Requested => {
+                Err("original Session cancellation receipt pending".into())
+            }
             harness_contract::turn::CancellationStatus::AlreadyTerminal => Ok(()),
             harness_contract::turn::CancellationStatus::Cancelled => {
-                if self.settle_authenticated_provider_cancel_goal(&receipt).map_err(|error| error.to_string())? {
+                if self
+                    .settle_authenticated_provider_cancel_goal(&receipt)
+                    .map_err(|error| error.to_string())?
+                {
                     Ok(())
                 } else {
                     Err("original execution Outcome pending".into())
@@ -6890,12 +7867,17 @@ impl RuntimeServices {
     /// synchronous caller. This does not authenticate durable Session claim
     /// or replace the original transaction's checked source contract.
     pub(crate) fn with_original_session_policy<T>(
-        &self, session_id: &str, original: &crate::permissions::SessionExecutionPolicyControl,
+        &self,
+        session_id: &str,
+        original: &crate::permissions::SessionExecutionPolicyControl,
         f: impl FnOnce(&harness_contract::policy::SessionExecutionPolicy) -> Result<T, String>,
     ) -> Result<T, String> {
         with_original_session_policy_handles(
             &self.session_execution_policy_admission_blocks,
-            &self.session_execution_policy_controls, session_id, original, f,
+            &self.session_execution_policy_controls,
+            session_id,
+            original,
+            f,
         )
     }
 
@@ -7219,7 +8201,7 @@ impl RuntimeServices {
             &self.evolution_discovery,
             case_id,
         )
-            .map_err(RuntimeServicesError::Invariant)
+        .map_err(RuntimeServicesError::Invariant)
     }
 
     pub fn skill_maintenance_drafts(
@@ -7521,6 +8503,17 @@ impl RuntimeServices {
     pub fn provider_template_cache(&self) -> &Arc<crate::ProviderClientTemplateCache> {
         &self.provider_template_cache
     }
+    pub fn read_plane(&self) -> Arc<crate::read_plane::ReadPlane> {
+        self.read_plane
+            .read()
+            .expect("read plane lock poisoned")
+            .clone()
+    }
+
+    pub fn bind_read_plane(&self, read_plane: Arc<crate::read_plane::ReadPlane>) {
+        *self.read_plane.write().expect("read plane lock poisoned") = read_plane;
+    }
+
     pub fn artifact_store(&self) -> &Arc<crate::ArtifactStore> {
         &self.artifact_store
     }
@@ -7891,7 +8884,9 @@ fn agentic_program_wait_resolution_lane(
             let actions = actions.clone();
             let agent_runtime = Arc::clone(&agent_runtime);
             Box::pin(async move {
-                let services = agent_runtime.services().ok_or("Program reconciliation lane has no bound RuntimeServices")?;
+                let services = agent_runtime
+                    .services()
+                    .ok_or("Program reconciliation lane has no bound RuntimeServices")?;
                 let checkpoint = event_store
                     .projection_checkpoint(AGENTIC_PROGRAM_WAIT_RESOLVER_PROJECTION_ID)
                     .map_err(|error| error.to_string())?;
@@ -8055,12 +9050,17 @@ pub(crate) async fn reconcile_rejections_for_settled_graph(
 ) -> Result<(), String> {
     let graph = match graph_store.load_current_async(graph_id.to_string()).await {
         Ok(graph) => graph,
-        Err(crate::execution_core::graph::ExecutionStateStoreError::NotFound { .. }) => return Ok(()),
+        Err(crate::execution_core::graph::ExecutionStateStoreError::NotFound { .. }) => {
+            return Ok(())
+        }
         Err(error) => return Err(error.to_string()),
     };
     let mut program_ids = crate::execution_core::graph::executors::agentic_program_ids(&graph)
-        .into_iter().collect::<BTreeSet<_>>();
-    if let Some(binding) = services.goal_store().get(&format!("goal:{graph_id}"))?
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    if let Some(binding) = services
+        .goal_store()
+        .get(&format!("goal:{graph_id}"))?
         .and_then(|goal| goal.execution_binding)
     {
         program_ids.insert(binding.agentic_program_id);
@@ -8069,7 +9069,11 @@ pub(crate) async fn reconcile_rejections_for_settled_graph(
         if actions.program_recovery_is_excluded(&program_id)? {
             continue;
         }
-        if actions.project_if_exists(&program_id).map_err(|error| error.to_string())?.is_some() {
+        if actions
+            .project_if_exists(&program_id)
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
             services.reconcile_agentic_completion_request(&program_id)?;
         }
     }
@@ -8162,8 +9166,12 @@ pub(crate) fn agentic_settled_graph_resolution_lane(
                         let terminal_graph = match event.kind.as_str() {
                             "session.cancellation_committed" => event.payload.get("execution_id"),
                             "runtime.strategy.outcome" => event.payload.get("execution_graph_ref"),
-                            "runtime.outcome.recorded.v1" => event.payload.pointer("/identity/execution_graph_ref"),
-                            "goal.created" | "goal.revised" | "goal.completed" => event.payload.pointer("/goal/execution_binding/root_execution_id"),
+                            "runtime.outcome.recorded.v1" => {
+                                event.payload.pointer("/identity/execution_graph_ref")
+                            }
+                            "goal.created" | "goal.revised" | "goal.completed" => event
+                                .payload
+                                .pointer("/goal/execution_binding/root_execution_id"),
                             _ => None,
                         };
                         if let Some(graph_id) = terminal_graph.and_then(serde_json::Value::as_str) {
@@ -8216,8 +9224,13 @@ pub(crate) fn agentic_settled_graph_resolution_lane(
                         graph_errors.push(error);
                     }
                     if let Err(error) = reconcile_rejections_for_settled_graph(
-                        graph_id, services.as_ref(), &actions, &graph_store,
-                    ).await {
+                        graph_id,
+                        services.as_ref(),
+                        &actions,
+                        &graph_store,
+                    )
+                    .await
+                    {
                         graph_errors.push(error);
                     }
                     if let Err(error) = crate::execution_core::graph::executors::reconcile_agentic_program_wait_for_settled_graph(
@@ -8229,9 +9242,17 @@ pub(crate) fn agentic_settled_graph_resolution_lane(
                         Ok(links) => {
                             for link in links {
                                 if let Err(error) = reconcile_rejections_for_settled_graph(
-                                    &link.child_execution_id, services.as_ref(), &actions, &graph_store,
-                                ).await {
-                                    graph_errors.push(format!("child {}: {error}", link.child_execution_id));
+                                    &link.child_execution_id,
+                                    services.as_ref(),
+                                    &actions,
+                                    &graph_store,
+                                )
+                                .await
+                                {
+                                    graph_errors.push(format!(
+                                        "child {}: {error}",
+                                        link.child_execution_id
+                                    ));
                                 }
                                 if let Err(error) = crate::execution_core::graph::executors::reconcile_agentic_program_wait_for_settled_graph(
                                 &link.child_execution_id, &actions, &graph_store, supervisor.as_ref(),
@@ -9785,10 +10806,16 @@ pub(crate) mod requested_cancellation_source_tests {
         let owner = crate::CancellationToken::new();
         let sibling = crate::CancellationToken::new();
         let control = TurnCancellationControl::operational_with_token(
-            "child-session", "child-turn", "child-execution", owner.clone(),
+            "child-session",
+            "child-turn",
+            "child-execution",
+            owner.clone(),
         );
         let sibling_control = TurnCancellationControl::operational_with_token(
-            "child-session", "other-turn", "other-execution", sibling.clone(),
+            "child-session",
+            "other-turn",
+            "other-execution",
+            sibling.clone(),
         );
         control.notify_step_stop();
         assert!(!control.is_cancelled());

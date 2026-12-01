@@ -81,6 +81,7 @@ const DEFAULT_TTL: Duration = Duration::from_secs(300);
 pub struct ToolCache {
     state: Mutex<ToolCacheState>,
     read_flights: Mutex<HashMap<CacheKey, Weak<Mutex<()>>>>,
+    read_plane: Arc<crate::read_plane::ReadPlane>,
 }
 
 impl std::fmt::Debug for ToolCache {
@@ -102,6 +103,21 @@ impl ToolCache {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn read_plane(&self) -> Arc<crate::read_plane::ReadPlane> {
+        Arc::clone(&self.read_plane)
+    }
+
+    pub(crate) fn record_read_access(&self, hit: bool) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if hit {
+            state.hits = state.hits.saturating_add(1);
+        } else {
+            state.misses = state.misses.saturating_add(1);
+        }
     }
 
     #[must_use]

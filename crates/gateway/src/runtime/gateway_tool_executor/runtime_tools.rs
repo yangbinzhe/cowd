@@ -659,7 +659,9 @@ impl GatewayToolExecutor {
     ) -> Result<(), String> {
         self.runtime_services
             .set(Arc::downgrade(services))
-            .map_err(|_| "runtime services already bound to gateway tool executor".to_string())
+            .map_err(|_| "runtime services already bound to gateway tool executor".to_string())?;
+        services.bind_read_plane(self.tool_host.pin_snapshot().cache().read_plane());
+        Ok(())
     }
 
     fn upgrade_runtime_services(&self) -> Option<Arc<runtime::RuntimeServices>> {
@@ -753,12 +755,18 @@ impl GatewayToolExecutor {
         tool_name: &str,
         value: serde_json::Value,
     ) -> Result<String, ToolError> {
+        let direct_evidence = tool_name == "evidence_retrieve" || (tool_name == "read_ref" && value.get("reference").and_then(serde_json::Value::as_str)
+            .and_then(|reference| harness_contract::refs::Address::parse(reference).ok())
+            .is_some_and(|address| matches!(address, harness_contract::refs::Address::Tool(_) | harness_contract::refs::Address::Artifact(_))));
+        if direct_evidence && self.runtime_services.get().is_some() {
+            return Err(ToolError::new("production_tool_origin_required: evidence reads require the original durable tool receipt"));
+        }
         self.execute_runtime_tool_with_binding(
             tool_name,
             value,
             RuntimeToolExecutionBinding { action_invocation: None,
                 tool_lease: None,
-                action_id: None,
+                action_id: None, call_id: None,
                 session_id: self.runtime_session_id.as_deref(),
                 authorized_scopes: &[],
                 memory_context: self.runtime_memory_context.as_ref(),
@@ -1128,7 +1136,7 @@ impl GatewayToolExecutor {
             let input: EvidenceRetrieveToolRequest = serde_json::from_value(value)
                 .map_err(|error| self.input_contract_error(tool_name, error))?;
             return self
-                .execute_evidence_retrieve(input, binding.session_id, binding.authorized_scopes)
+                .execute_evidence_retrieve(input, binding)
                 .await;
         }
         if is_unified_read_tool(tool_name) {
@@ -1634,101 +1642,6 @@ impl GatewayToolExecutor {
         {
             return self.read_graph_node(&graph, &node).await;
         }
-        // The same read of the same immutable reference has the same answer, so the
-        // second one is answered with the receipt instead of the bytes.
-        //
-        // One live run issued the identical `{"limit": 64, "reference":
-        // "artifact:..."}` six times. The byte-identical result stub never fired,
-        // because a paged read is not byte-identical once the envelope carries a
-        // cursor or a receipt id - so the one shape of repeat the framework could
-        // already see was exactly the one it missed.
-        //
-        // Scoped to the session and the reading Agent, not the turn: a reference is
-        // immutable and the answer does not become different because a turn ended.
-        // The receipt names how to get the content again, so nothing is withheld.
-        let read_scope = runtime::repetition_guard::RepetitionScope::reader(
-            binding.session_id,
-            binding
-                .memory_context
-                .as_ref()
-                .map(|context| context.agent_id.as_str())
-        );
-        // The key is the question itself, not a hash of it: it is short, and a hash
-        // here would only obscure what is being compared.
-        let read_key = format!(
-            "{}|{}|{}",
-            input.reference,
-            input.cursor.as_deref().unwrap_or(""),
-            input.limit.unwrap_or(0)
-        );
-        // Answer the repeat once, then serve the content again.
-        //
-        // Withholding durable bytes and naming a way back that is absent four times
-        // out of five trapped a model into re-issuing the same read twenty-five
-        // times, and the run was reported as a redundant-read loop. Naming only
-        // exposed tools removes half of that; this removes the rest. A model that
-        // asks again after being told has a reason - it needs the bytes to write
-        // what it is writing - and a hint is not a substitute for content.
-        //
-        // The bound is still there: the duplicate is answered once per scope, so a
-        // model polling an unchanged reference is still told, and a model that
-        // genuinely needs the content gets it on the next ask.
-        // The repeat is answered with the same persistent envelope as the first
-        // read. Nothing is withheld: the receipt names how to get the content
-        // again, and the bytes come with it so the answer stays sealable.
-        let mut already_served_notice: Option<String> = None;
-        if runtime::repetition_guard::served_read_count(&read_scope, &read_key) == 2 {
-            // Name only tools this request actually exposes.
-            //
-            // The first version told the model to re-read through
-            // `evidence_retrieve` unconditionally. That tool is exposed in about a
-            // fifth of requests, so four times out of five the receipt pointed at
-            // something the model could not call - while the content it named had
-            // just been withheld. The model did the only thing left to it and
-            // re-issued `read_ref`, twenty-five times against one artifact, and the
-            // run was reported as a redundant-read loop.
-            //
-            // It was not a loop. It was a model trapped by an instruction the
-            // framework could not honor, which is the same layer fracture as telling
-            // a model its tools are empty while it still owes work.
-            let exposed = self
-                .tool_host
-                .pin_snapshot()
-                .snapshot()
-                .catalog
-                .definitions(None)
-                .into_iter()
-                .map(|definition| definition.name)
-                .collect::<std::collections::BTreeSet<_>>();
-            // Tools that can return durable bytes again, in the order worth trying.
-            let readers = ["read_ref", "evidence_retrieve", "context_retrieve", "read_file"]
-                .into_iter()
-                .filter(|tool| exposed.contains(*tool))
-                .collect::<Vec<_>>();
-            let way_back = if readers.is_empty() {
-                "Runtime cannot name a tool in this request that returns these bytes \
-                 again. If you need the content, say so explicitly and state what you \
-                 cannot complete without it - do not re-issue this read."
-                    .to_string()
-            } else {
-                format!(
-                    "To get these bytes again, use {} - it is exposed in this request. \
-                     Pass the same `reference`; for `read_ref` the earlier `cursor` \
-                     pages further.",
-                    readers
-                        .iter()
-                        .map(|tool| format!("`{tool}`"))
-                        .collect::<Vec<_>>()
-                        .join(" or ")
-                )
-            };
-            already_served_notice = Some(format!(
-                "Runtime already returned this exact read (same reference, same \
-                 cursor, same limit) in this session. The durable bytes are repeated \
-                 here, so this answer stays readable and sealable. {way_back} To read \
-                 something else, name a different `reference`."
-            ));
-        }
         let (delegate, mut delegated) = match input.program_directory_inspect_input().map_err(|error| ToolError::new(error.to_string()))? {
             Some(derived) => ("state_inspect", derived),
             None => unified_read_delegation(&input.reference, input.cursor.as_deref()).map_err(ToolError::new)?,
@@ -1762,11 +1675,9 @@ impl GatewayToolExecutor {
         }
         let output =
             Box::pin(self.execute_runtime_tool_with_binding(delegate, delegated, binding)).await?;
-        match already_served_notice {
-            Some(notice) => Ok(merge_already_served_notice(&output, notice)?),
-            None => Ok(output),
-        }
+        Ok(output)
     }
+
 
     async fn execute_context_retrieve(
         &self,
@@ -2404,23 +2315,6 @@ pub(crate) fn single_call_capability_refusal(tool_name: &str) -> ToolError {
          capability: replay the action under the original owner, have that owner authorize it, \
          or use a non-delegated path"
     ))
-}
-
-/// Merge the already-served notice into the envelope the read really produced.
-///
-/// The repeat carries the same persistent envelope as the first read - kind,
-/// available, chunks, bytes and chunk_bytes are left exactly as the read
-/// produced them - so the answer can still yield a body seal. Only two fields
-/// are added.
-fn merge_already_served_notice(output: &str, notice: String) -> Result<String, ToolError> {
-    let mut value: serde_json::Value = serde_json::from_str(output)
-        .map_err(|error| ToolError::new(format!("read answer is not JSON: {error}")))?;
-    let Some(object) = value.as_object_mut() else {
-        return Ok(output.to_string());
-    };
-    object.insert("already_served".to_string(), serde_json::Value::Bool(true));
-    object.insert("notice".to_string(), serde_json::Value::String(notice));
-    serde_json::to_string_pretty(&value).map_err(|error| ToolError::new(error.to_string()))
 }
 
 fn is_unified_read_tool(tool_name: &str) -> bool {

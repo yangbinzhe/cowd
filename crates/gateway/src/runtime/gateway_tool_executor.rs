@@ -149,6 +149,7 @@ struct RuntimeToolExecutionBinding<'a> {
     action_invocation: Option<&'a runtime::agentic::action_invocation::VerifiedActionInvocation>,
     tool_lease: Option<&'a tools::ToolHostLease>,
     action_id: Option<&'a str>,
+    call_id: Option<&'a str>,
     session_id: Option<&'a str>,
     authorized_scopes: &'a [String],
     memory_context: Option<&'a memory::MemoryTurnContext>,
@@ -163,7 +164,11 @@ struct RuntimeToolExecutionBinding<'a> {
 
 impl<'a> RuntimeToolExecutionBinding<'a> {
     fn for_batch_action(self, action_id: &'a str) -> Self {
-        Self { action_id: Some(action_id), action_invocation: None, ..self }
+        Self {
+            action_id: Some(action_id),
+            action_invocation: None,
+            ..self
+        }
     }
 }
 

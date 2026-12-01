@@ -134,7 +134,9 @@ impl ExecutionCommitService {
     /// Only the read-intent owner supplies the actual effect. Other callers
     /// retain the original Task claim rules without a read exemption.
     pub(super) fn reviewer_read_effect_authority(
-        &self, request: &crate::RuntimeToolExecutionRequest, effect: &ToolEffectDescriptor,
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+        effect: &ToolEffectDescriptor,
     ) -> Result<Vec<ExpectedStreamRevision>, ExecutionCommitError> {
         self.tool_effect_authority_for_original_effect(request, Some(effect), &|_| {})
     }
@@ -200,25 +202,20 @@ impl ExecutionCommitService {
         focus: &AgenticExecutionFocus,
         scope_authorized: bool,
     ) -> bool {
-        scope_authorized
-            && read_only
-            && matches!(focus, AgenticExecutionFocus::TaskExecute { .. })
+        scope_authorized && read_only && matches!(focus, AgenticExecutionFocus::TaskExecute { .. })
     }
 
     /// The planned claim call for this Task in this agent's graph, when the
     /// same batch plans it next to the call being admitted. It is a
     /// diagnostic hint only: it never authorizes anything and never changes
     /// a verdict.
-    fn planned_claim_for_task(
-        &self,
-        graph: &ExecutionGraph,
-        task_ref: &str,
-    ) -> Option<String> {
+    fn planned_claim_for_task(&self, graph: &ExecutionGraph, task_ref: &str) -> Option<String> {
         for node in graph.nodes.iter() {
             if node.kind != ExecutionNodeKind::ToolBatch {
                 continue;
             }
-            let Ok(payload) = crate::step_snapshot::decode_persisted_tool_batch_value(&node.payload_ref)
+            let Ok(payload) =
+                crate::step_snapshot::decode_persisted_tool_batch_value(&node.payload_ref)
             else {
                 continue;
             };
@@ -382,8 +379,13 @@ impl ExecutionCommitService {
                 claim_execution_id.unwrap_or("none")
             ));
         }
-        let Some((attempt_execution_id, attempt_agent_id, attempt_membership_id, attempt_mode, attempt_generation)) =
-            attempt
+        let Some((
+            attempt_execution_id,
+            attempt_agent_id,
+            attempt_membership_id,
+            attempt_mode,
+            attempt_generation,
+        )) = attempt
         else {
             return Err(format!(
                 "active_attempt_missing task_ref={task_ref} effect_graph={effect_graph_id} claim_generation={claim_generation}"
@@ -429,8 +431,10 @@ impl ExecutionCommitService {
     }
 
     fn tool_effect_authority_for_original_effect(
-        &self, request: &crate::RuntimeToolExecutionRequest,
-        read_effect: Option<&ToolEffectDescriptor>, refused: &dyn Fn(&str),
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+        read_effect: Option<&ToolEffectDescriptor>,
+        refused: &dyn Fn(&str),
     ) -> Result<Vec<ExpectedStreamRevision>, ExecutionCommitError> {
         let Some(parent) = &request.parent_execution else {
             return Ok(Vec::new());
@@ -492,13 +496,19 @@ impl ExecutionCommitService {
             return Ok(sources);
         }
         let mut packet: AgentTaskPacket = serde_json::from_str(&node.payload_ref)?;
-        let physical_attempt = request.parent_execution_attempt
+        let physical_attempt = request
+            .parent_execution_attempt
             .filter(|attempt| *attempt > 0)
             .ok_or_else(|| denied("parent physical attempt is missing"))?;
         if graph.recovery_cursor.node_attempts.get(&node.id) != Some(&physical_attempt)
-            || self.effect_authority_graphs.current_binding(&graph, &node.id, physical_attempt).is_err()
+            || self
+                .effect_authority_graphs
+                .current_binding(&graph, &node.id, physical_attempt)
+                .is_err()
         {
-            return Err(denied("parent physical attempt has no current original binding"));
+            return Err(denied(
+                "parent physical attempt has no current original binding",
+            ));
         }
         packet.attempt = physical_attempt;
         let binding = packet
@@ -529,10 +539,17 @@ impl ExecutionCommitService {
                     "tool_effect_authority source unavailable: {error}"
                 ))
             })?;
-        if !matches!(
+        let resume_source = self.resumed_completion_source(
+            &program,
+            &scope.program_id,
+            packet.session_id(),
+            &lineage.turn_id,
+        )?;
+        if !(matches!(
             program.status,
             AgenticProgramStatus::Open | AgenticProgramStatus::Waiting
-        ) || program.session_id != packet.session_id()
+        ) || resume_source.is_some())
+            || program.session_id != packet.session_id()
             || !graph.lineage.as_ref().is_some_and(|lineage| {
                 lineage.session_id == program.session_id && lineage.turn_id == program.turn_id
             })
@@ -543,9 +560,17 @@ impl ExecutionCommitService {
         {
             return Err(denied("Program or membership no longer authorizes writes"));
         }
+        if let Some(source) = resume_source {
+            sources.push(source);
+        }
         if registered_collaboration_control_allows(
-            &program, scope, packet.graph_id(), packet.attempt, physical_attempt,
-            &request.tool_name, &request.input,
+            &program,
+            scope,
+            packet.graph_id(),
+            packet.attempt,
+            physical_attempt,
+            &request.tool_name,
+            &request.input,
         ) {
             sources.push(ExpectedStreamRevision {
                 stream_id: format!("agentic-program:{}", program.program_id),
@@ -556,7 +581,11 @@ impl ExecutionCommitService {
         let task_ref = match &scope.focus {
             AgenticExecutionFocus::TaskExecute { task_ref }
             | AgenticExecutionFocus::TaskReview { task_ref } => task_ref,
-            _ => return Err(denied("ordinary writes require an active Task execution claim")),
+            _ => {
+                return Err(denied(
+                    "ordinary writes require an active Task execution claim",
+                ))
+            }
         };
         let task = program
             .tasks
@@ -569,13 +598,28 @@ impl ExecutionCommitService {
         if task.team_id == scope.task_team_id
             && task.cancel_requested_by.is_none()
             && task.pending_retirement.is_none()
-            && task.active_attempts.get(packet.graph_id()).is_some_and(|attempt| {
-                attempt.execution_id == packet.graph_id()
-                    && attempt.agent_id == scope.agent_id
-                    && attempt.membership_id == scope.membership_id
-                    && (task_control_phase_allows(task, scope, attempt, &request.tool_name, &request.input)
-                        || expired_task_claim_phase_allows(task, scope, packet.graph_id(), &request.tool_name, &request.input, now_ms))
-            })
+            && task
+                .active_attempts
+                .get(packet.graph_id())
+                .is_some_and(|attempt| {
+                    attempt.execution_id == packet.graph_id()
+                        && attempt.agent_id == scope.agent_id
+                        && attempt.membership_id == scope.membership_id
+                        && (task_control_phase_allows(
+                            task,
+                            scope,
+                            attempt,
+                            &request.tool_name,
+                            &request.input,
+                        ) || expired_task_claim_phase_allows(
+                            task,
+                            scope,
+                            packet.graph_id(),
+                            &request.tool_name,
+                            &request.input,
+                            now_ms,
+                        ))
+                })
         {
             sources.push(ExpectedStreamRevision {
                 stream_id: format!("agentic-program:{}", program.program_id),
@@ -601,11 +645,7 @@ impl ExecutionCommitService {
         // point means the Program, the team membership and the agent's
         // activity all authorize this call. The read-only exemption is
         // decided after them and never bypasses them.
-        if Self::read_only_claim_exemption(
-            Self::is_read_only_effect(request),
-            &scope.focus,
-            true,
-        ) {
+        if Self::read_only_claim_exemption(Self::is_read_only_effect(request), &scope.focus, true) {
             // Known difference (B2): the exemption path declares the Program
             // source only and does not fence the root goal stream the claim
             // path fences. The direction is safe — the exemption is the
@@ -618,7 +658,9 @@ impl ExecutionCommitService {
             return Ok(sources);
         }
         if !matches!(scope.focus, AgenticExecutionFocus::TaskExecute { .. }) {
-            return Err(denied("ordinary writes require an active Task execution claim"));
+            return Err(denied(
+                "ordinary writes require an active Task execution claim",
+            ));
         }
         // The claim and the attempt are the ones recorded for the graph that
         // executes this effect, compared literally.
@@ -693,7 +735,6 @@ impl ExecutionCommitService {
     }
 }
 
-
 fn active_independent_review_read(
     task: &crate::agentic::AgenticTaskProjection,
     scope: &harness_contract::agent::AgenticExecutionBinding,
@@ -701,26 +742,51 @@ fn active_independent_review_read(
 ) -> bool {
     task.team_id == scope.task_team_id
         && task.status == AgenticTaskStatus::Submitted
-        && task.cancel_requested_by.is_none() && task.pending_retirement.is_none()
-        && task.claimant.as_deref().is_some_and(|producer| producer != scope.agent_id.as_str())
-        && task.active_attempts.get(execution_id).is_some_and(|attempt| {
-            attempt.execution_id == execution_id && attempt.agent_id == scope.agent_id
-                && attempt.membership_id == scope.membership_id && attempt.mode == AgentAttemptMode::Review
-                && attempt.generation == task.review_generation
-        })
+        && task.cancel_requested_by.is_none()
+        && task.pending_retirement.is_none()
+        && task
+            .claimant
+            .as_deref()
+            .is_some_and(|producer| producer != scope.agent_id.as_str())
+        && task
+            .active_attempts
+            .get(execution_id)
+            .is_some_and(|attempt| {
+                attempt.execution_id == execution_id
+                    && attempt.agent_id == scope.agent_id
+                    && attempt.membership_id == scope.membership_id
+                    && attempt.mode == AgentAttemptMode::Review
+                    && attempt.generation == task.review_generation
+            })
 }
 
-fn strict_original_review_read(request: &crate::RuntimeToolExecutionRequest, effect: &ToolEffectDescriptor) -> bool {
+fn strict_original_review_read(
+    request: &crate::RuntimeToolExecutionRequest,
+    effect: &ToolEffectDescriptor,
+) -> bool {
     use harness_contract::policy::{PermissionOperation, PermissionResource};
-    let Some(invocation) = request.compiled_invocation.as_ref() else { return false };
+    let Some(invocation) = request.compiled_invocation.as_ref() else {
+        return false;
+    };
     effect.effect_kind == ToolEffectKind::Read
-        && !effect.spawns_process && !effect.uses_network && !effect.mutates_packages && !effect.mutates_system
-        && effect.tool_id == request.tool_name && invocation.effect == *effect
-        && invocation.invocation_id == request.tool_use_id && invocation.intent.tool_name == request.tool_name
-        && harness_contract::step::parse_strict_json(&request.input).is_ok_and(|input| input == invocation.intent.normalized_input)
+        && !effect.spawns_process
+        && !effect.uses_network
+        && !effect.mutates_packages
+        && !effect.mutates_system
+        && effect.tool_id == request.tool_name
+        && invocation.effect == *effect
+        && invocation.invocation_id == request.tool_use_id
+        && invocation.intent.tool_name == request.tool_name
+        && harness_contract::step::parse_strict_json(&request.input)
+            .is_ok_and(|input| input == invocation.intent.normalized_input)
         && !effect.scopes.is_empty()
-        && effect.scopes.iter().all(|scope| matches!((&scope.resource, &scope.operation),
-            (PermissionResource::File, PermissionOperation::Read) | (PermissionResource::Tool, PermissionOperation::Read)))
+        && effect.scopes.iter().all(|scope| {
+            matches!(
+                (&scope.resource, &scope.operation),
+                (PermissionResource::File, PermissionOperation::Read)
+                    | (PermissionResource::Tool, PermissionOperation::Read)
+            )
+        })
 }
 
 fn agent_control_input(input: &str) -> Option<serde_json::Value> {
@@ -757,35 +823,65 @@ fn registered_collaboration_control_allows(
     };
     let (task_ref, mode, generation) = match &scope.focus {
         AgenticExecutionFocus::TaskExecute { task_ref } => {
-            let Some(task) = program.tasks.get(task_ref) else { return false };
-            let Some(attempt) = task.active_attempts.get(execution_id) else { return false };
-            let preclaim = matches!(task.status, AgenticTaskStatus::Published | AgenticTaskStatus::Rework)
-                && task.claimant.is_none() && task.claim_execution_id.is_none()
+            let Some(task) = program.tasks.get(task_ref) else {
+                return false;
+            };
+            let Some(attempt) = task.active_attempts.get(execution_id) else {
+                return false;
+            };
+            let preclaim = matches!(
+                task.status,
+                AgenticTaskStatus::Published | AgenticTaskStatus::Rework
+            ) && task.claimant.is_none()
+                && task.claim_execution_id.is_none()
                 && task.claim_generation == attempt.generation;
             let release = matches!(&action, AgentAction::TaskRelease(input) if input.task_ref == *task_ref)
-                && matches!(task.status, AgenticTaskStatus::Claimed | AgenticTaskStatus::CancelRequested)
+                && matches!(
+                    task.status,
+                    AgenticTaskStatus::Claimed | AgenticTaskStatus::CancelRequested
+                )
                 && task.claimant.as_deref() == Some(scope.agent_id.as_str())
                 && task.claim_execution_id.as_deref() == Some(execution_id)
                 && attempt.generation.checked_add(1) == Some(task.claim_generation);
             if !preclaim && !release {
                 return false;
             }
-            (task_ref.as_str(), AgentAttemptMode::Execute, attempt.generation)
+            (
+                task_ref.as_str(),
+                AgentAttemptMode::Execute,
+                attempt.generation,
+            )
         }
         AgenticExecutionFocus::TaskReview { task_ref } => {
-            let Some(task) = program.tasks.get(task_ref) else { return false };
+            let Some(task) = program.tasks.get(task_ref) else {
+                return false;
+            };
             if task.status != AgenticTaskStatus::Submitted
-                || task.claimant.as_deref().is_none_or(|producer| producer == scope.agent_id)
+                || task
+                    .claimant
+                    .as_deref()
+                    .is_none_or(|producer| producer == scope.agent_id)
             {
                 return false;
             }
-            (task_ref.as_str(), AgentAttemptMode::Review, task.review_generation)
+            (
+                task_ref.as_str(),
+                AgentAttemptMode::Review,
+                task.review_generation,
+            )
         }
         AgenticExecutionFocus::Coordination { wake_ref } => {
-            let Some((_, wake)) = program.coordination_wake_ref(wake_ref) else { return false };
-            let Some(consumption) = wake.coordination.as_ref() else { return false };
-            let Some(intent) = wake.intent.as_ref() else { return false };
-            if consumption.settled || consumption.execution_id != execution_id
+            let Some((_, wake)) = program.coordination_wake_ref(wake_ref) else {
+                return false;
+            };
+            let Some(consumption) = wake.coordination.as_ref() else {
+                return false;
+            };
+            let Some(intent) = wake.intent.as_ref() else {
+                return false;
+            };
+            if consumption.settled
+                || consumption.execution_id != execution_id
                 || consumption.agent_id != scope.agent_id
                 || consumption.membership_id != scope.membership_id
                 || !program.coordination_request_current(wake)
@@ -794,22 +890,36 @@ fn registered_collaboration_control_allows(
             {
                 return false;
             }
-            (intent.task_ref.as_str(), AgentAttemptMode::Coordination, wake.revision)
+            (
+                intent.task_ref.as_str(),
+                AgentAttemptMode::Coordination,
+                wake.revision,
+            )
         }
         AgenticExecutionFocus::ObjectiveReview { .. } => return false,
     };
-    let Some(task) = program.tasks.get(task_ref) else { return false };
+    let Some(task) = program.tasks.get(task_ref) else {
+        return false;
+    };
     let releasing = matches!(&action, AgentAction::TaskRelease(input) if input.task_ref == task_ref)
         && mode == AgentAttemptMode::Execute
-        && matches!(task.status, AgenticTaskStatus::Claimed | AgenticTaskStatus::CancelRequested);
+        && matches!(
+            task.status,
+            AgenticTaskStatus::Claimed | AgenticTaskStatus::CancelRequested
+        );
     if task.team_id != scope.task_team_id
         || (!releasing && (task.cancel_requested_by.is_some() || task.pending_retirement.is_some()))
-        || !task.active_attempts.get(execution_id).is_some_and(|attempt| {
-            attempt.execution_id == execution_id && attempt.agent_id == scope.agent_id
-                && attempt.membership_id == scope.membership_id && attempt.mode == mode
-                && attempt.generation == generation
-                && packet_attempt > 0
-        })
+        || !task
+            .active_attempts
+            .get(execution_id)
+            .is_some_and(|attempt| {
+                attempt.execution_id == execution_id
+                    && attempt.agent_id == scope.agent_id
+                    && attempt.membership_id == scope.membership_id
+                    && attempt.mode == mode
+                    && attempt.generation == generation
+                    && packet_attempt > 0
+            })
     {
         return false;
     }
@@ -823,13 +933,15 @@ fn registered_collaboration_control_allows(
         AgentAction::TaskWithdraw(input) => {
             input.task_ref == task_ref && task.team_id == scope.team_id
         }
-        AgentAction::MessagePublish(input) => {
-            input.intent.as_ref().is_none_or(|intent| intent.task_ref == task_ref)
-        }
+        AgentAction::MessagePublish(input) => input
+            .intent
+            .as_ref()
+            .is_none_or(|intent| intent.task_ref == task_ref),
         AgentAction::TaskRelease(input) => {
-            input.task_ref == task_ref && (releasing
-                || (mode == AgentAttemptMode::Coordination
-                    && matches!(&scope.focus, AgenticExecutionFocus::Coordination { wake_ref }
+            input.task_ref == task_ref
+                && (releasing
+                    || (mode == AgentAttemptMode::Coordination
+                        && matches!(&scope.focus, AgenticExecutionFocus::Coordination { wake_ref }
                         if program.coordination_replied(wake_ref, execution_id, &scope.agent_id))))
         }
         _ => false,
@@ -847,10 +959,17 @@ fn expired_task_claim_phase_allows(
     tool_name == "task_claim"
         && matches!(&scope.focus, AgenticExecutionFocus::TaskExecute { task_ref } if task_ref == &task.task_id)
         && agent_control_input(input)
-            .and_then(|value| serde_json::from_value::<harness_contract::agent_action::TaskClaimInput>(value).ok())
+            .and_then(|value| {
+                serde_json::from_value::<harness_contract::agent_action::TaskClaimInput>(value).ok()
+            })
             .is_some_and(|claim| claim.task_ref == task.task_id)
         && crate::agentic::work_market::expired_original_claim(
-            task, &scope.agent_id, execution_id, &scope.membership_id, now_ms)
+            task,
+            &scope.agent_id,
+            execution_id,
+            &scope.membership_id,
+            now_ms,
+        )
 }
 
 fn task_control_phase_allows(
@@ -861,22 +980,38 @@ fn task_control_phase_allows(
     input: &str,
 ) -> bool {
     use harness_contract::agent_action::{TaskClaimInput, TaskReviewInput};
-    let Some(input) = agent_control_input(input) else { return false };
+    let Some(input) = agent_control_input(input) else {
+        return false;
+    };
     match (&scope.focus, attempt.mode, tool_name) {
-        (AgenticExecutionFocus::TaskExecute { task_ref }, AgentAttemptMode::Execute, "task_claim") => {
+        (
+            AgenticExecutionFocus::TaskExecute { task_ref },
+            AgentAttemptMode::Execute,
+            "task_claim",
+        ) => {
             task.task_id == *task_ref
-                && matches!(task.status, AgenticTaskStatus::Published | AgenticTaskStatus::Rework)
+                && matches!(
+                    task.status,
+                    AgenticTaskStatus::Published | AgenticTaskStatus::Rework
+                )
                 && task.claim_generation == attempt.generation
                 && task.claimant.is_none()
                 && task.claim_execution_id.is_none()
                 && serde_json::from_value::<TaskClaimInput>(input)
                     .is_ok_and(|action| action.task_ref == *task_ref)
         }
-        (AgenticExecutionFocus::TaskReview { task_ref }, AgentAttemptMode::Review, "task_review") => {
+        (
+            AgenticExecutionFocus::TaskReview { task_ref },
+            AgentAttemptMode::Review,
+            "task_review",
+        ) => {
             task.task_id == *task_ref
                 && task.status == AgenticTaskStatus::Submitted
                 && task.review_generation == attempt.generation
-                && task.claimant.as_deref().is_some_and(|claimant| claimant != scope.agent_id.as_str())
+                && task
+                    .claimant
+                    .as_deref()
+                    .is_some_and(|claimant| claimant != scope.agent_id.as_str())
                 && serde_json::from_value::<TaskReviewInput>(input)
                     .is_ok_and(|action| action.task_ref == *task_ref)
         }
@@ -1133,10 +1268,16 @@ mod system_parent_375_tests {
 #[cfg(test)]
 mod task_control_700_tests {
     use super::*;
-    use harness_contract::agent::AgenticExecutionBinding;
     use crate::agentic::{AgenticTaskAttemptProjection, AgenticTaskProjection};
+    use harness_contract::agent::AgenticExecutionBinding;
 
-    fn fixture(review: bool) -> (AgenticTaskProjection, AgenticExecutionBinding, AgenticTaskAttemptProjection) {
+    fn fixture(
+        review: bool,
+    ) -> (
+        AgenticTaskProjection,
+        AgenticExecutionBinding,
+        AgenticTaskAttemptProjection,
+    ) {
         let task = serde_json::from_value(serde_json::json!({
             "task_id":"task", "team_id":"team", "title":"task", "objective":"goal",
             "acceptance":"evidence", "required_capabilities":[], "depends_on":[],
@@ -1147,17 +1288,36 @@ mod task_control_700_tests {
             "unresolved":[], "review_reason":null, "reviewed_by":null,
             "failed_attempts":0, "review_generation":4, "failed_review_attempts":0,
             "last_failure":null
-        })).unwrap();
+        }))
+        .unwrap();
         let scope = AgenticExecutionBinding {
-            program_id:"program".into(), agent_id:"worker".into(), membership_id:"membership".into(),
-            team_id:"team".into(), task_team_id:"team".into(), source_spec_revision:1,
-            task_purpose:None,
-            focus:if review { AgenticExecutionFocus::TaskReview { task_ref:"task".into() } }
-                else { AgenticExecutionFocus::TaskExecute { task_ref:"task".into() } },
+            program_id: "program".into(),
+            agent_id: "worker".into(),
+            membership_id: "membership".into(),
+            team_id: "team".into(),
+            task_team_id: "team".into(),
+            source_spec_revision: 1,
+            task_purpose: None,
+            focus: if review {
+                AgenticExecutionFocus::TaskReview {
+                    task_ref: "task".into(),
+                }
+            } else {
+                AgenticExecutionFocus::TaskExecute {
+                    task_ref: "task".into(),
+                }
+            },
         };
         let attempt = AgenticTaskAttemptProjection {
-            execution_id:"execution".into(), agent_id:"worker".into(), membership_id:"membership".into(),
-            mode:if review { AgentAttemptMode::Review } else { AgentAttemptMode::Execute }, generation:4,
+            execution_id: "execution".into(),
+            agent_id: "worker".into(),
+            membership_id: "membership".into(),
+            mode: if review {
+                AgentAttemptMode::Review
+            } else {
+                AgentAttemptMode::Execute
+            },
+            generation: 4,
         };
         (task, scope, attempt)
     }
@@ -1179,9 +1339,19 @@ mod task_control_700_tests {
         assert!(!allowed(&task, "execution", "task_claim", input, 99));
         assert!(!allowed(&task, "other", "task_claim", input, 100));
         assert!(!allowed(&task, "execution", "task_submit", input, 100));
-        assert!(!allowed(&task, "execution", "task_claim", r#"{"task_ref":"other"}"#, 100));
+        assert!(!allowed(
+            &task,
+            "execution",
+            "task_claim",
+            r#"{"task_ref":"other"}"#,
+            100
+        ));
         let mut changed = task.clone();
-        changed.active_attempts.get_mut("execution").unwrap().membership_id = "other".into();
+        changed
+            .active_attempts
+            .get_mut("execution")
+            .unwrap()
+            .membership_id = "other".into();
         assert!(!allowed(&changed, "execution", "task_claim", input, 100));
         changed = task.clone();
         changed.claim_generation += 1;
@@ -1198,23 +1368,68 @@ mod task_control_700_tests {
     fn r1_700_preclaim_control_does_not_authorize_ordinary_writes_or_foreign_tasks() {
         let (mut task, scope, mut attempt) = fixture(false);
         let input = r#"{"task_ref":"task","reason":"ready"}"#;
-        assert!(task_control_phase_allows(&task, &scope, &attempt, "task_claim", input));
+        assert!(task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_claim",
+            input
+        ));
         task.status = AgenticTaskStatus::Rework;
-        assert!(task_control_phase_allows(&task, &scope, &attempt, "task_claim", input));
-        for tool in ["edit", "execute_code", "task_submit", "task_review", "artifact_commit"] {
-            assert!(!task_control_phase_allows(&task, &scope, &attempt, tool, input), "{tool}");
+        assert!(task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_claim",
+            input
+        ));
+        for tool in [
+            "edit",
+            "execute_code",
+            "task_submit",
+            "task_review",
+            "artifact_commit",
+        ] {
+            assert!(
+                !task_control_phase_allows(&task, &scope, &attempt, tool, input),
+                "{tool}"
+            );
         }
         for input in [r#"{"task_ref":"foreign"}"#, "{}", "not-json"] {
-            assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_claim", input));
+            assert!(!task_control_phase_allows(
+                &task,
+                &scope,
+                &attempt,
+                "task_claim",
+                input
+            ));
         }
         attempt.generation += 1;
-        assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_claim", input));
+        assert!(!task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_claim",
+            input
+        ));
         attempt.generation -= 1;
         task.claimant = Some("worker".into());
-        assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_claim", input));
+        assert!(!task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_claim",
+            input
+        ));
         task.claimant = None;
         task.claim_execution_id = Some("foreign".into());
-        assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_claim", input));
+        assert!(!task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_claim",
+            input
+        ));
     }
 
     #[test]
@@ -1222,18 +1437,46 @@ mod task_control_700_tests {
         let (mut task, mut scope, mut attempt) = fixture(true);
         for decision in ["accept", "rework", "challenge"] {
             let input = serde_json::json!({"task_ref":"task", "decision":decision, "reason":"observed evidence"}).to_string();
-            assert!(task_control_phase_allows(&task, &scope, &attempt, "task_review", &input));
-            assert!(!task_control_phase_allows(&task, &scope, &attempt, "edit", &input));
+            assert!(task_control_phase_allows(
+                &task,
+                &scope,
+                &attempt,
+                "task_review",
+                &input
+            ));
+            assert!(!task_control_phase_allows(
+                &task, &scope, &attempt, "edit", &input
+            ));
         }
         let input = r#"{"task_ref":"task","decision":"accept","reason":"evidence"}"#;
         task.claimant = Some(scope.agent_id.clone());
-        assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_review", input));
+        assert!(!task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_review",
+            input
+        ));
         task.claimant = Some("producer".into());
         attempt.generation += 1;
-        assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_review", input));
+        assert!(!task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_review",
+            input
+        ));
         attempt.generation -= 1;
-        scope.focus = AgenticExecutionFocus::TaskExecute { task_ref:"task".into() };
-        assert!(!task_control_phase_allows(&task, &scope, &attempt, "task_review", input));
+        scope.focus = AgenticExecutionFocus::TaskExecute {
+            task_ref: "task".into(),
+        };
+        assert!(!task_control_phase_allows(
+            &task,
+            &scope,
+            &attempt,
+            "task_review",
+            input
+        ));
     }
 
     #[test]
@@ -1241,34 +1484,66 @@ mod task_control_700_tests {
         use harness_contract::policy::{PermissionOperation, PermissionResource, PermissionScope};
         let workspace = tempfile::tempdir().unwrap();
         let lease = tools::ToolHost::builtin("review-read-owner", workspace.path()).pin_snapshot();
-        for (tool, input) in [("read_file", json!({"path":"proof.txt"})),
-            ("tool_search", json!({"query":"read"}))] {
+        for (tool, input) in [
+            ("read_file", json!({"path":"proof.txt"})),
+            ("tool_search", json!({"query":"read"})),
+        ] {
             let invocation = lease.prepare_governed_invocation("review-call", tool, &input, &[]);
             let effect = invocation.effect.clone();
             let mut request = crate::RuntimeToolExecutionRequest {
-                compiled_invocation: Some(invocation), step_binding: None,
-                governed_plan_id: "plan".into(), governed_plan_revision: 1, observation_wave_sequence: 1,
-                idempotency_key: "effect".into(), tool_use_id: "review-call".into(), tool_name: tool.into(),
-                input: input.to_string(), category: crate::ToolSafetyCategory::from_effect(&effect),
-                authorization: None, session_id: Some("session".into()),
+                compiled_invocation: Some(invocation),
+                step_binding: None,
+                governed_plan_id: "plan".into(),
+                governed_plan_revision: 1,
+                observation_wave_sequence: 1,
+                idempotency_key: "effect".into(),
+                tool_use_id: "review-call".into(),
+                tool_name: tool.into(),
+                input: input.to_string(),
+                category: crate::ToolSafetyCategory::from_effect(&effect),
+                authorization: None,
+                session_id: Some("session".into()),
                 sandbox_posture: harness_contract::policy::SandboxPosture::ReadOnlySandbox,
-                policy_revision: 1, authorized_scopes: vec![], memory_context: None, reality_context: None,
-                model_lease: None, parent_execution: None, parent_execution_attempt: None,
-                execution_decision: None, evaluation_isolated: true, managed_invocation: None,
+                policy_revision: 1,
+                authorized_scopes: vec![],
+                memory_context: None,
+                reality_context: None,
+                model_lease: None,
+                parent_execution: None,
+                parent_execution_attempt: None,
+                execution_decision: None,
+                evaluation_isolated: true,
+                managed_invocation: None,
                 tool_progress: crate::ToolProgressSink::default(),
             };
-            assert!(strict_original_review_read(&request, &effect), "original {tool} descriptor rejected: {:?}", effect.scopes);
+            assert!(
+                strict_original_review_read(&request, &effect),
+                "original {tool} descriptor rejected: {:?}",
+                effect.scopes
+            );
             let mut denied = effect.clone();
-            for scopes in [vec![], vec![PermissionScope::new(PermissionResource::Tool, PermissionOperation::Call)],
-                vec![PermissionScope::new(PermissionResource::Tool, PermissionOperation::Read),
-                    PermissionScope::new(PermissionResource::File, PermissionOperation::Write)]] {
+            for scopes in [
+                vec![],
+                vec![PermissionScope::new(
+                    PermissionResource::Tool,
+                    PermissionOperation::Call,
+                )],
+                vec![
+                    PermissionScope::new(PermissionResource::Tool, PermissionOperation::Read),
+                    PermissionScope::new(PermissionResource::File, PermissionOperation::Write),
+                ],
+            ] {
                 denied.scopes = scopes;
                 request.compiled_invocation.as_mut().unwrap().effect = denied.clone();
                 assert!(!strict_original_review_read(&request, &denied));
             }
             for process in [false, true] {
                 denied = effect.clone();
-                if process { denied.spawns_process = true; } else { denied.uses_network = true; }
+                if process {
+                    denied.spawns_process = true;
+                } else {
+                    denied.uses_network = true;
+                }
                 request.compiled_invocation.as_mut().unwrap().effect = denied.clone();
                 assert!(!strict_original_review_read(&request, &denied));
             }
@@ -1290,26 +1565,63 @@ mod task_control_700_tests {
     #[ignore = "needs a registered session-ingress dispatch root graph; dispatch reports agentic_dispatch_root_unavailable"]
     async fn r1_711_preclaim_and_review_collaboration_do_not_grant_ordinary_writes() {
         let existing = crate::agentic::coordination::tests::fixture_with_original_session().await;
-        let mut program = existing.services.agent_action_service().project("coord-program").unwrap();
+        let mut program = existing
+            .services
+            .agent_action_service()
+            .project("coord-program")
+            .unwrap();
         for review in [false, true] {
             let (mut task, scope, attempt) = fixture(review);
             task.active_attempts.insert("execution".into(), attempt);
             program.tasks.insert(task.task_id.clone(), task);
             let input = r#"{"topic_ref":"topic:team","summary":"Scope needs clarification"}"#;
             assert!(registered_collaboration_control_allows(
-                &program, &scope, "execution", 5, 5, "message_publish", input,
+                &program,
+                &scope,
+                "execution",
+                5,
+                5,
+                "message_publish",
+                input,
             ));
-            for tool in ["edit", "execute_code", "task_submit", "task_release", "objective_complete_request"] {
-                assert!(!registered_collaboration_control_allows(
-                    &program, &scope, "execution", 5, 5, tool, r#"{"task_ref":"task"}"#,
-                ), "{review}/{tool}");
+            for tool in [
+                "edit",
+                "execute_code",
+                "task_submit",
+                "task_release",
+                "objective_complete_request",
+            ] {
+                assert!(
+                    !registered_collaboration_control_allows(
+                        &program,
+                        &scope,
+                        "execution",
+                        5,
+                        5,
+                        tool,
+                        r#"{"task_ref":"task"}"#,
+                    ),
+                    "{review}/{tool}"
+                );
             }
             assert!(!registered_collaboration_control_allows(
-                &program, &scope, "execution", 6, 5, "message_publish", input,
+                &program,
+                &scope,
+                "execution",
+                6,
+                5,
+                "message_publish",
+                input,
             ));
             program.tasks.get_mut("task").unwrap().status = AgenticTaskStatus::Withdrawn;
             assert!(!registered_collaboration_control_allows(
-                &program, &scope, "execution", 5, 5, "message_publish", input,
+                &program,
+                &scope,
+                "execution",
+                5,
+                5,
+                "message_publish",
+                input,
             ));
         }
         let (mut task, scope, attempt) = fixture(false);
@@ -1322,16 +1634,40 @@ mod task_control_700_tests {
         program.tasks.insert(task.task_id.clone(), task);
         let release = r#"{"task_ref":"task","reason":"release original cancelled claim"}"#;
         assert!(registered_collaboration_control_allows(
-            &program, &scope, "execution", 5, 5, "task_release", release,
+            &program,
+            &scope,
+            "execution",
+            5,
+            5,
+            "task_release",
+            release,
         ));
         assert!(!registered_collaboration_control_allows(
-            &program, &scope, "foreign", 5, 5, "task_release", release,
+            &program,
+            &scope,
+            "foreign",
+            5,
+            5,
+            "task_release",
+            release,
         ));
         assert!(!registered_collaboration_control_allows(
-            &program, &scope, "execution", 5, 5, "edit", release,
+            &program,
+            &scope,
+            "execution",
+            5,
+            5,
+            "edit",
+            release,
         ));
         assert!(!registered_collaboration_control_allows(
-            &program, &scope, "execution", 5, 5, "task_release", r#"{"task_ref":"foreign"}"#,
+            &program,
+            &scope,
+            "execution",
+            5,
+            5,
+            "task_release",
+            r#"{"task_ref":"foreign"}"#,
         ));
     }
 
@@ -1340,12 +1676,25 @@ mod task_control_700_tests {
         for review in [false, true] {
             let (mut task, scope, attempt) = fixture(review);
             let (tool, input) = if review {
-                ("task_review", r#"{"task_ref":"task","decision":"accept","reason":"evidence"}"#)
-            } else { ("task_claim", r#"{"task_ref":"task"}"#) };
-            for status in [AgenticTaskStatus::Accepted, AgenticTaskStatus::Blocked,
-                AgenticTaskStatus::CancelRequested, AgenticTaskStatus::Withdrawn, AgenticTaskStatus::Superseded] {
+                (
+                    "task_review",
+                    r#"{"task_ref":"task","decision":"accept","reason":"evidence"}"#,
+                )
+            } else {
+                ("task_claim", r#"{"task_ref":"task"}"#)
+            };
+            for status in [
+                AgenticTaskStatus::Accepted,
+                AgenticTaskStatus::Blocked,
+                AgenticTaskStatus::CancelRequested,
+                AgenticTaskStatus::Withdrawn,
+                AgenticTaskStatus::Superseded,
+            ] {
                 task.status = status;
-                assert!(!task_control_phase_allows(&task, &scope, &attempt, tool, input), "{status:?}");
+                assert!(
+                    !task_control_phase_allows(&task, &scope, &attempt, tool, input),
+                    "{status:?}"
+                );
             }
         }
     }
@@ -1362,8 +1711,13 @@ mod collaboration_control_711_tests {
         assert_eq!(parsed, serde_json::json!({"task_ref":"task"}));
         assert!(original.contains(r#""expected_revision":12"#));
         assert!(agent_control_input(r#"{"task_ref":"task","expected_revision":null}"#).is_some());
-        for input in ["[]", "not-json", r#"{"expected_revision":-1}"#,
-                      r#"{"expected_revision":"12"}"#, r#"{"expected_revision":1.5}"#] {
+        for input in [
+            "[]",
+            "not-json",
+            r#"{"expected_revision":-1}"#,
+            r#"{"expected_revision":"12"}"#,
+            r#"{"expected_revision":1.5}"#,
+        ] {
             assert!(agent_control_input(input).is_none(), "{input}");
         }
     }
@@ -1373,36 +1727,101 @@ mod collaboration_control_711_tests {
     async fn r1_711_registered_coordination_control_keeps_attempt_and_write_fences() {
         let fixture = crate::agentic::coordination::tests::fixture(false).await;
         let scope = fixture.packet.agentic_binding.as_ref().unwrap();
-        let program = fixture.services.agent_action_service().project(&scope.program_id).unwrap();
+        let program = fixture
+            .services
+            .agent_action_service()
+            .project(&scope.program_id)
+            .unwrap();
         let input = serde_json::json!({
             "topic_ref": format!("topic:{}", scope.team_id),
             "summary": "An independently checked boundary observation",
             "refs": [fixture.wake_ref]
-        }).to_string();
+        })
+        .to_string();
         let allows = |program: &crate::agentic::AgenticProgramProjection,
                       scope: &harness_contract::agent::AgenticExecutionBinding,
-                      attempt, tool, input: &str| {
+                      attempt,
+                      tool,
+                      input: &str| {
             registered_collaboration_control_allows(
-                program, scope, fixture.packet.graph_id(), attempt, fixture.packet.attempt, tool, input,
+                program,
+                scope,
+                fixture.packet.graph_id(),
+                attempt,
+                fixture.packet.attempt,
+                tool,
+                input,
             )
         };
-        assert!(allows(&program, scope, fixture.packet.attempt, "message_publish", &input));
-        assert!(!allows(&program, scope, fixture.packet.attempt + 1, "message_publish", &input));
-        for tool in ["edit", "execute_code", "task_claim", "task_review", "task_submit",
-                     "objective_update", "objective_complete_request", "task_attempt_dispatch_internal"] {
-            assert!(!allows(&program, scope, fixture.packet.attempt, tool, "{}"), "{tool}");
+        assert!(allows(
+            &program,
+            scope,
+            fixture.packet.attempt,
+            "message_publish",
+            &input
+        ));
+        assert!(!allows(
+            &program,
+            scope,
+            fixture.packet.attempt + 1,
+            "message_publish",
+            &input
+        ));
+        for tool in [
+            "edit",
+            "execute_code",
+            "task_claim",
+            "task_review",
+            "task_submit",
+            "objective_update",
+            "objective_complete_request",
+            "task_attempt_dispatch_internal",
+        ] {
+            assert!(
+                !allows(&program, scope, fixture.packet.attempt, tool, "{}"),
+                "{tool}"
+            );
         }
         let release = serde_json::json!({"task_ref":fixture.task_ref, "reason":"done"}).to_string();
-        assert!(!allows(&program, scope, fixture.packet.attempt, "task_release", &release));
+        assert!(!allows(
+            &program,
+            scope,
+            fixture.packet.attempt,
+            "task_release",
+            &release
+        ));
         let mut foreign = scope.clone();
         foreign.membership_id.push_str("-foreign");
-        assert!(!allows(&program, &foreign, fixture.packet.attempt, "message_publish", &input));
+        assert!(!allows(
+            &program,
+            &foreign,
+            fixture.packet.attempt,
+            "message_publish",
+            &input
+        ));
         let mut retired = program.clone();
-        retired.tasks.get_mut(&fixture.task_ref).unwrap().active_attempts.remove(fixture.packet.graph_id());
-        assert!(!allows(&retired, scope, fixture.packet.attempt, "message_publish", &input));
+        retired
+            .tasks
+            .get_mut(&fixture.task_ref)
+            .unwrap()
+            .active_attempts
+            .remove(fixture.packet.graph_id());
+        assert!(!allows(
+            &retired,
+            scope,
+            fixture.packet.attempt,
+            "message_publish",
+            &input
+        ));
         let mut settled = program.clone();
         settled.settle_coordination(fixture.packet.graph_id(), None);
-        assert!(!allows(&settled, scope, fixture.packet.attempt, "message_publish", &input));
+        assert!(!allows(
+            &settled,
+            scope,
+            fixture.packet.attempt,
+            "message_publish",
+            &input
+        ));
     }
 }
 
@@ -1470,6 +1889,55 @@ impl ExecutionCommitService {
         ))
     }
 
+    /// CompletionRequested normally closes fresh effects. A durable resume
+    /// binding inherits the existing Program onto this exact Session/Turn/root,
+    /// so its already-defined closure and verification may finish. The binding
+    /// stream is returned as a CAS fence; unrelated CompletionRequested Programs
+    /// and new delivery work remain denied.
+    fn resumed_completion_source(
+        &self,
+        program: &crate::agentic::AgenticProgramProjection,
+        program_id: &str,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<ExpectedStreamRevision>, ExecutionCommitError> {
+        if program.status != AgenticProgramStatus::CompletionRequested {
+            return Ok(None);
+        }
+        let binding = crate::agentic::resume::for_turn(&self.event_store, session_id, turn_id)
+            .map_err(|error| {
+                ExecutionCommitError::InvalidCommand(format!(
+                    "root_effect_authority source unavailable: {error}"
+                ))
+            })?;
+        let Some(binding) = binding else {
+            return Ok(None);
+        };
+        // The resume binding owns the canonical root identity. A delegated
+        // child or grandchild must never compare that root to its immediate
+        // parent_execution, which is only one physical hop below the root.
+        if binding.program_id != program_id
+            || program.session_id != session_id
+            || program.turn_id != turn_id
+            || program.root_execution_id.as_deref() != Some(binding.root_execution_id.as_str())
+        {
+            return Ok(None);
+        }
+        let stream_id = crate::agentic::resume::resume_stream_id(session_id);
+        let expected_revision = self
+            .event_store
+            .stream_revision(&stream_id)
+            .map_err(|error| {
+                ExecutionCommitError::InvalidCommand(format!(
+                    "root_effect_authority source unavailable: {error}"
+                ))
+            })?;
+        Ok(Some(ExpectedStreamRevision {
+            stream_id,
+            expected_revision,
+        }))
+    }
+
     /// Reads the original Root graph, Goal and Program. Callers may preflight
     /// with this method, but fresh effect admission also checks these revisions
     /// under ordered locks in the original intent transaction.
@@ -1527,11 +1995,21 @@ impl ExecutionCommitService {
             .effect_authority_actions
             .project_if_exists(&program_id)
             .map_err(|error| unavailable(error.to_string()))?;
+        let resume_source = match &program {
+            Some(program) => self.resumed_completion_source(
+                program,
+                &program_id,
+                &context.session_id,
+                &context.turn_id,
+            )?,
+            None => None,
+        };
         if let Some(program) = &program {
-            if !matches!(
+            if !(matches!(
                 program.status,
                 AgenticProgramStatus::Open | AgenticProgramStatus::Waiting
-            ) || program.session_id != context.session_id
+            ) || resume_source.is_some())
+                || program.session_id != context.session_id
                 || program.turn_id != context.turn_id
                 || program.root_execution_id.as_deref() != Some(context.execution_id.as_str())
             {
@@ -1542,6 +2020,9 @@ impl ExecutionCommitService {
             stream_id: format!("agentic-program:{program_id}"),
             expected_revision: program.as_ref().map_or(0, |program| program.revision),
         });
+        if let Some(source) = resume_source {
+            sources.push(source);
+        }
         Ok(sources)
     }
 }
@@ -1624,7 +2105,9 @@ mod task_claim_verdict_tests {
         );
         assert!(
             verdict
-                .as_ref().err().map(String::as_str)
+                .as_ref()
+                .err()
+                .map(String::as_str)
                 .is_some_and(|reason| reason.starts_with("claim_execution_graph_mismatch")),
             "{verdict:?}"
         );
@@ -1636,7 +2119,11 @@ mod task_claim_verdict_tests {
     fn the_attempt_identity_stays_strict() {
         for (agent, membership, expected) in [
             ("agent-2", "membership-1", "active_attempt_owner_mismatch"),
-            ("agent-1", "membership-2", "active_attempt_membership_mismatch"),
+            (
+                "agent-1",
+                "membership-2",
+                "active_attempt_membership_mismatch",
+            ),
         ] {
             let verdict = ExecutionCommitService::task_claim_verdict(
                 "task:1",
@@ -1663,7 +2150,11 @@ mod task_claim_verdict_tests {
                 None,
             );
             assert!(
-                verdict.as_ref().err().map(String::as_str).is_some_and(|reason| reason.starts_with(expected)),
+                verdict
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .is_some_and(|reason| reason.starts_with(expected)),
                 "{agent}/{membership}: {verdict:?}"
             );
         }
@@ -1700,7 +2191,9 @@ mod task_claim_verdict_tests {
         );
         assert!(
             verdict
-                .as_ref().err().map(String::as_str)
+                .as_ref()
+                .err()
+                .map(String::as_str)
                 .is_some_and(|reason| reason.starts_with("claim_status_mismatch")),
             "{verdict:?}"
         );
@@ -1735,13 +2228,18 @@ mod task_claim_verdict_tests {
             Some("chatcmpl-tool-claim-1"),
         );
         assert!(
-            verdict.as_ref().err().map(String::as_str).is_some_and(|reason| reason
-                .starts_with("claim_not_yet_durable_in_same_batch")),
+            verdict
+                .as_ref()
+                .err()
+                .map(String::as_str)
+                .is_some_and(|reason| reason.starts_with("claim_not_yet_durable_in_same_batch")),
             "{verdict:?}"
         );
         assert!(
             verdict
-                .as_ref().err().map(String::as_str)
+                .as_ref()
+                .err()
+                .map(String::as_str)
                 .is_some_and(|reason| reason.contains("chatcmpl-tool-claim-1")),
             "{verdict:?}"
         );
@@ -1778,14 +2276,16 @@ mod task_claim_verdict_tests {
         };
         assert!(
             base(AgentAttemptMode::Review, Some(9_999_999_999_999), 1_000)
-                .as_ref().err().map(String::as_str)
+                .as_ref()
+                .err()
+                .map(String::as_str)
                 .is_some_and(|reason| reason.starts_with("active_attempt_mode_mismatch")),
         );
-        assert!(
-            base(AgentAttemptMode::Execute, Some(500), 1_000)
-                .as_ref().err().map(String::as_str)
-                .is_some_and(|reason| reason.starts_with("claim_lease_expired")),
-        );
+        assert!(base(AgentAttemptMode::Execute, Some(500), 1_000)
+            .as_ref()
+            .err()
+            .map(String::as_str)
+            .is_some_and(|reason| reason.starts_with("claim_lease_expired")),);
         assert!(base(AgentAttemptMode::Execute, Some(9_999_999_999_999), 1_000).is_ok());
     }
 
@@ -1887,7 +2387,9 @@ mod task_claim_verdict_tests {
         );
         assert!(
             verdict
-                .as_ref().err().map(String::as_str)
+                .as_ref()
+                .err()
+                .map(String::as_str)
                 .is_some_and(|reason| reason.starts_with("claim_status_mismatch")),
             "{verdict:?}"
         );
@@ -1902,7 +2404,10 @@ mod task_claim_verdict_tests {
         let host = tools::ToolHost::builtin("effect-authority-read-test", workspace.path());
         let input = serde_json::json!({"path":"crates/runtime/src/lib.rs"});
         let effect = host.pin_snapshot().describe_effect("read_file", &input);
-        assert_eq!(effect.effect_kind, harness_contract::tool::ToolEffectKind::Read);
+        assert_eq!(
+            effect.effect_kind,
+            harness_contract::tool::ToolEffectKind::Read
+        );
         let invocation = harness_contract::tool::GovernedToolInvocation {
             origin: None,
             contract_version: crate::governed_tool_plan::GOVERNED_TOOL_PLAN_CONTRACT_VERSION,
@@ -1982,7 +2487,10 @@ mod task_claim_verdict_tests {
         // surface is not part of the builtin catalog, so the shape is built
         // from a real read effect instead of from that tool.
         let mut effect = host.pin_snapshot().describe_effect("read_file", &input);
-        assert_eq!(effect.effect_kind, harness_contract::tool::ToolEffectKind::Read);
+        assert_eq!(
+            effect.effect_kind,
+            harness_contract::tool::ToolEffectKind::Read
+        );
         effect.spawns_process = true;
         assert!(
             effect.spawns_process,
@@ -2054,8 +2562,13 @@ mod task_claim_verdict_tests {
         let workspace = tempfile::tempdir().unwrap();
         let host = tools::ToolHost::builtin("effect-authority-mismatch-test", workspace.path());
         let read_input = serde_json::json!({"path":"crates/runtime/src/lib.rs"});
-        let effect = host.pin_snapshot().describe_effect("read_file", &read_input);
-        assert_eq!(effect.effect_kind, harness_contract::tool::ToolEffectKind::Read);
+        let effect = host
+            .pin_snapshot()
+            .describe_effect("read_file", &read_input);
+        assert_eq!(
+            effect.effect_kind,
+            harness_contract::tool::ToolEffectKind::Read
+        );
         let invocation = harness_contract::tool::GovernedToolInvocation {
             origin: None,
             contract_version: crate::governed_tool_plan::GOVERNED_TOOL_PLAN_CONTRACT_VERSION,
@@ -2101,8 +2614,7 @@ mod task_claim_verdict_tests {
     /// stream). The difference itself is recorded as known (B2).
     #[test]
     fn the_read_only_exemption_declares_the_program_source_only() {
-        let sources =
-            ExecutionCommitService::read_only_exemption_sources("program-1", 7);
+        let sources = ExecutionCommitService::read_only_exemption_sources("program-1", 7);
         assert_eq!(sources.len(), 1, "the exemption declares one source");
         assert_eq!(sources[0].stream_id, "agentic-program:program-1");
         assert_eq!(sources[0].expected_revision, 7);
@@ -2146,7 +2658,10 @@ mod task_claim_verdict_tests {
         let host = tools::ToolHost::builtin("effect-authority-test", workspace.path());
         let input = serde_json::json!({"action":"write","path":"proof.txt","content":"x"});
         let effect = host.pin_snapshot().describe_effect("edit", &input);
-        assert_ne!(effect.effect_kind, harness_contract::tool::ToolEffectKind::Read);
+        assert_ne!(
+            effect.effect_kind,
+            harness_contract::tool::ToolEffectKind::Read
+        );
         let invocation = harness_contract::tool::GovernedToolInvocation {
             origin: None,
             contract_version: crate::governed_tool_plan::GOVERNED_TOOL_PLAN_CONTRACT_VERSION,
@@ -2228,7 +2743,13 @@ mod task_claim_verdict_tests {
             let step = ExecutionCommitService::claim_next_step(&format!("{name} task_ref=task:1"))
                 .unwrap_or_else(|| panic!("{name} has no next step"));
             assert!(step.contains(expected), "{name}: {step}");
-            for internal in ["projection", "generation", "membership_id", "epoch", "lease_expires"] {
+            for internal in [
+                "projection",
+                "generation",
+                "membership_id",
+                "epoch",
+                "lease_expires",
+            ] {
                 assert!(
                     !step.contains(internal),
                     "{name} leaks an internal detail: {step}"
@@ -2250,7 +2771,10 @@ mod task_claim_verdict_tests {
             let host = tools::ToolHost::builtin("effect-authority-mutate-test", workspace.path());
             let input = serde_json::json!({"path":"crates/runtime/src/lib.rs"});
             let mut effect = host.pin_snapshot().describe_effect("read_file", &input);
-            assert_eq!(effect.effect_kind, harness_contract::tool::ToolEffectKind::Read);
+            assert_eq!(
+                effect.effect_kind,
+                harness_contract::tool::ToolEffectKind::Read
+            );
             if mutate == "packages" {
                 effect.mutates_packages = true;
             } else {
@@ -2420,4 +2944,60 @@ mod task_claim_verdict_tests {
         );
     }
 
+    #[test]
+    fn resumed_completion_authority_uses_canonical_root_for_nested_descendants() {
+        use crate::agentic::{AgenticProgramProjection, AgenticProgramStatus};
+        let store = std::sync::Arc::new(crate::RuntimeEventStore::for_test());
+        let service = ExecutionCommitService::new(store.clone());
+        let mut program = AgenticProgramProjection::empty("program", "objective");
+        program.status = AgenticProgramStatus::CompletionRequested;
+        program.session_id = "session".into();
+        program.turn_id = "new-turn".into();
+        program.root_execution_id = Some("root-graph".into());
+
+        // CompletionRequested without a resume binding remains closed.
+        assert!(service
+            .resumed_completion_source(&program, "program", "session", "new-turn",)
+            .unwrap()
+            .is_none());
+
+        crate::agentic::resume::record(
+            &store,
+            &crate::agentic::resume::ProgramResumeBinding {
+                session_id: "session".into(),
+                program_id: "program".into(),
+                objective_id: "objective".into(),
+                from_turn_id: "old-turn".into(),
+                from_root_execution_id: "old-root".into(),
+                from_goal_id: "goal:old-root".into(),
+                turn_id: "new-turn".into(),
+                root_execution_id: "root-graph".into(),
+            },
+        )
+        .unwrap();
+        // A grandchild's immediate parent is `child-graph`, not `root-graph`.
+        // Authority comes from the durable binding and Program root, so every
+        // descendant depth resolves the same canonical root and CAS fence.
+        let source = service
+            .resumed_completion_source(&program, "program", "session", "new-turn")
+            .unwrap()
+            .expect("nested descendant closure authority");
+        assert_eq!(source.stream_id, "agentic-resume:session");
+        assert!(service
+            .resumed_completion_source(&program, "foreign-program", "session", "new-turn",)
+            .unwrap()
+            .is_none());
+        let mut foreign_root = program.clone();
+        foreign_root.root_execution_id = Some("immediate-parent-graph".into());
+        assert!(service
+            .resumed_completion_source(&foreign_root, "program", "session", "new-turn",)
+            .unwrap()
+            .is_none());
+        let mut foreign_turn = program.clone();
+        foreign_turn.turn_id = "other-turn".into();
+        assert!(service
+            .resumed_completion_source(&foreign_turn, "program", "session", "new-turn",)
+            .unwrap()
+            .is_none());
+    }
 }

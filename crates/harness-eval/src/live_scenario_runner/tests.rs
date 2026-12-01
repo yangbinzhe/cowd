@@ -106,7 +106,7 @@ fn u5_fixture_physical_events() -> Vec<Value> {
         RequestedCancellationReference,
     };
     let identity = ProviderPhysicalIdentity {
-            graph_owner: None,
+        graph_owner: None,
         session_id: "session-a".into(),
         turn_id: "turn-a".into(),
         execution_id: "root-a".into(),
@@ -373,20 +373,34 @@ fn k05_session_reader_retries_concurrent_append_without_accepting_bad_page() {
         (path.into(), stable, false, Duration::ZERO),
     ]);
     let runner = u5_fixture_runner(&fixture.url);
-    assert_eq!(runner.read_u5_session_events("session-a", Instant::now() + Duration::from_secs(2)).unwrap(), original);
+    assert_eq!(
+        runner
+            .read_u5_session_events("session-a", Instant::now() + Duration::from_secs(2))
+            .unwrap(),
+        original
+    );
     let requests = fixture.finish();
     assert_eq!(requests.len(), 2);
     assert_eq!(
-        requests.iter().map(|request| request.0.as_str()).collect::<Vec<_>>(),
+        requests
+            .iter()
+            .map(|request| request.0.as_str())
+            .collect::<Vec<_>>(),
         vec![path, path],
         "the raced page must be re-read once at the very same cursor: {requests:?}"
     );
 
     // Persistent mismatch still fails closed within the same three-page cap.
     raced["total"] = json!(1);
-    let mut fixture = U5SingleCaseHttpFixture::start_wire((0..3).map(|_| (path.into(), raced.clone(), false, Duration::ZERO)).collect());
+    let mut fixture = U5SingleCaseHttpFixture::start_wire(
+        (0..3)
+            .map(|_| (path.into(), raced.clone(), false, Duration::ZERO))
+            .collect(),
+    );
     let runner = u5_fixture_runner(&fixture.url);
-    assert!(runner.read_u5_session_events("session-a", Instant::now() + Duration::from_secs(2)).is_err());
+    assert!(runner
+        .read_u5_session_events("session-a", Instant::now() + Duration::from_secs(2))
+        .is_err());
     let requests = fixture.finish();
     assert_eq!(requests.len(), 3);
     assert!(
@@ -692,18 +706,30 @@ fn u5_cancel_summary_preserves_stage_and_fails_closed_on_http_or_deadline() {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0u8; 1024];
         let n = stream.read(&mut request).unwrap();
-        assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET /api/runtime/executions/root-a?detail_scope=summary "));
+        assert!(String::from_utf8_lossy(&request[..n])
+            .starts_with("GET /api/runtime/executions/root-a?detail_scope=summary "));
         stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
         listener.set_nonblocking(true).unwrap();
         thread::sleep(Duration::from_millis(300));
-        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     });
     let runner = u5_fixture_runner(&format!("http://{address}"));
     let id = u5_fixture_id("a");
-    let error = runner.u5_cancel_projection(&id, "after_cancel_post", Instant::now() + Duration::from_secs(3)).unwrap_err();
+    let error = runner
+        .u5_cancel_projection(
+            &id,
+            "after_cancel_post",
+            Instant::now() + Duration::from_secs(3),
+        )
+        .unwrap_err();
     assert!(error.contains("after_cancel_post") && error.contains("503"));
     server.join().unwrap();
-    let error = runner.u5_cancel_projection(&id, "before_cancel_post", Instant::now()).unwrap_err();
+    let error = runner
+        .u5_cancel_projection(&id, "before_cancel_post", Instant::now())
+        .unwrap_err();
     assert!(error.contains("before_cancel_post") && error.contains("deadline"));
 }
 
@@ -790,28 +816,56 @@ fn u5_scoped_pair_runs_both_branches_and_honors_pre_dispatch_deadline() {
 fn u5_cancel_resource_observation_runs_before_slow_actor_reaches_deadline() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let serial_deadline = Instant::now() + Duration::from_millis(25);
-    let serial_outcome = || U5ActorOutcome { report: json!({"status":"fixture-only"}), cancellation: None };
-    let _ = u5_parallel(serial_deadline, || {
-        thread::sleep(serial_deadline.saturating_duration_since(Instant::now()));
-        serial_outcome()
-    }, serial_outcome);
-    assert!(Instant::now() >= serial_deadline, "the original post-join reader has no IO budget");
+    let serial_outcome = || U5ActorOutcome {
+        report: json!({"status":"fixture-only"}),
+        cancellation: None,
+    };
+    let _ = u5_parallel(
+        serial_deadline,
+        || {
+            thread::sleep(serial_deadline.saturating_duration_since(Instant::now()));
+            serial_outcome()
+        },
+        serial_outcome,
+    );
+    assert!(
+        Instant::now() >= serial_deadline,
+        "the original post-join reader has no IO budget"
+    );
     let observed = AtomicBool::new(false);
     let deadline = Instant::now() + Duration::from_millis(300);
-    let outcome = || U5ActorOutcome { report: json!({"status":"fixture-only"}), cancellation: None };
-    let (a, b, evidence) = u5_parallel_with_observer(deadline, |opened| {
-        opened.send(()).unwrap();
-        while !observed.load(Ordering::SeqCst) && Instant::now() < deadline { thread::yield_now(); }
-        assert!(observed.load(Ordering::SeqCst), "observer must run while A is in flight");
-        outcome()
-    }, outcome, || {
-        observed.store(true, Ordering::SeqCst);
-        Ok("original-resource-prefix")
-    });
+    let outcome = || U5ActorOutcome {
+        report: json!({"status":"fixture-only"}),
+        cancellation: None,
+    };
+    let (a, b, evidence) = u5_parallel_with_observer(
+        deadline,
+        |opened| {
+            opened.send(()).unwrap();
+            while !observed.load(Ordering::SeqCst) && Instant::now() < deadline {
+                thread::yield_now();
+            }
+            assert!(
+                observed.load(Ordering::SeqCst),
+                "observer must run while A is in flight"
+            );
+            outcome()
+        },
+        outcome,
+        || {
+            observed.store(true, Ordering::SeqCst);
+            Ok("original-resource-prefix")
+        },
+    );
     assert_eq!(a.report["status"], "fixture-only");
     assert_eq!(b.report["status"], "fixture-only");
     assert_eq!(evidence.unwrap(), "original-resource-prefix");
-    let (_, _, missing) = u5_parallel_with_observer(Instant::now() + Duration::from_secs(1), |_opened| outcome(), outcome, || Ok("forbidden"));
+    let (_, _, missing) = u5_parallel_with_observer(
+        Instant::now() + Duration::from_secs(1),
+        |_opened| outcome(),
+        outcome,
+        || Ok("forbidden"),
+    );
     assert!(missing.unwrap_err().contains("physical start unavailable"));
 }
 
@@ -977,7 +1031,8 @@ fn u5_resource_reader_real_manager_writer_store_selected_witnesses_and_symmetric
                 let records = services
                     .event_reader()
                     .session_timeline_events(session, None, 100)
-                    .unwrap().events;
+                    .unwrap()
+                    .events;
                 assert!(!records.is_empty());
                 assert!(records.iter().all(|r| r
                     .refs
@@ -1019,7 +1074,10 @@ fn u5_resource_reader_real_manager_writer_store_selected_witnesses_and_symmetric
         let requests = fixture.finish();
         assert_eq!(requests.len(), 2);
         assert_eq!(
-            requests.iter().map(|request| request.0.as_str()).collect::<Vec<_>>(),
+            requests
+                .iter()
+                .map(|request| request.0.as_str())
+                .collect::<Vec<_>>(),
             sessions
                 .iter()
                 .map(|session| u5_resource_path(session, None, 100))
@@ -1350,7 +1408,10 @@ fn u5_resource_reader_shared_budgets_streaming_and_deadlines() {
         // transport error it is, never as a laundered budget verdict or a success.
         let mut fixture = if fault == "transport-abort" {
             U5SingleCaseHttpFixture::start_status(
-                script.into_iter().map(|(p, v, u, d)| (p, v, u, d, 1)).collect(),
+                script
+                    .into_iter()
+                    .map(|(p, v, u, d)| (p, v, u, d, 1))
+                    .collect(),
             )
         } else {
             U5SingleCaseHttpFixture::start_wire(script)
@@ -1382,11 +1443,13 @@ fn u5_resource_reader_shared_budgets_streaming_and_deadlines() {
             "events" => {
                 assert_eq!(requests.len(), 6);
                 assert!(
-                    requests.iter().all(|request| sessions.iter().any(|session| request
-                        .0
-                        .starts_with(&format!(
-                            "GET /api/runtime/timeline?session_id={session}&"
-                        )))),
+                    requests
+                        .iter()
+                        .all(
+                            |request| sessions.iter().any(|session| request.0.starts_with(
+                                &format!("GET /api/runtime/timeline?session_id={session}&")
+                            ))
+                        ),
                     "every request must read one of the two session timelines: {requests:?}"
                 );
                 assert!(error.contains("event budget"), "{error}");
@@ -1398,11 +1461,13 @@ fn u5_resource_reader_shared_budgets_streaming_and_deadlines() {
                     "no seventh HTTP after 512 events: {fault}"
                 );
                 assert!(
-                    requests.iter().all(|request| sessions.iter().any(|session| request
-                        .0
-                        .starts_with(&format!(
-                            "GET /api/runtime/timeline?session_id={session}&"
-                        )))),
+                    requests
+                        .iter()
+                        .all(
+                            |request| sessions.iter().any(|session| request.0.starts_with(
+                                &format!("GET /api/runtime/timeline?session_id={session}&")
+                            ))
+                        ),
                     "every request must read one of the two session timelines: {requests:?}"
                 );
                 assert!(error.contains("before IO"), "{error}");
@@ -1414,10 +1479,11 @@ fn u5_resource_reader_shared_budgets_streaming_and_deadlines() {
                     .map(|request| request.0.as_str())
                     .collect::<Vec<_>>();
                 assert!(
-                    request_lines.iter().all(|request| sessions.iter().any(|session| request
-                        .starts_with(&format!(
-                            "GET /api/runtime/timeline?session_id={session}&"
-                        )))),
+                    request_lines
+                        .iter()
+                        .all(|request| sessions.iter().any(|session| request.starts_with(
+                            &format!("GET /api/runtime/timeline?session_id={session}&")
+                        ))),
                     "every request must read one of the two session timelines: {request_lines:?}"
                 );
                 let mut distinct = request_lines.clone();
@@ -1734,8 +1800,14 @@ fn u5_event_first_observation_case(case: &str) -> Result<(Value, U5CancelContext
             if case == "permission" { 403 } else { 200 },
         ));
     }
-    let before_graph_failure =
-        ["deadline", "permission", "wrong-page", "event-budget", "count-lies"].contains(&case);
+    let before_graph_failure = [
+        "deadline",
+        "permission",
+        "wrong-page",
+        "event-budget",
+        "count-lies",
+    ]
+    .contains(&case);
     let selected_failure = [
         "selected-404",
         "selected-invariant",
@@ -2460,9 +2532,15 @@ fn autonomous_deepseek_template_is_frozen_and_complete() {
         "the frozen template must not contain the scaled-down wording"
     );
     let spec = autonomous_deepseek_spec().expect("autonomous collaboration spec");
-    assert!(matches!(spec.acceptance, LiveAcceptance::AutonomousCollaboration {
-        minimum_teams: 1.., minimum_agents: 1.., minimum_tasks: 1.., ..
-    }));
+    assert!(matches!(
+        spec.acceptance,
+        LiveAcceptance::AutonomousCollaboration {
+            minimum_teams: 1..,
+            minimum_agents: 1..,
+            minimum_tasks: 1..,
+            ..
+        }
+    ));
 }
 
 fn agentic_program_projection(
@@ -2810,7 +2888,10 @@ fn finalized_failure_requires_same_turn_fence_and_terminal_decision() {
             "turn_id":"turn","terminal_class":"failed"
         }}}]
     });
-    assert_eq!(finalized_non_success_terminal_ref(&projection, "root", "session", "turn").as_deref(), Some("turn-terminal:request"));
+    assert_eq!(
+        finalized_non_success_terminal_ref(&projection, "root", "session", "turn").as_deref(),
+        Some("turn-terminal:request")
+    );
     for (pointer, replacement) in [
         ("/live/status", json!("finalizing")),
         ("/live/turn_id", json!("other-turn")),
@@ -2818,12 +2899,18 @@ fn finalized_failure_requires_same_turn_fence_and_terminal_decision() {
         ("/terminal_axes/outcome/terminal_fence", json!("")),
         ("/terminal_axes/outcome/outcome", json!("satisfied")),
         ("/terminal_presentation/state", json!("pending")),
-        ("/outcomes/0/payload/value/execution_id", json!("turn:other")),
+        (
+            "/outcomes/0/payload/value/execution_id",
+            json!("turn:other"),
+        ),
         ("/graph/nodes/0/status", json!("running")),
     ] {
         let mut changed = projection.clone();
         *changed.pointer_mut(pointer).unwrap() = replacement;
-        assert!(finalized_non_success_terminal_ref(&changed, "root", "session", "turn").is_none(), "{pointer}");
+        assert!(
+            finalized_non_success_terminal_ref(&changed, "root", "session", "turn").is_none(),
+            "{pointer}"
+        );
     }
 }
 
@@ -2843,49 +2930,111 @@ fn root_terminal_reports_terminal_failure_without_synthesis() {
 #[test]
 fn r685_original_runtime_prefix_advances_through_harness_without_forging_terminal() {
     u5_local_job(async {
-    use harness_contract::execution_graph::{ExecutionGraph, ExecutionGraphCommand, ExecutionGraphLineage};
-    use harness_contract::projection::{ProjectionDetailScope, ProjectionQueryContext};
-    let services = runtime::RuntimeServices::in_memory().unwrap();
-    let mut graph = ExecutionGraph::new("r685 bounded original history");
-    graph.lineage = Some(ExecutionGraphLineage { session_id:"r685-session".into(), turn_id:"r685-turn".into(), root_task_id:"r685-task".into(), task_id:"r685-task".into(), generation:1 });
-    graph = services.commit_service().register_graph(graph).unwrap().graph;
-    for _ in 0..700 {
-        graph = services.commit_service().apply_command(&graph, &ExecutionGraphCommand::Start { expected_revision: graph.revision }).unwrap().graph;
-    }
-    eprintln!("r685 graph_revision={}", graph.revision);
-    let context = ProjectionQueryContext { principal:"r685-reader".into(), workspace_id:services.workspace_key().into(), session_scopes:vec!["r685-session".into()], mission_scopes:vec![], visibility_grants:vec![], detail_scope:ProjectionDetailScope::Summary, authorization_revision:1 };
-    let mut observer = crate::live_scenario_observer::LiveScenarioObserver::default();
-    let mut expected_cut = None;
-    let mut expected_fence = None;
-    let mut previous = None;
-    let mut incomplete_count = 0;
-    let mut complete = false;
-    for round in 0..32 {
-        let projection = runtime::execution_projection::snapshot(&services, &graph.id, &context).await.unwrap();
-        let raw = serde_json::to_value(&projection).unwrap();
-        let cut = projection.cursor;
-        eprintln!("r685 round={round} cut={cut} id={} health={:?} progress={}", graph.id, raw["health"].as_array().unwrap().iter().map(|h| (&h["id"],&h["kind"],&h["status"],&h["detail"])).collect::<Vec<_>>(), root_history_progress(&raw, &graph.id).is_some());
-        assert_eq!(*expected_cut.get_or_insert(cut), cut);
-        if let Some(progress) = root_history_progress(&raw, &graph.id) {
-            incomplete_count += 1;
-            let fence = progress.source_fence_identity.clone();
-            assert_eq!(expected_fence.get_or_insert(fence.clone()), &fence);
-            assert_eq!(progress.target_cursor, cut);
-            let position = progress.position;
-            eprintln!("r690 round={round} target={} position={position:?} verified={} committed={}", progress.target_cursor, progress.verified_through, progress.new_prefix_committed);
-            assert!(previous.is_none_or(|old| position >= Some(old)));
-            previous = position;
-            assert_eq!(raw["terminal_axes"]["execution"]["coverage_complete"], false);
-            assert_eq!(raw["terminal_axes"]["execution"]["phase"], "unknown");
-            assert_eq!(raw["terminal_axes"]["execution"]["settlement"], "unknown");
-            let summary = json!({"execution_id":graph.id,"terminal_state":"pending","live_status":"calling_model","history_progress":progress});
-            observer.observe_root("/execution", &Ok(summary), Some("constant-graph"), None, round);
-        } else { complete = true; break; }
-    }
-    assert!(incomplete_count >= 2 && complete, "must observe actual prefix continuation and completion: incomplete={incomplete_count} complete={complete}");
-    assert!(observer.progress_observations() > 0, "same-source committed prefix advancement must reach observer");
-    services.shutdown_execution().await;
-    services.shutdown_maintenance().await;
+        use harness_contract::execution_graph::{
+            ExecutionGraph, ExecutionGraphCommand, ExecutionGraphLineage,
+        };
+        use harness_contract::projection::{ProjectionDetailScope, ProjectionQueryContext};
+        let services = runtime::RuntimeServices::in_memory().unwrap();
+        let mut graph = ExecutionGraph::new("r685 bounded original history");
+        graph.lineage = Some(ExecutionGraphLineage {
+            session_id: "r685-session".into(),
+            turn_id: "r685-turn".into(),
+            root_task_id: "r685-task".into(),
+            task_id: "r685-task".into(),
+            generation: 1,
+        });
+        graph = services
+            .commit_service()
+            .register_graph(graph)
+            .unwrap()
+            .graph;
+        for _ in 0..700 {
+            graph = services
+                .commit_service()
+                .apply_command(
+                    &graph,
+                    &ExecutionGraphCommand::Start {
+                        expected_revision: graph.revision,
+                    },
+                )
+                .unwrap()
+                .graph;
+        }
+        eprintln!("r685 graph_revision={}", graph.revision);
+        let context = ProjectionQueryContext {
+            principal: "r685-reader".into(),
+            workspace_id: services.workspace_key().into(),
+            session_scopes: vec!["r685-session".into()],
+            mission_scopes: vec![],
+            visibility_grants: vec![],
+            detail_scope: ProjectionDetailScope::Summary,
+            authorization_revision: 1,
+        };
+        let mut observer = crate::live_scenario_observer::LiveScenarioObserver::default();
+        let mut expected_cut = None;
+        let mut expected_fence = None;
+        let mut previous = None;
+        let mut incomplete_count = 0;
+        let mut complete = false;
+        for round in 0..32 {
+            let projection =
+                runtime::execution_projection::snapshot(&services, &graph.id, &context)
+                    .await
+                    .unwrap();
+            let raw = serde_json::to_value(&projection).unwrap();
+            let cut = projection.cursor;
+            eprintln!(
+                "r685 round={round} cut={cut} id={} health={:?} progress={}",
+                graph.id,
+                raw["health"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|h| (&h["id"], &h["kind"], &h["status"], &h["detail"]))
+                    .collect::<Vec<_>>(),
+                root_history_progress(&raw, &graph.id).is_some()
+            );
+            assert_eq!(*expected_cut.get_or_insert(cut), cut);
+            if let Some(progress) = root_history_progress(&raw, &graph.id) {
+                incomplete_count += 1;
+                let fence = progress.source_fence_identity.clone();
+                assert_eq!(expected_fence.get_or_insert(fence.clone()), &fence);
+                assert_eq!(progress.target_cursor, cut);
+                let position = progress.position;
+                eprintln!(
+                    "r690 round={round} target={} position={position:?} verified={} committed={}",
+                    progress.target_cursor,
+                    progress.verified_through,
+                    progress.new_prefix_committed
+                );
+                assert!(previous.is_none_or(|old| position >= Some(old)));
+                previous = position;
+                assert_eq!(
+                    raw["terminal_axes"]["execution"]["coverage_complete"],
+                    false
+                );
+                assert_eq!(raw["terminal_axes"]["execution"]["phase"], "unknown");
+                assert_eq!(raw["terminal_axes"]["execution"]["settlement"], "unknown");
+                let summary = json!({"execution_id":graph.id,"terminal_state":"pending","live_status":"calling_model","history_progress":progress});
+                observer.observe_root(
+                    "/execution",
+                    &Ok(summary),
+                    Some("constant-graph"),
+                    None,
+                    round,
+                );
+            } else {
+                complete = true;
+                break;
+            }
+        }
+        assert!(incomplete_count >= 2 && complete, "must observe actual prefix continuation and completion: incomplete={incomplete_count} complete={complete}");
+        assert!(
+            observer.progress_observations() > 0,
+            "same-source committed prefix advancement must reach observer"
+        );
+        services.shutdown_execution().await;
+        services.shutdown_maintenance().await;
     });
 }
 
@@ -2949,9 +3098,17 @@ fn semantic_live_revision_renews_inactivity_but_unchanged_polls_do_not() {
     assert!(!observe(&mut observer, 1, 0));
     assert!(observe(&mut observer, 2, 80_000));
     assert!(!observe(&mut observer, 2, 150_000));
-    assert!(!timeout.should_abort_for_inactivity(Duration::from_secs(150), Duration::from_millis(observer.since_last_progress_ms(150_000)), observer.progress_observations() as usize));
+    assert!(!timeout.should_abort_for_inactivity(
+        Duration::from_secs(150),
+        Duration::from_millis(observer.since_last_progress_ms(150_000)),
+        observer.progress_observations() as usize
+    ));
     assert!(!observe(&mut observer, 2, 155_000));
-    assert!(timeout.should_abort_for_inactivity(Duration::from_secs(155), Duration::from_millis(observer.since_last_progress_ms(155_000)), observer.progress_observations() as usize));
+    assert!(timeout.should_abort_for_inactivity(
+        Duration::from_secs(155),
+        Duration::from_millis(observer.since_last_progress_ms(155_000)),
+        observer.progress_observations() as usize
+    ));
     assert!(timeout.should_abort_for_absolute_wait(Duration::from_secs(600)));
 }
 
@@ -3236,16 +3393,23 @@ fn complete_source_receipt_gate_requires_attested_exact_content_for_every_target
         .enumerate()
         .map(|(index, path)| receipt(path, index as u64 + 1))
         .collect::<Vec<_>>();
-    let expected: BTreeSet<String> = LARGE_SCALE_SOURCE_PATHS.iter().map(|path| (*path).to_string()).collect();
+    let expected: BTreeSet<String> = LARGE_SCALE_SOURCE_PATHS
+        .iter()
+        .map(|path| (*path).to_string())
+        .collect();
     assert_eq!(
         expected.len(),
         LARGE_SCALE_SOURCE_PATHS.len(),
         "the frozen source path list must not repeat a path"
     );
     assert!(!expected.is_empty());
-    assert_eq!(complete_exact_source_receipt_paths(
-        &json!({"observed_acceptance": {"observed_evidence": complete}}), &[],
-    ), expected);
+    assert_eq!(
+        complete_exact_source_receipt_paths(
+            &json!({"observed_acceptance": {"observed_evidence": complete}}),
+            &[],
+        ),
+        expected
+    );
 
     let (last, earlier) = LARGE_SCALE_SOURCE_PATHS.split_last().expect("source paths");
     let mut incomplete = earlier
@@ -3260,7 +3424,10 @@ fn complete_source_receipt_gate_requires_attested_exact_content_for_every_target
         &json!({"observed_acceptance": {"observed_evidence": incomplete}}),
         &[],
     );
-    assert_eq!(observed, earlier.iter().map(|path| (*path).to_string()).collect());
+    assert_eq!(
+        observed,
+        earlier.iter().map(|path| (*path).to_string()).collect()
+    );
     assert!(!observed.contains(*last));
 }
 
@@ -3582,11 +3749,15 @@ fn typed_read_timeline_fixture() -> Value {
     page.reads[0].path = expected.clone();
     page.reads[0].scope.target = Some("Cargo.toml".into());
     page.reads[0].step.execution_id = Some("root".into());
-    if let harness_contract::projection::ReadEvidenceRecipient::Root { binding } = &mut page.reads[0].recipient {
+    if let harness_contract::projection::ReadEvidenceRecipient::Root { binding } =
+        &mut page.reads[0].recipient
+    {
         binding.root_execution_id = "root".into();
     }
     let mut evidence = crate::facet_gate::ReadEvidencePages::new(
-        "root", "session", "turn",
+        "root",
+        "session",
+        "turn",
         BTreeMap::from([("Cargo.toml".to_string(), expected)]),
     );
     evidence.accept(page).unwrap();
@@ -3604,12 +3775,23 @@ fn tool_acceptance_requires_completed_runtime_receipt_and_succeeded_outcome() {
         None,
         "root",
     );
-    assert!(!preview_only.passed, "completed input preview is not delivered content");
+    assert!(
+        !preview_only.passed,
+        "completed input preview is not delivered content"
+    );
 
     let result = tool_acceptance().evaluate(
-        "Cargo.toml version 0.9.712", &typed_read_timeline_fixture(), &[], None, "root",
+        "Cargo.toml version 0.9.712",
+        &typed_read_timeline_fixture(),
+        &[],
+        None,
+        "root",
     );
-    assert!(result.passed, "typed read plus real root success: {:?}", result.checks);
+    assert!(
+        result.passed,
+        "typed read plus real root success: {:?}",
+        result.checks
+    );
     for fault in ["target", "grade", "cut", "omitted"] {
         let mut timeline = typed_read_timeline_fixture();
         let page = &mut timeline["read_evidence"]["pages"][0];
@@ -3620,7 +3802,12 @@ fn tool_acceptance_requires_completed_runtime_receipt_and_succeeded_outcome() {
             "omitted" => page["reads"][0]["body_delivered"] = json!(false),
             _ => unreachable!(),
         }
-        assert!(!tool_acceptance().evaluate("Cargo.toml", &timeline, &[], None, "root").passed, "{fault}");
+        assert!(
+            !tool_acceptance()
+                .evaluate("Cargo.toml", &timeline, &[], None, "root")
+                .passed,
+            "{fault}"
+        );
     }
 
     let result = tool_acceptance().evaluate(
@@ -3707,13 +3894,7 @@ fn partial_failed_or_missing_root_outcome_fails_closed() {
 
     let mut no_root = typed_read_timeline_fixture();
     no_root["events"] = json!([]);
-    let missing = tool_acceptance().evaluate(
-        "Cargo.toml",
-        &no_root,
-        &[],
-        None,
-        "root",
-    );
+    let missing = tool_acceptance().evaluate("Cargo.toml", &no_root, &[], None, "root");
     assert!(!missing.passed);
 }
 
@@ -3731,8 +3912,14 @@ fn scenario_metrics_sum_only_canonical_token_usage_records() {
                 "active_tokens_per_second": 56.0
             }
         },
-        "tool_summary": {"count": 2},
-        "team_session": {"runtime_run_count": 2}
+        "events": [
+            {"kind":"model.step_bound","payload":{"identity":{"step_id":"step-1"},"provider_attempt":{"attempt_id":"attempt-1"}}},
+            {"kind":"model.step_bound","payload":{"identity":{"step_id":"step-2"},"provider_attempt":{"attempt_id":"attempt-2"}}},
+            {"kind":"tool.invocation.started","payload":{"invocation_id":"tool-1","tool_name":"read_file","input_hash":"a"}},
+            {"kind":"tool.invocation.completed","payload":{"invocation_id":"tool-1","tool_name":"read_file","input_hash":"a","runtime_raw_content_v1":{"sha256":"content-1"}}},
+            {"kind":"tool.invocation.started","payload":{"invocation_id":"tool-2","tool_name":"read_file","input_hash":"b"}},
+            {"kind":"tool.invocation.failed","payload":{"invocation_id":"tool-2","tool_name":"read_file","input_hash":"b"}}
+        ]
     });
     let metrics = scenario_metrics(
         &timeline,
@@ -3749,7 +3936,9 @@ fn scenario_metrics_sum_only_canonical_token_usage_records() {
     assert_eq!(metrics["total_tokens"], 42);
     assert_eq!(metrics["token_usage_records"], 2);
     assert_eq!(metrics["tool_calls"], 2);
-    assert_eq!(metrics["model_rounds"], 2);
+    assert_eq!(metrics["completed"], 1);
+    assert_eq!(metrics["failed"], 1);
+    assert_eq!(metrics["provider_rounds"], 2);
     assert_eq!(metrics["first_token_latency_ms"], 125);
     assert_eq!(metrics["wall_tokens_per_second"], 42.5);
 }
@@ -3807,7 +3996,7 @@ fn scenario_metrics_prefer_unique_provider_attempt_outcomes_and_exact_prefix_evi
     assert_eq!(metrics["input_tokens"], 110);
     assert_eq!(metrics["cache_read_input_tokens"], 90);
     assert_eq!(metrics["provider_attempt_count"], 2);
-    assert_eq!(metrics["provider_attempt_usage_unknown_count"], 0);
+    assert_eq!(metrics["usage_unknown_attempts"], 0);
     assert_eq!(
         metrics["provider_attempt_cache_dimensions_unknown_count"],
         0
@@ -3837,13 +4026,59 @@ fn scenario_metrics_count_packed_attempt_without_outcome_as_usage_unknown() {
     let metrics = scenario_metrics(&timeline, &[], None, Duration::from_secs(1));
 
     assert_eq!(metrics["provider_attempt_count"], 1);
-    assert_eq!(metrics["provider_attempt_usage_unknown_count"], 1);
+    assert_eq!(metrics["usage_unknown_attempts"], 1);
     assert_eq!(
         metrics["provider_attempt_cache_dimensions_unknown_count"],
         1
     );
     assert_eq!(metrics["usage_unknown_attempts"], 1);
     assert_eq!(metrics["provider_usage_records"], 0);
+}
+
+#[test]
+fn metrics_schema_uses_exclusive_lifecycle_and_physical_efficiency_evidence() {
+    let timeline = json!({"events":[
+        {"kind":"model.step_bound","event_id":"bound-1","payload":{"identity":{"step_id":"step-1"},"provider_attempt":{"attempt_id":"attempt-1"}}},
+        {"kind":"model.step_bound","event_id":"bound-replay","payload":{"identity":{"step_id":"step-1"},"provider_attempt":{"attempt_id":"attempt-1"}}},
+        {"kind":"model_items","payload":{"item_id":"item-1","kind":"tool_call"}},
+        {"kind":"model_items","payload":{"item_id":"item-2","kind":"text"}},
+        {"kind":"model_items","payload":{"item_id":"item-1","kind":"tool_call"}},
+        {"kind":"context.provider_request_packed","created_at_ms":100,"payload":{"request_id":"request-1","model_visible_prompt_bytes":100,"prompt_composition":{"tool_array_bytes":20}}},
+        {"kind":"context.provider_attempt_outcome","created_at_ms":150,"payload":{"request_id":"request-1","usage_status":"known","cache_dimensions_status":"known","terminal_status":"completed","usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}},
+        {"kind":"tool.invocation.started","payload":{"invocation_id":"a","tool_name":"read_file","input_hash":"same","started_at_ms":10}},
+        {"kind":"tool.invocation.completed","payload":{"invocation_id":"a","tool_name":"read_file","input_hash":"same","started_at_ms":10,"ended_at_ms":30,"runtime_raw_content_v1":{"sha256":"content"}}},
+        {"kind":"tool.invocation.started","payload":{"invocation_id":"b","tool_name":"read_file","input_hash":"same","started_at_ms":20}},
+        {"kind":"tool.invocation.completed","payload":{"invocation_id":"b","tool_name":"read_file","input_hash":"same","started_at_ms":20,"ended_at_ms":40,"runtime_raw_content_v1":{"sha256":"content"}}},
+        {"kind":"tool.invocation.started","payload":{"invocation_id":"c","tool_name":"read_file","input_hash":"other","started_at_ms":50}},
+        {"kind":"tool.invocation.failed","payload":{"invocation_id":"c","tool_name":"read_file","input_hash":"other","started_at_ms":50,"ended_at_ms":60}},
+        {"kind":"tool.call.rejected_before_dispatch","payload":{"invocation_id":"d","tool_call_id":"d"}},
+        {"kind":"tool.invocation.refused","payload":{"invocation_id":"e","tool_call_id":"e"}},
+        {"kind":"tool.invocation.started","payload":{"invocation_id":"f","tool_call_id":"f","started_at_ms":70}},
+        {"kind":"context.model_input_observed","payload":{"acquisition":{"origin":{"call_id":"a"}}}},
+        {"kind":"context.model_input_observed","payload":{"acquisition":{"origin":{"call_id":"a"}}}},
+        {"kind":"context.model_input_observed","payload":{"acquisition":{"origin":{"call_id":"b"}}}},
+        {"kind":"context.model_input_observed","payload":{"acquisition":{"origin":{"call_id":"b"}}}}
+    ]});
+    let metrics = scenario_metrics(&timeline, &[], None, Duration::from_secs(1));
+    assert_eq!(metrics["metrics_schema_revision"], 1);
+    assert_eq!(metrics["provider_rounds"], 1);
+    assert_eq!(metrics["model_items"], 2);
+    assert_eq!(metrics["started"], 1);
+    assert_eq!(metrics["completed"], 2);
+    assert_eq!(metrics["failed"], 1);
+    assert_eq!(metrics["rejected_before_dispatch"], 1);
+    assert_eq!(metrics["refused"], 1);
+    assert_eq!(metrics["tool_calls"], 6);
+    assert_eq!(metrics["duplicate_input_calls"], 1);
+    assert_eq!(metrics["duplicate_content_acquisitions"], 1);
+    assert_eq!(metrics["content_acquisitions"], 2);
+    assert_eq!(metrics["model_observations"], 4);
+    assert_eq!(metrics["observation_per_acquisition"], 2.0);
+    assert_eq!(metrics["physical_tool_overlap_ms"], 10);
+    assert_eq!(metrics["provider_wait_ms"], 50);
+    assert_eq!(metrics["provider_wait_samples"], 1);
+    assert_eq!(metrics["prompt_bytes"], 100);
+    assert_eq!(metrics["schema_bytes"], 20);
 }
 
 #[test]
@@ -3863,17 +4098,17 @@ fn known_usage_stamp_cannot_fill_missing_or_malformed_token_dimensions() {
         assert_eq!(metrics["provider_usage_records"], 0);
         assert_eq!(metrics["usage_unknown_attempts"], 1);
     }
-    let timeline = json!({"events":[{
-        "kind":"context.provider_attempt_outcome",
-        "payload":{"request_id":"zero","usage_status":"known","cache_dimensions_status":"known","terminal_status":"completed","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}
-    }]});
+    let timeline = json!({"events":[
+        {"kind":"model.step_bound","payload":{"identity":{"step_id":"zero-step"}}},
+        {"kind":"context.provider_attempt_outcome","payload":{"request_id":"zero","usage_status":"known","cache_dimensions_status":"known","terminal_status":"completed","usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
+    ]});
     let metrics = scenario_metrics(&timeline, &[], None, Duration::from_secs(1));
     assert_eq!(metrics["provider_usage_records"], 1);
     assert_eq!(metrics["usage_unknown_attempts"], 0);
     assert_eq!(crate::report::complete_metric_tokens(&metrics), Some(0));
     for value in [Value::Null, json!("0")] {
         let mut partial = timeline.clone();
-        partial["events"][0]["payload"]["usage"]["cache_read_input_tokens"] = value;
+        partial["events"][1]["payload"]["usage"]["cache_read_input_tokens"] = value;
         let metrics = scenario_metrics(&partial, &[], None, Duration::from_secs(1));
         assert_eq!(metrics["provider_usage_records"], 1);
         assert_eq!(
@@ -3883,7 +4118,7 @@ fn known_usage_stamp_cannot_fill_missing_or_malformed_token_dimensions() {
         assert_eq!(crate::report::complete_metric_tokens(&metrics), None);
     }
     let mut unknown_cache = timeline.clone();
-    unknown_cache["events"][0]["payload"]["cache_dimensions_status"] = json!("unknown");
+    unknown_cache["events"][1]["payload"]["cache_dimensions_status"] = json!("unknown");
     let metrics = scenario_metrics(&unknown_cache, &[], None, Duration::from_secs(1));
     assert_eq!(crate::report::complete_metric_tokens(&metrics), None);
 }
@@ -3925,7 +4160,7 @@ fn scenario_metrics_do_not_treat_missing_cache_fields_as_known_zero() {
     });
     let metrics = scenario_metrics(&timeline, &[], None, Duration::from_secs(1));
 
-    assert_eq!(metrics["provider_attempt_usage_unknown_count"], 0);
+    assert_eq!(metrics["usage_unknown_attempts"], 0);
     assert_eq!(
         metrics["provider_attempt_cache_dimensions_unknown_count"],
         1
@@ -3955,7 +4190,11 @@ fn scenario_metrics_aggregate_deduplicated_root_and_child_graph_usage() {
         }
     });
     let metrics = scenario_metrics(
-        &json!({"token_speed": {"token_usage": []}}),
+        &json!({"token_speed": {"token_usage": []}, "events": [
+            {"kind":"model.step_bound","payload":{"identity":{"step_id":"step-1"}}},
+            {"kind":"model.step_bound","payload":{"identity":{"step_id":"step-2"}}},
+            {"kind":"tool.invocation.completed","payload":{"invocation_id":"tool-1","tool_name":"read_file","input_hash":"a"}}
+        ]}),
         &[root.clone(), child, root],
         None,
         Duration::from_secs(2),
@@ -3967,8 +4206,8 @@ fn scenario_metrics_aggregate_deduplicated_root_and_child_graph_usage() {
     assert_eq!(metrics["cache_read_input_tokens"], 4);
     assert_eq!(metrics["cache_tokens"], 7);
     assert_eq!(metrics["tool_calls"], 1);
-    assert_eq!(metrics["model_rounds"], 2);
-    assert_eq!(metrics["token_usage_records"], 3);
+    assert_eq!(metrics["provider_rounds"], 2);
+    assert_eq!(metrics["token_usage_records"], 2);
     assert_eq!(metrics["effective_models"], json!(["deepseek-v4-flash"]));
 }
 
@@ -3995,7 +4234,7 @@ fn live_metric_summary_uses_observed_scenario_values() {
             "output_tokens": 2,
             "cache_tokens": 3,
             "total_tokens": 15,
-            "model_rounds": 1,
+            "provider_rounds": 1,
             "tool_calls": 0,
             "agent_count": 0,
             "team_count": 0,
@@ -4007,7 +4246,7 @@ fn live_metric_summary_uses_observed_scenario_values() {
             "output_tokens": 5,
             "cache_tokens": 0,
             "total_tokens": 25,
-            "model_rounds": 2,
+            "provider_rounds": 2,
             "tool_calls": 3,
             "agent_count": 4,
             "team_count": 1,
@@ -4017,7 +4256,7 @@ fn live_metric_summary_uses_observed_scenario_values() {
     ]);
 
     assert_eq!(metrics["total_tokens"], 40);
-    assert_eq!(metrics["model_rounds"], 3);
+    assert_eq!(metrics["provider_rounds"], 3);
     assert_eq!(metrics["tool_calls"], 3);
     assert_eq!(metrics["max_agent_count"], 4);
     assert_eq!(metrics["max_team_count"], 1);
@@ -4147,6 +4386,10 @@ fn provider_attempt_diagnostics(attempts: usize) -> Value {
             "payload": {"request_id": request_id, "model": "step-3.7-flash"}
         }));
         events.push(json!({
+            "kind": "model.step_bound",
+            "payload": {"identity":{"step_id":format!("step-{index}")},"provider_attempt":{"attempt_id":format!("attempt-{index}")}}
+        }));
+        events.push(json!({
             "kind": "context.provider_attempt_outcome",
             "payload": {
                 "request_id": request_id,
@@ -4168,7 +4411,7 @@ fn provider_attempt_diagnostics(attempts: usize) -> Value {
 /// A failed scenario spent its provider budget before it failed, so it must report
 /// the same metrics a passing scenario reports. Omitting them is what made the
 /// provider-round gate read zero exactly when it was supposed to check the claim:
-/// both of its sources sum `metrics.model_rounds` per scenario.
+/// both of its sources sum `metrics.provider_rounds` per scenario.
 #[test]
 fn a_failed_scenario_still_reports_its_provider_rounds() {
     let attempts = 3;
@@ -4187,9 +4430,9 @@ fn a_failed_scenario_still_reports_its_provider_rounds() {
         .get("metrics")
         .expect("a failed scenario has metrics");
     assert_eq!(
-        metrics.get("model_rounds").and_then(Value::as_u64),
+        metrics.get("provider_rounds").and_then(Value::as_u64),
         Some(attempts as u64),
-        "one model round per completed provider attempt, counted for a failed scenario too"
+        "one round per canonical bound attempt, counted for a failed scenario too"
     );
     assert_eq!(
         metrics
@@ -4724,13 +4967,20 @@ fn u7_absence_report_labels_an_unreadable_receipt_set_as_unevaluable() {
         "s",
         "lookup",
     );
-    assert_eq!(observed, Some(false), "an empty but readable event set is a real absence");
+    assert_eq!(
+        observed,
+        Some(false),
+        "an empty but readable event set is a real absence"
+    );
     let unreadable = u7_empty_retrieval_observation(
         &json!({"session_id":"s","execution_id":"g","trace":[]}),
         "s",
         "lookup",
     );
-    assert_eq!(unreadable, None, "a missing turn id is not an observed absence");
+    assert_eq!(
+        unreadable, None,
+        "a missing turn id is not an observed absence"
+    );
     let report = json!({"absence_retrieval_proven": unreadable,
         "absence_retrieval_evaluation": match unreadable {
             None => "unevaluable", Some(true) => "proven", Some(false) => "absent" }});
@@ -4994,8 +5244,20 @@ fn u7_exact_selector_preserves_other_corpora_and_does_not_leak_expected() {
 #[test]
 fn u7_lifecycle_oracles_keep_correction_absence_and_original_terminal_hard() {
     let prompt = controlled_live_prompt(U7_MEMORY_LIFECYCLE, U7_MEMORY_PROMPT.into(), None);
-    let control: Value = serde_json::from_str(prompt.lines().next().unwrap().strip_prefix("COWD_EVAL_CONTROL ").unwrap()).unwrap();
-    assert_eq!(control["resource_scopes"], json!(["provider", "provider_account", "provider_token_pool"]), "lifecycle cannot inherit source-file/network/Team permissions");
+    let control: Value = serde_json::from_str(
+        prompt
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("COWD_EVAL_CONTROL ")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        control["resource_scopes"],
+        json!(["provider", "provider_account", "provider_token_pool"]),
+        "lifecycle cannot inherit source-file/network/Team permissions"
+    );
     let old = u7_literal_fixture();
     let new = U7MemoryFixture {
         warehouse: "WH-new-991".into(),
@@ -5011,7 +5273,11 @@ fn u7_lifecycle_oracles_keep_correction_absence_and_original_terminal_hard() {
     );
     assert!(!u7_contains_any_secret("该项目记忆不存在。", &old, &new));
     assert!(
-        u7_contains_any_secret("该项目记忆不存在，但旧仓库代号WH-literal-527 仍在。", &old, &new),
+        u7_contains_any_secret(
+            "该项目记忆不存在，但旧仓库代号WH-literal-527 仍在。",
+            &old,
+            &new
+        ),
         "an absence statement that still carries the original value must be detected"
     );
     assert!(u7_explicit_absence("未找到相关项目记忆，两个值均缺失。"));
@@ -5208,7 +5474,6 @@ fn u7_correction_producer_patches_the_original_id_before_any_model_request() {
     );
 }
 
-
 #[test]
 fn u8_fixed_order_preserves_revision_order_and_independent_integer_oracle() {
     let input = U8OrderInput::fixed();
@@ -5305,7 +5570,6 @@ fn u8_source_and_terminal_are_required_without_inventing_history_mechanism_hit()
     ));
     assert!(case.get("history_offload").is_none());
 }
-
 
 #[test]
 fn u8_body_and_label_are_separate_without_relaxing_body_or_amount() {
@@ -5473,7 +5737,9 @@ fn u8_timeout_default_and_explicit_longer_observation_are_consistent() {
     assert_eq!(extended.nominal_wait, Duration::from_secs(900));
     assert_eq!(extended.absolute_wait, Some(Duration::from_secs(900)));
     let now = Instant::now();
-    assert!(extended.observation_deadline(now, now, Duration::ZERO, 1) > now + Duration::from_secs(899));
+    assert!(
+        extended.observation_deadline(now, now, Duration::ZERO, 1) > now + Duration::from_secs(899)
+    );
     let tightened = base.u8_with_cap(Some(Duration::from_secs(300)));
     assert_eq!(tightened.absolute_wait, Some(Duration::from_secs(300)));
 }
@@ -5589,7 +5855,6 @@ fn live_block_status_follows_the_business_scenarios_not_an_optional_subsystem() 
     assert_eq!(item("scenario_capability_status").status, "passed");
 }
 
-
 // The U5 resource consumer used to cap the whole evidence-collection window
 // at five seconds. With a real provider that publishes its first durable
 // event later than that, the consumer reported "budget exhausted before IO"
@@ -5672,13 +5937,11 @@ fn deadline_expired_leaf_retains_its_collected_evidence() {
         "evidence_collection_deadline_elapsed"
     );
     assert_eq!(
-        leaf["collected_evidence"]["observation_integrity"]["status"],
-        "passed",
+        leaf["collected_evidence"]["observation_integrity"]["status"], "passed",
         "the evidence collected before the deadline is not discarded"
     );
     assert_eq!(
-        leaf["collected_evidence"]["observation_integrity"]["message_pages_drained"],
-        false,
+        leaf["collected_evidence"]["observation_integrity"]["message_pages_drained"], false,
         "the evidence is carried verbatim, not restated"
     );
 }
@@ -5719,12 +5982,13 @@ fn unreadable_execution_projection_marks_progress_unobservable() {
 // and a succeeded class (the message plane still owns that exit).
 #[test]
 fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
-    let receipt = |class: Option<&str>, status: Option<&str>, cursor: u64, graph: &str, scope: &str| {
-        json!({"kind":"runtime.outcome.recorded.v1","commit_cursor":cursor,
+    let receipt =
+        |class: Option<&str>, status: Option<&str>, cursor: u64, graph: &str, scope: &str| {
+            json!({"kind":"runtime.outcome.recorded.v1","commit_cursor":cursor,
                "status":status,
                "payload":{"identity":{"execution_graph_ref":graph,"execution_scope":scope},
                           "terminal":{"class":class}}})
-    };
+        };
     let timeline_of = |events: Vec<Value>| json!({"events":events});
     let failed_root = receipt(Some("failed"), Some("failed"), 6244, "root-a", "session");
     // Negative control A: terminal receipt present, projection plane has
@@ -5742,7 +6006,13 @@ fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
     // The receipt must name the root's own session-scoped execution.
     assert_eq!(
         root_terminal_awaiting_review_reconstruction(
-            &timeline_of(vec![receipt(Some("failed"), Some("failed"), 3, "other-graph", "session")]),
+            &timeline_of(vec![receipt(
+                Some("failed"),
+                Some("failed"),
+                3,
+                "other-graph",
+                "session"
+            )]),
             "root-a",
             None,
             &RootExecutionTerminal::Pending,
@@ -5752,7 +6022,13 @@ fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
     );
     assert_eq!(
         root_terminal_awaiting_review_reconstruction(
-            &timeline_of(vec![receipt(Some("failed"), Some("failed"), 3, "root-a", "child")]),
+            &timeline_of(vec![receipt(
+                Some("failed"),
+                Some("failed"),
+                3,
+                "root-a",
+                "child"
+            )]),
             "root-a",
             None,
             &RootExecutionTerminal::Pending,
@@ -5794,7 +6070,13 @@ fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
     // Succeeded receipts do not trigger the awaiting-review stop.
     assert_eq!(
         root_terminal_awaiting_review_reconstruction(
-            &timeline_of(vec![receipt(Some("succeeded"), Some("succeeded"), 9, "root-a", "session")]),
+            &timeline_of(vec![receipt(
+                Some("succeeded"),
+                Some("succeeded"),
+                9,
+                "root-a",
+                "session"
+            )]),
             "root-a",
             None,
             &RootExecutionTerminal::Pending,
@@ -5805,7 +6087,13 @@ fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
     // Missing class falls back to the event status, then to a named unknown.
     assert_eq!(
         root_terminal_awaiting_review_reconstruction(
-            &timeline_of(vec![receipt(None, Some("cancelled"), 11, "root-a", "session")]),
+            &timeline_of(vec![receipt(
+                None,
+                Some("cancelled"),
+                11,
+                "root-a",
+                "session"
+            )]),
             "root-a",
             None,
             &RootExecutionTerminal::Pending,
@@ -5827,7 +6115,13 @@ fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
         root_terminal_awaiting_review_reconstruction(
             &timeline_of(vec![
                 receipt(Some("failed"), Some("failed"), 10, "root-a", "session"),
-                receipt(Some("cancelled"), Some("cancelled"), 20, "root-a", "session"),
+                receipt(
+                    Some("cancelled"),
+                    Some("cancelled"),
+                    20,
+                    "root-a",
+                    "session"
+                ),
             ]),
             "root-a",
             None,
@@ -5836,7 +6130,6 @@ fn root_terminal_receipt_stops_the_wait_by_name_before_watchdogs() {
         Some(("cancelled".to_string(), Some(20)))
     );
 }
-
 
 #[test]
 fn v2_direct_numeric_answer_distinguishes_correct_wrong_and_unknown() {
@@ -5858,9 +6151,18 @@ fn v2_direct_numeric_answer_distinguishes_correct_wrong_and_unknown() {
 #[test]
 fn v2_workspace_version_answer_does_not_accept_a_different_version() {
     let expected = "0.0.37";
-    assert_eq!(v2_version_decision("Cargo.toml workspace.package.version: 0.0.37", expected), Some(true));
-    assert_eq!(v2_version_decision("Cargo.toml version: 0.0.99", expected), Some(false));
-    assert_eq!(v2_version_decision("Cargo.toml version 0.0.37 或 0.0.99", expected), Some(false));
+    assert_eq!(
+        v2_version_decision("Cargo.toml workspace.package.version: 0.0.37", expected),
+        Some(true)
+    );
+    assert_eq!(
+        v2_version_decision("Cargo.toml version: 0.0.99", expected),
+        Some(false)
+    );
+    assert_eq!(
+        v2_version_decision("Cargo.toml version 0.0.37 或 0.0.99", expected),
+        Some(false)
+    );
     assert_eq!(
         v2_version_decision("Cargo.toml version 0.0.37 或 0.0.99", "0.0.99"),
         Some(false),
@@ -5883,8 +6185,10 @@ fn v2_version_delivery_requires_original_source_and_body() {
     // Existing typed read-evidence fixture represents the consumer contract;
     // it does not claim a live producer or a full scenario run.
     let expected = V2WorkspaceVersion {
-        value: "0.0.37".into(), source_sha256: "source-digest".into(),
-        first_line: 2, last_line: 2,
+        value: "0.0.37".into(),
+        source_sha256: "source-digest".into(),
+        first_line: 2,
+        last_line: 2,
     };
     let timeline = typed_read_timeline_fixture();
     let evidence = &timeline["read_evidence"];
@@ -5906,42 +6210,80 @@ fn v2_version_delivery_requires_original_source_and_body() {
 #[test]
 fn v2_workspace_snapshot_reads_workspace_package_version_not_package_version() {
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("Cargo.toml"),
-        "[package]\nversion = \"9.9.9\"\n[workspace.package]\nversion = \"0.0.37\"\n").unwrap();
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nversion = \"9.9.9\"\n[workspace.package]\nversion = \"0.0.37\"\n",
+    )
+    .unwrap();
     let snapshot = v2_workspace_version_snapshot_for_root(root.path()).unwrap();
     assert_eq!(snapshot.value, "0.0.37");
     assert_eq!((snapshot.first_line, snapshot.last_line), (4, 4));
-    assert_eq!(v2_version_decision("Cargo.toml version 9.9.9", &snapshot.value), Some(false));
-    std::fs::write(root.path().join("Cargo.toml"), "[package]\nversion = \"9.9.9\"\n").unwrap();
+    assert_eq!(
+        v2_version_decision("Cargo.toml version 9.9.9", &snapshot.value),
+        Some(false)
+    );
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nversion = \"9.9.9\"\n",
+    )
+    .unwrap();
     assert!(v2_workspace_version_snapshot_for_root(root.path()).is_err());
 }
 
 #[test]
 fn v2_scenario_selection_keeps_v1_and_unimplemented_scenarios_unchanged() {
     fn original(id: &'static str) -> LiveScenarioSpec {
-        LiveScenarioSpec { id, prompt: "v1 original prompt", acceptance: LiveAcceptance::Contains("original"), timeout: LiveScenarioTimeout::direct() }
+        LiveScenarioSpec {
+            id,
+            prompt: "v1 original prompt",
+            acceptance: LiveAcceptance::Contains("original"),
+            timeout: LiveScenarioTimeout::direct(),
+        }
     }
-    for id in ["live_direct_terminal", "live_tool_evidence", "live_minimal_batch_read", "live_small_two_team_collaboration", "live_single_architecture_baseline"] {
+    for id in [
+        "live_direct_terminal",
+        "live_tool_evidence",
+        "live_minimal_batch_read",
+        "live_small_two_team_collaboration",
+        "live_single_architecture_baseline",
+    ] {
         for requested in [None, Some("n8-eval-v1")] {
             let (selected, revision) = v2_select_scenario(original(id), requested);
             assert_eq!(revision, "n8-eval-v1", "{id}");
             assert_eq!(selected.prompt, "v1 original prompt", "{id}");
-            assert!(matches!(selected.acceptance, LiveAcceptance::Contains("original")), "{id}");
+            assert!(
+                matches!(selected.acceptance, LiveAcceptance::Contains("original")),
+                "{id}"
+            );
         }
     }
-    for id in ["live_minimal_batch_read", "live_small_two_team_collaboration", "live_single_architecture_baseline"] {
+    for id in [
+        "live_minimal_batch_read",
+        "live_small_two_team_collaboration",
+        "live_single_architecture_baseline",
+    ] {
         let (selected, revision) = v2_select_scenario(original(id), Some("n8-eval-v2"));
         assert_eq!(revision, "n8-eval-v1", "{id}");
         assert_eq!(selected.prompt, "v1 original prompt", "{id}");
-        assert!(matches!(selected.acceptance, LiveAcceptance::Contains("original")), "{id}");
+        assert!(
+            matches!(selected.acceptance, LiveAcceptance::Contains("original")),
+            "{id}"
+        );
     }
-    let (direct, revision) = v2_select_scenario(original("live_direct_terminal"), Some("n8-eval-v2"));
+    let (direct, revision) =
+        v2_select_scenario(original("live_direct_terminal"), Some("n8-eval-v2"));
     assert_eq!(revision, "n8-eval-v2");
     assert!(matches!(direct.acceptance, LiveAcceptance::V2DirectNumber));
-    assert_eq!(Some(direct.prompt), v2_group_one_prompt("live_direct_terminal"));
+    assert_eq!(
+        Some(direct.prompt),
+        v2_group_one_prompt("live_direct_terminal")
+    );
     let (tool, revision) = v2_select_scenario(original("live_tool_evidence"), Some("n8-eval-v2"));
     assert_eq!(revision, "n8-eval-v2");
-    assert!(matches!(tool.acceptance, LiveAcceptance::V2WorkspaceVersion));
+    assert!(matches!(
+        tool.acceptance,
+        LiveAcceptance::V2WorkspaceVersion
+    ));
     assert_eq!(Some(tool.prompt), v2_group_one_prompt("live_tool_evidence"));
 }
 
@@ -5961,7 +6303,11 @@ fn numeric_acceptance_does_not_regate_terminal_observation() {
     assert!(numeric_acceptance_checks_pass(&checks));
     for index in 0..6 {
         checks[index]["passed"] = json!(false);
-        assert!(!numeric_acceptance_checks_pass(&checks), "{} must remain required", checks[index]["name"]);
+        assert!(
+            !numeric_acceptance_checks_pass(&checks),
+            "{} must remain required",
+            checks[index]["name"]
+        );
         checks[index]["passed"] = json!(true);
     }
     checks[6]["pieces"]["business_outcome"] = json!(false);
@@ -5974,7 +6320,10 @@ fn numeric_acceptance_does_not_regate_terminal_observation() {
     assert!(!numeric_acceptance_checks_pass(&checks));
     checks[6]["missing"] = json!(["goal_verified"]);
     checks.push(json!({"name":"agentic_program_verified", "passed":false}));
-    assert!(!numeric_acceptance_checks_pass(&checks), "an explicit Program gate remains required");
+    assert!(
+        !numeric_acceptance_checks_pass(&checks),
+        "an explicit Program gate remains required"
+    );
 }
 
 // S2 (G4): a failure leaves the harness with its cause attached, and the cause
@@ -6015,16 +6364,25 @@ fn a_wait_failure_carries_the_root_durable_outcome_verbatim() {
     );
     let outcome = &failure["payload"]["root_durable_outcome"];
     assert_eq!(outcome["terminal_class"], "failed");
-    assert_eq!(outcome["verified_reason"], "the delegated child receipt never settled");
+    assert_eq!(
+        outcome["verified_reason"],
+        "the delegated child receipt never settled"
+    );
     assert_eq!(outcome["verified_verdict"], "unsatisfied");
     assert_eq!(outcome["execution_id"], "root-1");
     assert_eq!(outcome["turn_id"], "turn-1");
     // GB-5: the block says what the observer read, and that it may cancel
     // because the work was already over.
-    assert_eq!(failure["payload"]["observation_stop"]["kind"], "registered_terminal");
+    assert_eq!(
+        failure["payload"]["observation_stop"]["kind"],
+        "registered_terminal"
+    );
     assert_eq!(failure["payload"]["observation_stop"]["class"], "failed");
     assert_eq!(failure["payload"]["observation_stop"]["commit_cursor"], 42);
-    assert_eq!(failure["payload"]["observation_stop"]["observer_may_cancel"], true);
+    assert_eq!(
+        failure["payload"]["observation_stop"]["observer_may_cancel"],
+        true
+    );
 }
 
 // 033 GB-5: the observer may end its own look; it may not end the work.
@@ -6073,11 +6431,20 @@ fn an_inferred_stop_says_it_knew_nothing_about_the_work() {
     assert_eq!(failure["code"], "inactivity_window_elapsed");
     assert_eq!(failure["payload"]["observation_stop"]["kind"], "inferred");
     assert_eq!(failure["payload"]["observation_stop"]["class"], Value::Null);
-    assert_eq!(failure["payload"]["observation_stop"]["commit_cursor"], Value::Null);
-    assert_eq!(failure["payload"]["observation_stop"]["observer_may_cancel"], false);
+    assert_eq!(
+        failure["payload"]["observation_stop"]["commit_cursor"],
+        Value::Null
+    );
+    assert_eq!(
+        failure["payload"]["observation_stop"]["observer_may_cancel"],
+        false
+    );
     // The prose still says the work is not judged.
     assert!(
-        !failure["reason"].as_str().unwrap_or_default().contains("failed"),
+        !failure["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("failed"),
         "an inferred stop carries no verdict about the work: {failure}"
     );
 }
@@ -6118,7 +6485,10 @@ fn a_component_failure_states_whether_the_run_started() {
     assert_eq!(ran["payload"]["started"], true);
     assert_eq!(ran["payload"]["scenarios_started"], 3);
     assert_eq!(ran["payload"]["scenarios_failed"], 2);
-    assert_eq!(ran["payload"]["failures"][0]["scenario_id"], "live_one_team");
+    assert_eq!(
+        ran["payload"]["failures"][0]["scenario_id"],
+        "live_one_team"
+    );
 }
 
 // S2 (G4): a reference has to name the file the writer actually wrote, or it
@@ -6140,8 +6510,7 @@ fn a_scenario_reference_names_the_file_the_writer_writes() {
 // "original call custody remains unknown" block every reconciliation round.
 // Three rounds in a row judge the scenario and release it; waiting for the
 // state machine to produce a terminal that never comes burned 33 more minutes.
-const REAL_BLOCKED_NODE: &str =
-    "session-ingress-graph:f1dbb20dde6fc8d809274207b58f99b5:32:tools-1";
+const REAL_BLOCKED_NODE: &str = "session-ingress-graph:f1dbb20dde6fc8d809274207b58f99b5:32:tools-1";
 
 fn unknown_custody_round(commit_cursor: u64) -> Value {
     json!({
@@ -6252,8 +6621,14 @@ fn the_unknown_custody_streak_still_releases_the_lineage() {
     );
     let failure = typed_wait_failure(&stop, &json!({"events": []}), "root-1", "live_one_team");
     assert_eq!(failure["code"], "lease_custody_unknown_streak");
-    assert_eq!(failure["payload"]["observation_stop"]["kind"], "registered_terminal");
-    assert_eq!(failure["payload"]["observation_stop"]["class"], "lease_custody_unknown");
+    assert_eq!(
+        failure["payload"]["observation_stop"]["kind"],
+        "registered_terminal"
+    );
+    assert_eq!(
+        failure["payload"]["observation_stop"]["class"],
+        "lease_custody_unknown"
+    );
 }
 
 // 034-5(a) supplement (D22): the root that halts without ever naming a custody
@@ -6285,15 +6660,24 @@ fn silent_stall_timeline(extra: Vec<Value>) -> Value {
 #[test]
 fn a_halted_root_with_nothing_outstanding_releases_the_lineage() {
     let halt = silent_custody_free_halt(&silent_stall_timeline(Vec::new()), SILENT_STALL_NOW_MS)
-        .expect("1 888 s of durable silence after committed steps with nothing in flight is a halt");
+        .expect(
+            "1 888 s of durable silence after committed steps with nothing in flight is a halt",
+        );
     assert_eq!(halt.silence_ms, 1_888_000);
     assert_eq!(halt.model_steps, 1);
     assert_eq!(halt.completion_requests, 0);
-    assert_eq!(halt.agentic_events, 0, "a single-stream root carries no closure vocabulary at all");
+    assert_eq!(
+        halt.agentic_events, 0,
+        "a single-stream root carries no closure vocabulary at all"
+    );
     assert_eq!(halt.provider_requests_in_flight, 0);
     assert_eq!(halt.provider_errors, 0);
     assert_eq!(halt.halt_kind, "execution_graph.recovered");
-    assert_eq!(halt.halt_commit_cursor, Some(848), "the halt names the cursor the stream stopped at");
+    assert_eq!(
+        halt.halt_commit_cursor,
+        Some(848),
+        "the halt names the cursor the stream stopped at"
+    );
 }
 
 #[test]
@@ -6338,8 +6722,11 @@ fn a_stream_with_no_durable_activity_event_has_nothing_to_measure() {
 #[test]
 fn a_clock_behind_the_events_keeps_the_supplement_inert() {
     assert!(
-        silent_custody_free_halt(&silent_stall_timeline(Vec::new()), SILENT_STALL_HALT_MS - 10_000)
-            .is_none(),
+        silent_custody_free_halt(
+            &silent_stall_timeline(Vec::new()),
+            SILENT_STALL_HALT_MS - 10_000
+        )
+        .is_none(),
         "a now that predates the last durable event is not evidence of silence"
     );
 }
@@ -6360,7 +6747,11 @@ fn one_new_durable_activity_event_moves_the_halt_point() {
 #[test]
 fn housekeeping_keeping_flowing_does_not_mask_the_silence() {
     let housekeeping = silent_stall_timeline(vec![
-        silent_stall_event("resource.admission.granted", SILENT_STALL_NOW_MS - 1_000, 900),
+        silent_stall_event(
+            "resource.admission.granted",
+            SILENT_STALL_NOW_MS - 1_000,
+            900,
+        ),
         silent_stall_event("evolution.case_indexed", SILENT_STALL_NOW_MS - 2_000, 901),
         silent_stall_event("runtime.strategy.outcome", SILENT_STALL_NOW_MS - 3_000, 902),
     ]);
@@ -6398,7 +6789,10 @@ fn any_other_agentic_action_is_not_a_completion_request() {
     })]);
     let halt = silent_custody_free_halt(&reviewed, SILENT_STALL_NOW_MS)
         .expect("work committed, silence past the window, nothing outstanding");
-    assert_eq!(halt.agentic_events, 1, "the closure vocabulary exists here, so 0 requests means something");
+    assert_eq!(
+        halt.agentic_events, 1,
+        "the closure vocabulary exists here, so 0 requests means something"
+    );
     assert_eq!(halt.completion_requests, 0);
 }
 
@@ -6485,6 +6879,12 @@ fn the_silent_stall_releases_the_lineage() {
         "live_certv3_q",
     );
     assert_eq!(failure["code"], "silent_custody_free_stall");
-    assert_eq!(failure["payload"]["observation_stop"]["kind"], "registered_terminal");
-    assert_eq!(failure["payload"]["observation_stop"]["class"], "silent_custody_free_stall");
+    assert_eq!(
+        failure["payload"]["observation_stop"]["kind"],
+        "registered_terminal"
+    );
+    assert_eq!(
+        failure["payload"]["observation_stop"]["class"],
+        "silent_custody_free_stall"
+    );
 }

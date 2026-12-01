@@ -651,7 +651,10 @@ pub use executor::orchestrate::{requested_sub_call_tools, SubCallAuthorization};
 pub(crate) use executor::*;
 #[path = "host.rs"]
 pub mod host;
-pub use host::{OrchestratedChildren, OrchestratedRead, OrchestratedSearch, ToolHost, ToolHostError, ToolHostLease, ToolHostSnapshot};
+pub use host::{
+    OrchestratedChildren, OrchestratedRead, OrchestratedSearch, ToolHost, ToolHostError,
+    ToolHostLease, ToolHostSnapshot,
+};
 #[path = "execution/background_jobs.rs"]
 pub mod background_jobs;
 #[path = "execution/bash.rs"]
@@ -679,6 +682,8 @@ pub mod permissions;
 #[path = "execution/sandbox_exec.rs"]
 pub mod sandbox_exec;
 pub use sandbox_exec::{CompletedToolExecution, PreparedToolExecution, ToolExecutionCancellation};
+#[path = "read_plane.rs"]
+pub mod read_plane;
 #[path = "search/mod.rs"]
 pub(crate) mod search;
 #[path = "policy/stale_branch.rs"]

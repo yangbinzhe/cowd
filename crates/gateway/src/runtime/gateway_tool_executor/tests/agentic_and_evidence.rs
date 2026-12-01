@@ -74,7 +74,7 @@ async fn external_decision_evidence_uses_runtime_source_and_authenticated_pagina
         .unwrap()
     };
     assert!(executor
-        .execute_evidence_retrieve(request(), Some("decision-session"), &[])
+        .execute_evidence_retrieve_for_test(request(), Some("decision-session"), &[])
         .await
         .is_err());
     let reason = "Operator checked the proposed work and declined. ".repeat(1200);
@@ -97,11 +97,11 @@ async fn external_decision_evidence_uses_runtime_source_and_authenticated_pagina
         )
         .unwrap();
     assert!(executor
-        .execute_evidence_retrieve(request(), None, &[])
+        .execute_evidence_retrieve_for_test(request(), None, &[])
         .await
         .is_err());
     assert!(executor
-        .execute_evidence_retrieve(
+        .execute_evidence_retrieve_for_test(
             request(),
             Some("other-session"),
             &["session:decision-session".into()]
@@ -115,7 +115,7 @@ async fn external_decision_evidence_uses_runtime_source_and_authenticated_pagina
     loop {
         let value: serde_json::Value = serde_json::from_str(
             &executor
-                .execute_evidence_retrieve(next, Some("decision-session"), &[])
+                .execute_evidence_retrieve_for_test(next, Some("decision-session"), &[])
                 .await
                 .unwrap(),
         )
@@ -282,7 +282,7 @@ async fn publication_creation_identity_gateway_case() {
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: None,
+        action_id: None, call_id: None,
         session_id: Some(session_id),
         authorized_scopes: &[],
         memory_context: None,
@@ -472,7 +472,7 @@ async fn publication_creation_identity_gateway_case() {
     let actor = root_agent_action_actor(RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: None,
+        action_id: None, call_id: None,
         session_id: Some(session_id),
         authorized_scopes: &[],
         memory_context: None,
@@ -529,7 +529,7 @@ async fn publication_creation_identity_gateway_case() {
         .expect("logical evidence is authenticated before Program mutation");
 
     let output = executor
-        .execute_evidence_retrieve(
+        .execute_evidence_retrieve_for_test(
             EvidenceRetrieveToolRequest {
                 evidence_ref: format!("tool://{evidence_id}"),
                 query: Some("mapped".to_string()),
@@ -868,7 +868,7 @@ async fn explicit_publication_roundtrip_and_scope_checks() {
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: Some("publish"),
+        action_id: Some("publish"), call_id: Some("publish-call"),
         session_id: Some("publication-session"),
         authorized_scopes: &[],
         memory_context: None,
@@ -960,7 +960,7 @@ async fn context_artifact_catalog_returns_readable_scoped_content_and_lossless_b
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: Some("artifact-directory"),
+        action_id: Some("artifact-directory"), call_id: Some("artifact-directory-call"),
         session_id: Some("artifact-directory-session"),
         authorized_scopes: &[],
         memory_context: None,
@@ -1074,9 +1074,8 @@ async fn context_artifact_catalog_returns_readable_scoped_content_and_lossless_b
                 .unwrap(),
         )
         .unwrap();
-        // Binary pages report per-chunk encodings; each chunk carries its own
-        // encoding label (utf8 or base64) and the page-level label is per_chunk.
-        assert_eq!(read["encoding"], "per_chunk");
+        // Binary evidence is base64 at both page and chunk level; text alone uses UTF-8.
+        assert_eq!(read["encoding"], "base64");
         assert_eq!(read["sha256"], binary.sha256);
         for chunk in read["chunks"].as_array().unwrap() {
             let content = chunk["content"].as_str().unwrap();
@@ -1099,24 +1098,16 @@ async fn context_artifact_catalog_returns_readable_scoped_content_and_lossless_b
             .unwrap(),
         bytes
     );
-    // Chunked pages support query filtering even for binary bodies; a term
-    // that does not occur must return an empty page, never fabricated text.
-    let read: serde_json::Value = serde_json::from_str(
-        &executor
-            .execute_runtime_tool_with_binding(
-                "evidence_retrieve",
-                serde_json::json!({"evidence_ref":binary.selector,"query":"needle"}),
-                binding,
-            )
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert!(read["chunks"].as_array().unwrap().is_empty());
-    assert_eq!(
-        read["coverage"]["selection"],
-        "query_matching_chunks_in_read_range"
-    );
+    // Query filtering is a text operation and must never fabricate text from binary bytes.
+    let error = executor
+        .execute_runtime_tool_with_binding(
+            "evidence_retrieve",
+            serde_json::json!({"evidence_ref":binary.selector,"query":"needle"}),
+            binding,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("query is not valid for binary evidence"));
 }
 
 /// PLAN M2: several Agent actions in ONE provider round, each on exactly the
@@ -1474,7 +1465,7 @@ async fn evidence_retrieve_still_fails_when_no_program_maps_the_key() {
     )
     .unwrap();
     let error = executor
-        .execute_evidence_retrieve(request, Some("session-none"), &[])
+        .execute_evidence_retrieve_for_test(request, Some("session-none"), &[])
         .await
         .expect_err("an unmapped logical key must not resolve");
     assert!(
@@ -1508,7 +1499,7 @@ async fn a_valid_artifact_selector_still_resolves() {
     )
     .unwrap();
     let output = executor
-        .execute_evidence_retrieve(
+        .execute_evidence_retrieve_for_test(
             request,
             Some("session-direct"),
             &["session:session-direct".to_string()],
@@ -1899,7 +1890,7 @@ async fn publication_reader_restores_all_binary_and_unicode_bytes_with_bounded_a
         loop {
             let output: serde_json::Value = serde_json::from_str(
                 &executor
-                    .execute_evidence_retrieve(request, Some("bounded-reader"), &[])
+                    .execute_evidence_retrieve_for_test(request, Some("bounded-reader"), &[])
                     .await
                     .unwrap(),
             )
@@ -1952,7 +1943,7 @@ async fn publication_query_without_match_keeps_unread_source_as_continuation() {
     .unwrap();
     let first: serde_json::Value = serde_json::from_str(
         &executor
-            .execute_evidence_retrieve(request, Some("query-reader"), &[])
+            .execute_evidence_retrieve_for_test(request, Some("query-reader"), &[])
             .await
             .unwrap(),
     )
@@ -1963,7 +1954,7 @@ async fn publication_query_without_match_keeps_unread_source_as_continuation() {
     let next = serde_json::from_value(first["next_request"].clone()).unwrap();
     let last: serde_json::Value = serde_json::from_str(
         &executor
-            .execute_evidence_retrieve(next, Some("query-reader"), &[])
+            .execute_evidence_retrieve_for_test(next, Some("query-reader"), &[])
             .await
             .unwrap(),
     )
@@ -2305,9 +2296,9 @@ async fn k02_orchestration_partial_receipt_recovers_same_session_bounded_pages()
         .artifact_store(Arc::new(runtime::ArtifactStore::for_test_default(temporary.path().join("artifacts"))))
         .build().unwrap();
     services.install_session_ports(port.clone(), port.clone(), port.clone(), port).unwrap();
-    let synthetic_raw = serde_json::json!({"calls":[{"stepId":"batch","op":"batch","status":"ok","calls":2}],"result":{
+    let synthetic_raw = serde_json::to_string_pretty(&serde_json::json!({"calls":[{"stepId":"batch","op":"batch","status":"ok","calls":2}],"result":{
         "cargo":{"ok":true,"status":"success","output":{"truncated":false,"file":{"filePath":"Cargo.toml","content":"[workspace]\\nmembers = []\\n","startLine":1,"numLines":2,"totalLines":2}}},
-        "runtime":{"ok":true,"status":"success","output":{"truncated":true,"scanComplete":false,"numLines":100,"next_request":{"cursor":"next-search-page"},"content":"x".repeat(20000)}}}}).to_string();
+        "runtime":{"ok":true,"status":"success","output":{"truncated":true,"scanComplete":false,"numLines":100,"next_request":{"cursor":"next-search-page"},"content":"x".repeat(20000)}}}})).unwrap();
     let fixture_path = std::env::var_os("K02_BATCH_RAW_FIXTURE");
     let raw = fixture_path.as_ref().map_or_else(|| synthetic_raw.clone(), |path| std::fs::read_to_string(path).expect("original private raw"));
     let real_original = fixture_path.is_some();
@@ -2325,7 +2316,7 @@ async fn k02_orchestration_partial_receipt_recovers_same_session_bounded_pages()
         let path = std::env::var_os("K02_BATCH_SCENARIO_FIXTURE").expect("private scenario path");
         let report: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         report["failure_diagnostics"]["timeline"]["events"].as_array().unwrap().iter()
-            .find(|event| event["kind"] == "model.item_completed" && event["payload"]["tool_call_id"] == "chatcmpl-tool-90aac7f46052e856")
+            .find(|event| event["kind"] == "model_items" && event["payload"]["tool_call_id"] == "chatcmpl-tool-90aac7f46052e856")
             .unwrap()["payload"]["content"].as_str().unwrap().to_owned()
     } else {
         serde_json::json!({"steps":[{"id":"batch","op":"batch","calls":[{"as":"cargo","tool":"read_file","input":{"path":"Cargo.toml"}},{"as":"runtime","tool":"grep_search","input":{"path":"src"}}]}],"return":"$batch"}).to_string()
@@ -2354,13 +2345,13 @@ async fn k02_orchestration_partial_receipt_recovers_same_session_bounded_pages()
     let registry = GatewayToolRegistry::builtin().with_runtime_tools(crate::runtime_bootstrap::runtime_capability_tool_definitions()).unwrap();
     let executor = GatewayToolExecutor::new(None, false, registry);
     executor.bind_runtime_services(&services).unwrap();
-    let binding = RuntimeToolExecutionBinding { action_invocation: None, tool_lease: None, action_id: None, session_id: Some(session_id), authorized_scopes: &[], memory_context: None, reality_context: None, model_lease: Some("test"), parent_execution: None, parent_execution_attempt: None, execution_decision: None, permission_ceiling: harness_contract::policy::PermissionMode::ReadOnly };
+    let binding = RuntimeToolExecutionBinding { action_invocation: None, tool_lease: None, action_id: Some("k02-effect-key"), call_id: Some("k02-call-id"), session_id: Some(session_id), authorized_scopes: &[], memory_context: None, reality_context: None, model_lease: Some("test"), parent_execution: None, parent_execution_attempt: None, execution_decision: None, permission_ceiling: harness_contract::policy::PermissionMode::ReadOnly };
     let foreign = RuntimeToolExecutionBinding { session_id: Some("k02-recovery-foreign"), ..binding.clone() };
     let foreign_out = executor.execute_runtime_tool_with_binding("read_ref", request.clone(), foreign).await;
     assert!(foreign_out.is_err() || serde_json::from_str::<serde_json::Value>(&foreign_out.unwrap()).unwrap()["available"] != true);
     let invalid = executor.execute_runtime_tool_with_binding("read_ref", serde_json::json!({"reference":format!("tool://{evidence_id}"),"cursor":"not-a-valid-cursor"}), binding.clone()).await;
     assert!(invalid.is_err() || serde_json::from_str::<serde_json::Value>(&invalid.unwrap()).unwrap()["available"] != true);
-    let mut request = request; request["limit"] = serde_json::json!(16); let mut restored = Vec::new(); let mut pages = 0;
+    let mut request = request; request["limit"] = serde_json::json!(1); let first_request = request.clone(); let mut restored = Vec::new(); let mut pages = 0;
     loop {
         let page: serde_json::Value = serde_json::from_str(&executor.execute_runtime_tool_with_binding("read_ref", request.clone(), binding.clone()).await.unwrap()).unwrap();
         assert_eq!(page["available"], true);
@@ -2376,6 +2367,8 @@ async fn k02_orchestration_partial_receipt_recovers_same_session_bounded_pages()
         }
         pages += 1; assert!(pages < 128);
         if pages == 1 {
+            assert_eq!(page["read_receipt"]["receipt_ref"], "tool://k02-call-id");
+            assert_ne!(page["read_receipt"]["receipt_ref"], "tool://k02-effect-key");
             assert_eq!(page["coverage"]["complete"], false);
             assert!(restored.len() < raw.len(), "a one-page budget cannot claim complete evidence");
             assert!(!page["next_request"].is_null());
@@ -2385,6 +2378,10 @@ async fn k02_orchestration_partial_receipt_recovers_same_session_bounded_pages()
         request = serde_json::json!({"reference":format!("tool://{evidence_id}"),"cursor":cursor,"limit":16});
     }
     assert!(pages > 1);
+    let repeated: serde_json::Value = serde_json::from_str(&executor.execute_runtime_tool_with_binding("read_ref", first_request,
+        RuntimeToolExecutionBinding { call_id: Some("k02-call-id-2"), ..binding }).await.unwrap()).unwrap();
+    assert_eq!(repeated["read_receipt"]["receipt_ref"], "tool://k02-call-id-2");
+    assert_eq!(repeated["read_receipt"]["reused_acquisition_ref"], "tool://k02-call-id");
     assert!(restored == raw.as_bytes(), "restored content mismatch: recovered_bytes={} expected_bytes={} recovered_sha256={:x} expected_sha256={:x}", restored.len(), raw.len(), Sha256::digest(&restored), Sha256::digest(raw.as_bytes()));
     assert_eq!(format!("sha256:{:x}", Sha256::digest(&restored)), artifact.sha256);
     let wrong_input = serde_json::json!({"steps":[{"id":"batch","op":"batch","calls":[{"as":"different","tool":"read_file","input":{}}]}],"return":"$batch"}).to_string();
@@ -2559,11 +2556,12 @@ async fn a_repeated_read_still_carries_the_persistent_envelope() {
         cursor: None,
         limit: Some(64),
     };
-    let binding = || RuntimeToolExecutionBinding {
+    fn binding<'a>(call_id: &'a str, session_id: &'a str) -> RuntimeToolExecutionBinding<'a> {
+        RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: None,
-        session_id: Some(session_id.as_str()),
+        action_id: None, call_id: Some(call_id),
+        session_id: Some(session_id),
         authorized_scopes: &[],
         memory_context: None,
         reality_context: None,
@@ -2572,16 +2570,17 @@ async fn a_repeated_read_still_carries_the_persistent_envelope() {
         parent_execution_attempt: None,
         execution_decision: None,
         permission_ceiling: harness_contract::policy::PermissionMode::WorkspaceWrite,
-    };
+        }
+    }
     let first: serde_json::Value = serde_json::from_str(
         &executor
-            .execute_unified_read(input.clone(), binding())
+            .execute_unified_read(input.clone(), binding("read-call-1", &session_id))
             .await
             .unwrap(),
     )
     .unwrap();
     let second: serde_json::Value = serde_json::from_str(
-        &executor.execute_unified_read(input.clone(), binding()).await.unwrap(),
+        &executor.execute_unified_read(input.clone(), binding("read-call-2", &session_id)).await.unwrap(),
     )
     .unwrap();
     assert_eq!(second["kind"], "evidence_retrieve", "second answer: {second}");
@@ -2589,6 +2588,8 @@ async fn a_repeated_read_still_carries_the_persistent_envelope() {
     assert_eq!(second["chunks"], first["chunks"], "second answer: {second}");
     assert_eq!(second["bytes"], first["bytes"], "second answer: {second}");
     assert_eq!(second["chunk_bytes"], first["chunk_bytes"], "second answer: {second}");
+    assert_eq!(second["read_receipt"]["receipt_ref"], "tool://read-call-2");
+    assert_ne!(second["read_receipt"]["receipt_ref"], first["read_receipt"]["receipt_ref"]);
 }
 
 /// run99: an embedded batch call passed `"1"` where `workspace_snapshot` wants

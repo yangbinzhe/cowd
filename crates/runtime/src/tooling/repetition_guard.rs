@@ -83,6 +83,9 @@ struct RepetitionState {
     /// Whether the cause named something the model could not have put in its own
     /// input. Only these causes may refuse a call that differs in wording.
     state_derived: bool,
+    /// First proven pre-effect failure receipt for this exact semantic call.
+    /// Process-local optimization only; the durable invocation receipt is authoritative.
+    pre_effect_receipt: Option<(ToolFailureKind, String)>,
 }
 
 fn repetition_ledger() -> &'static std::sync::Mutex<BTreeMap<String, RepetitionState>> {
@@ -128,7 +131,12 @@ impl LedgerNamespace {
 
     /// Assemble one key. The discriminator is an input hash, an error signature, or
     /// whatever else separates two entries inside the namespace.
-    pub(crate) fn key(self, turn_id: &RepetitionScope, tool_name: &str, discriminator: &str) -> String {
+    pub(crate) fn key(
+        self,
+        turn_id: &RepetitionScope,
+        tool_name: &str,
+        discriminator: &str,
+    ) -> String {
         format!("{}{turn_id}:{tool_name}:{discriminator}", self.prefix())
     }
 
@@ -172,7 +180,9 @@ const PATTERN_WINDOW: usize = 12;
 const PATTERN_DOMINANCE: usize = 9;
 
 /// Recent tool names for one turn, oldest first.
-fn pattern_window(turn_id: &RepetitionScope) -> &'static std::sync::Mutex<BTreeMap<String, Vec<String>>> {
+fn pattern_window(
+    turn_id: &RepetitionScope,
+) -> &'static std::sync::Mutex<BTreeMap<String, Vec<String>>> {
     static WINDOWS: OnceLock<std::sync::Mutex<BTreeMap<String, Vec<String>>>> = OnceLock::new();
     WINDOWS.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
 }
@@ -218,7 +228,11 @@ fn inspection_memory() -> &'static std::sync::Mutex<BTreeMap<String, String>> {
     LAST_REVISION.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
 }
 
-pub fn record_unchanged_inspection(turn_id: &RepetitionScope, input_hash: &str, state_token: &str) -> bool {
+pub fn record_unchanged_inspection(
+    turn_id: &RepetitionScope,
+    input_hash: &str,
+    state_token: &str,
+) -> bool {
     let seen = inspection_memory();
     let key = format!("inspect:{turn_id}:{input_hash}");
     let mut seen = seen
@@ -431,11 +445,7 @@ pub fn record_refused_frame(turn_id: &RepetitionScope, tool_name: &str, input: &
     let mut ledger = repetition_ledger()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let entry = ledger.entry(key).or_insert(RepetitionState {
-        count: 0,
-        signature: String::new(),
-        state_derived: false,
-    });
+    let entry = ledger.entry(key).or_default();
     entry.count = entry.count.saturating_add(1);
     entry.count
 }
@@ -450,7 +460,11 @@ pub fn repeated_call_count(turn_id: &RepetitionScope, tool_name: &str, input_has
         .map_or(0, |entry| entry.count)
 }
 
-pub fn record_repeated_call(turn_id: &RepetitionScope, tool_name: &str, input_hash: &str) -> Option<usize> {
+pub fn record_repeated_call(
+    turn_id: &RepetitionScope,
+    tool_name: &str,
+    input_hash: &str,
+) -> Option<usize> {
     let key = repeated_call_key(turn_id, tool_name, input_hash);
     let mut ledger = repetition_ledger()
         .lock()
@@ -534,6 +548,73 @@ fn error_signature(message: &str) -> String {
 }
 
 pub(crate) const SCOPED_RECOVERY_GUIDANCE: &str = "Use a different valid action or existing durable observations. Report a genuine blocker only through the protocol owned by your current role; do not claim another role's authority.";
+
+/// Semantic input identity: object key order and insignificant whitespace do not
+/// make a new invocation. Invalid JSON retains its exact byte identity.
+pub(crate) fn semantic_input_hash(input: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(input) {
+        Ok(value) => crate::tool_invocation::stable_hash(
+            &serde_json::to_string(&value).unwrap_or_else(|_| input.to_string()),
+        ),
+        Err(_) => crate::tool_invocation::stable_hash(input),
+    }
+}
+
+fn failed_call_key(turn_id: &RepetitionScope, tool_name: &str, input: &str) -> String {
+    LedgerNamespace::Call.key(turn_id, tool_name, &semantic_input_hash(input))
+}
+
+/// Only failures proven to precede the effect may skip a later dispatch.
+/// Unknown/execution failures may have produced an effect and must retain the
+/// ordinary durable reconciliation and repetition-bound semantics.
+fn failure_precedes_effect(kind: ToolFailureKind) -> bool {
+    matches!(
+        kind,
+        ToolFailureKind::PermissionDenied
+            | ToolFailureKind::ApprovalDenied
+            | ToolFailureKind::HookDenied
+            | ToolFailureKind::InputContractRejected
+    )
+}
+
+/// Process-local optimization: retain the first receipt for a deterministic
+/// pre-effect failure. A later identical semantic call in this live turn is
+/// answered from that receipt instead of dispatch. The RepetitionScope includes
+/// the owning RuntimeEventStore namespace; after restart this cache is empty and
+/// durable invocation idempotency remains authoritative. This is not a durable
+/// repetition ledger.
+pub(crate) fn record_failed_call_receipt(
+    turn_id: &RepetitionScope,
+    tool_name: &str,
+    input: &str,
+    kind: ToolFailureKind,
+    receipt: &str,
+) {
+    if !failure_precedes_effect(kind) {
+        return;
+    }
+    repetition_ledger()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(failed_call_key(turn_id, tool_name, input))
+        .or_default()
+        .pre_effect_receipt
+        .get_or_insert_with(|| (kind, receipt.to_string()));
+}
+
+/// Return the first receipt only for the same semantic input. The typed kind is
+/// retained so the refusal identifies the pre-effect failure being replayed.
+pub(crate) fn failed_call_receipt_for(
+    turn_id: &RepetitionScope,
+    tool_name: &str,
+    input: &str,
+) -> Option<(ToolFailureKind, String)> {
+    repetition_ledger()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&failed_call_key(turn_id, tool_name, input))
+        .and_then(|entry| entry.pre_effect_receipt.clone())
+}
 
 /// Record a failure and decide what the next attempt should be told.
 ///
@@ -652,7 +733,11 @@ pub struct RefusalRecord {
     pub state_derived: bool,
 }
 
-pub fn refusal_for(turn_id: &RepetitionScope, tool_name: &str, input_hash: &str) -> Option<RefusalRecord> {
+pub fn refusal_for(
+    turn_id: &RepetitionScope,
+    tool_name: &str,
+    input_hash: &str,
+) -> Option<RefusalRecord> {
     // A poller legitimately re-issues identical calls while waiting on external
     // progress (`host_backend.rs:2876-2879` exempts them from the loop guard), and
     // the closure tools are the model's last exit - the diagnosis itself directs
@@ -902,6 +987,7 @@ impl Default for RepetitionState {
             count: 0,
             signature: String::new(),
             state_derived: false,
+            pre_effect_receipt: None,
         }
     }
 }
@@ -923,7 +1009,10 @@ mod repetition_guard_tests {
     /// called it once gave every test the same turn and the tests interfered again.
     macro_rules! turn {
         () => {
-            &RepetitionScope::turn("guard-test-session", concat!("turn-", line!(), "-", column!()))
+            &RepetitionScope::turn(
+                "guard-test-session",
+                concat!("turn-", line!(), "-", column!()),
+            )
         };
     }
 
@@ -941,7 +1030,12 @@ mod repetition_guard_tests {
         );
         // Another turn is unaffected.
         mark_refusal_ignored(t);
-        assert!(take_refusal_ignored(&RepetitionScope::turn("guard-test-session", &format!("{t}-other"))) == false);
+        assert!(
+            take_refusal_ignored(&RepetitionScope::turn(
+                "guard-test-session",
+                &format!("{t}-other")
+            )) == false
+        );
     }
 
     #[test]
@@ -952,16 +1046,25 @@ mod repetition_guard_tests {
         let same_execution = store.repetition_execution_scope("session-dispatch", "reviewer-first");
         let turn = store.repetition_scope("session-dispatch", "turn-dispatch");
         let other_store = crate::RuntimeEventStore::for_test();
-        let other_runtime = other_store.repetition_execution_scope("session-dispatch", "reviewer-first");
+        let other_runtime =
+            other_store.repetition_execution_scope("session-dispatch", "reviewer-first");
         assert_eq!(first, same_execution);
         assert_ne!(first, second);
         assert_ne!(first, turn);
         assert_ne!(first, other_runtime);
         assert!(!record_unchanged_inspection(&first, "input", "answer"));
-        assert!(record_unchanged_inspection(&same_execution, "input", "answer"));
+        assert!(record_unchanged_inspection(
+            &same_execution,
+            "input",
+            "answer"
+        ));
         assert!(!record_unchanged_inspection(&second, "input", "answer"));
         assert!(!record_unchanged_inspection(&turn, "input", "answer"));
-        assert!(!record_unchanged_inspection(&other_runtime, "input", "answer"));
+        assert!(!record_unchanged_inspection(
+            &other_runtime,
+            "input",
+            "answer"
+        ));
         clear_inspection_memory(&second);
         clear_inspection_memory(&other_runtime);
         assert!(record_unchanged_inspection(&first, "input", "answer"));
@@ -974,8 +1077,14 @@ mod repetition_guard_tests {
         let first_store = crate::RuntimeEventStore::for_test();
         let first = first_store.repetition_scope("session-dispatch", "turn-dispatch");
         for _ in 0..repetition_bound() {
-            record_tool_failure(&first, "read_file", "input", &[], ToolFailureKind::ExecutionError,
-                "graph run:abc123 is missing");
+            record_tool_failure(
+                &first,
+                "read_file",
+                "input",
+                &[],
+                ToolFailureKind::ExecutionError,
+                "graph run:abc123 is missing",
+            );
         }
         record_repeated_call(&first, "read_file", "input");
         assert_eq!(record_refused_frame(&first, "read_file", "{}"), 1);
@@ -1015,8 +1124,14 @@ mod repetition_guard_tests {
         let first = RepetitionScope::turn("scope-session-first", "same-turn");
         let second = RepetitionScope::turn("scope-session-second", "same-turn");
         for _ in 0..repetition_bound() {
-            record_tool_failure(&first, "read_file", "scope-input", &[], ToolFailureKind::ExecutionError,
-                "graph run:abc123 is missing");
+            record_tool_failure(
+                &first,
+                "read_file",
+                "scope-input",
+                &[],
+                ToolFailureKind::ExecutionError,
+                "graph run:abc123 is missing",
+            );
         }
         assert!(cause_blocked_for_tool(&first, "read_file"));
         assert!(!cause_blocked_for_tool(&second, "read_file"));
@@ -1031,9 +1146,21 @@ mod repetition_guard_tests {
         }
         assert!(observe_call_pattern(&first, "read_file"));
         assert!(!observe_call_pattern(&second, "read_file"));
-        assert!(!record_unchanged_inspection(&first, "scope-input", "revision-1"));
-        assert!(record_unchanged_inspection(&first, "scope-input", "revision-1"));
-        assert!(!record_unchanged_inspection(&second, "scope-input", "revision-1"));
+        assert!(!record_unchanged_inspection(
+            &first,
+            "scope-input",
+            "revision-1"
+        ));
+        assert!(record_unchanged_inspection(
+            &first,
+            "scope-input",
+            "revision-1"
+        ));
+        assert!(!record_unchanged_inspection(
+            &second,
+            "scope-input",
+            "revision-1"
+        ));
         mark_refusal_ignored(&first);
         assert!(!take_refusal_ignored(&second));
         clear_failure_breakers(&second);
@@ -1042,7 +1169,11 @@ mod repetition_guard_tests {
         assert!(cause_blocked_for_tool(&first, "read_file"));
         assert_eq!(repeated_call_count(&first, "read_file", "scope-input"), 1);
         assert_eq!(record_refused_frame(&first, "read_file", "{}"), 3);
-        assert!(record_unchanged_inspection(&first, "scope-input", "revision-1"));
+        assert!(record_unchanged_inspection(
+            &first,
+            "scope-input",
+            "revision-1"
+        ));
         clear_turn(&first);
         assert!(!cause_blocked_for_tool(&first, "read_file"));
     }
@@ -1052,8 +1183,14 @@ mod repetition_guard_tests {
         let first = RepetitionScope::reader(Some("reader:session"), Some("agent"));
         let second = RepetitionScope::reader(Some("reader"), Some("session:agent"));
         assert_ne!(first, second);
-        assert_ne!(RepetitionScope::reader(None, None), RepetitionScope::reader(Some("no-session"), Some("no-agent")));
-        assert_ne!(RepetitionScope::turn("same-session", "same-id"), RepetitionScope::execution("same-session", "same-id"));
+        assert_ne!(
+            RepetitionScope::reader(None, None),
+            RepetitionScope::reader(Some("no-session"), Some("no-agent"))
+        );
+        assert_ne!(
+            RepetitionScope::turn("same-session", "same-id"),
+            RepetitionScope::execution("same-session", "same-id")
+        );
         assert_eq!(served_read_count(&first, "reference"), 1);
         assert_eq!(served_read_count(&first, "reference"), 2);
         assert_eq!(served_read_count(&second, "reference"), 1);
@@ -1074,6 +1211,62 @@ mod repetition_guard_tests {
 
     fn err(turn: &RepetitionScope, kind: ToolFailureKind, msg: &str) -> Option<String> {
         record_tool_failure(turn, "task_review", "hash-1", &[], kind, msg)
+    }
+
+    #[test]
+    fn duplicate_pre_effect_failure_reuses_the_first_receipt_without_dispatch() {
+        let turn = turn!();
+        let first = r#"{"path":"a.rs","line":1}"#;
+        let reordered = r#"{ "line": 1, "path": "a.rs" }"#;
+        assert!(super::failed_call_receipt_for(&turn, "read_file", first).is_none());
+        super::record_failed_call_receipt(
+            &turn,
+            "read_file",
+            first,
+            ToolFailureKind::PermissionDenied,
+            "tool://first-receipt",
+        );
+        assert_eq!(
+            super::failed_call_receipt_for(&turn, "read_file", reordered),
+            Some((
+                ToolFailureKind::PermissionDenied,
+                "tool://first-receipt".to_string()
+            )),
+        );
+        assert!(super::failed_call_receipt_for(&turn, "read_file", r#"{"path":"b.rs"}"#).is_none());
+        clear_failure_breakers(&turn);
+        assert!(super::failed_call_receipt_for(&turn, "read_file", first).is_none());
+    }
+
+    #[test]
+    fn only_pre_effect_failure_classes_get_duplicate_dispatch_receipts() {
+        let turn = turn!();
+        for kind in [
+            ToolFailureKind::PermissionDenied,
+            ToolFailureKind::ApprovalDenied,
+            ToolFailureKind::HookDenied,
+            ToolFailureKind::InputContractRejected,
+        ] {
+            let input = format!("{kind:?}");
+            super::record_failed_call_receipt(&turn, "tool", &input, kind, "tool://pre-effect");
+            assert_eq!(
+                super::failed_call_receipt_for(&turn, "tool", &input),
+                Some((kind, "tool://pre-effect".to_string())),
+            );
+        }
+        for kind in [
+            ToolFailureKind::ExecutionError,
+            ToolFailureKind::Unknown,
+            ToolFailureKind::Timeout,
+            ToolFailureKind::Panic,
+        ] {
+            let input = format!("{kind:?}");
+            super::record_failed_call_receipt(&turn, "tool", &input, kind, "tool://must-reconcile");
+            assert!(
+                super::failed_call_receipt_for(&turn, "tool", &input).is_none(),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
@@ -1283,7 +1476,8 @@ mod repetition_guard_tests {
         let input = "hash-cross-turn";
         let message = "execution graph `run:abc123` does not exist";
         for turn_index in 0..19 {
-            let turn = RepetitionScope::turn("guard-test-session", &format!("turn-cross-{turn_index}"));
+            let turn =
+                RepetitionScope::turn("guard-test-session", &format!("turn-cross-{turn_index}"));
             record_tool_failure(
                 &turn,
                 tool,

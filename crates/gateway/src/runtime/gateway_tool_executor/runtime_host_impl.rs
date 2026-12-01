@@ -379,6 +379,7 @@ impl GatewayToolExecutor {
             let binding = RuntimeToolExecutionBinding { action_invocation,
                     tool_lease: Some(&step_lease),
                     action_id: Some(request.idempotency_key.as_str()),
+                    call_id: Some(request.tool_use_id.as_str()),
                     session_id: request.session_id.as_deref(),
                     authorized_scopes: &request.authorized_scopes,
                     memory_context: request.memory_context.as_ref(),

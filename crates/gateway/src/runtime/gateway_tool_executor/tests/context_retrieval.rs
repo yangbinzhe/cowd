@@ -249,7 +249,7 @@ async fn context_retrieve_reads_the_exact_runtime_memory_binding() {
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: Some("working-memory-pin"),
+        action_id: Some("working-memory-pin"), call_id: Some("working-memory-pin-call"),
         session_id: Some("session-exact"),
         authorized_scopes: &[],
         memory_context: Some(&context),
@@ -262,7 +262,7 @@ async fn context_retrieve_reads_the_exact_runtime_memory_binding() {
     };
     let note_input = json!({"kind":"hypothesis","title":"private source hypothesis","content":"Possible cause only: this is not a verified observation."});
     let note_binding = RuntimeToolExecutionBinding {
-        action_id: Some("private-note-1"),
+        action_id: Some("private-note-1"), call_id: Some("private-note-1-call"),
         ..binding
     };
     let note = executor
@@ -338,7 +338,7 @@ async fn context_retrieve_reads_the_exact_runtime_memory_binding() {
             "working_context",
             note["pin_request"]["input"].clone(),
             RuntimeToolExecutionBinding {
-                action_id: Some("pin-private-note"),
+                action_id: Some("pin-private-note"), call_id: Some("pin-private-note-call"),
                 ..binding
             },
         )
@@ -350,7 +350,7 @@ async fn context_retrieve_reads_the_exact_runtime_memory_binding() {
             "working_context",
             json!({"operation":"unpin","source":{"kind":"memory","memory_id":id}}),
             RuntimeToolExecutionBinding {
-                action_id: Some("unpin-private-note"),
+                action_id: Some("unpin-private-note"), call_id: Some("unpin-private-note-call"),
                 ..binding
             },
         )
@@ -410,7 +410,7 @@ async fn context_retrieve_reads_the_exact_runtime_memory_binding() {
                 "working_context",
                 entry["next_request"]["input"].clone(),
                 RuntimeToolExecutionBinding {
-                    action_id: Some(&action),
+                    action_id: Some(&action), call_id: Some(&action),
                     ..binding
                 },
             )
@@ -464,7 +464,7 @@ async fn context_retrieve_reads_the_exact_runtime_memory_binding() {
             "working_context",
             json!({"operation":"unpin","source":source}),
             RuntimeToolExecutionBinding {
-                action_id: Some("working-memory-unpin"),
+                action_id: Some("working-memory-unpin"), call_id: Some("working-memory-unpin-call"),
                 ..binding
             },
         )
@@ -836,7 +836,7 @@ async fn context_fact_directory_and_exact_evidence_use_runtime_data_lease_and_re
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: Some("fact-discovery"),
+        action_id: Some("fact-discovery"), call_id: Some("fact-discovery-call"),
         session_id: Some("session-facts"),
         authorized_scopes: &[],
         memory_context: None,
@@ -1102,7 +1102,7 @@ async fn context_matrix_directory_reads_complete_scoped_json_and_rejects_changed
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: Some("matrix-discovery"),
+        action_id: Some("matrix-discovery"), call_id: Some("matrix-discovery-call"),
         session_id: Some("session-matrix"),
         authorized_scopes: &[],
         memory_context: None,
@@ -1394,7 +1394,7 @@ async fn context_session_discovery_pages_beyond_512_and_binds_exact_message_revi
     let binding = RuntimeToolExecutionBinding {
         action_invocation: None,
         tool_lease: None,
-        action_id: Some("session-discovery"),
+        action_id: Some("session-discovery"), call_id: Some("session-discovery-call"),
         session_id: Some("session-000"),
         authorized_scopes: &[],
         memory_context: None,

@@ -384,23 +384,19 @@ pub(super) fn snapshot_agentic_tools(
     permission_ceiling: PermissionMode,
     resource_scopes: &[String],
 ) -> AgenticToolHostSnapshot {
-    let requested = requested_tools.iter().cloned().collect::<Vec<_>>();
     let Some(lease) = host.pin_step_catalog() else {
         return AgenticToolHostSnapshot::default();
     };
     let metadata = lease.catalog_receipt();
     let projection =
         crate::tool_host::DelegatedCatalogProjection::new(&lease, &metadata, requested_tools);
-    let exposed = host.delegated_tool_definitions(&requested);
+    // The immutable Agent grant covers the admitted capability closure, not the
+    // schemas visible on the first provider request. Discovery may activate any
+    // member of this closure later in the same Agent run; intersecting with the
+    // current exposure here made activation succeed and dispatch fail against the
+    // older packet grant. Exposure is a presentation concern, never the ceiling.
     let tools = projection
         .definitions()
-        .filter(|definition| {
-            exposed.iter().any(|actual| {
-                actual.name == definition.name
-                    && actual.input_schema == definition.input_schema
-                    && actual.description == definition.description
-            })
-        })
         .filter_map(|definition| {
             projection
                 .discover(
@@ -518,7 +514,75 @@ mod capability_truth_tests {
         capability_gap_constraints, effective_capabilities_after_intersection,
         intersect_agentic_tools, AgenticToolHostSnapshot,
     };
+    use crate::PermissionMode;
     use harness_contract::agent::AgentCapability;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn immutable_grant_contains_deferred_capability_closure() {
+        struct InitiallyDeferredHost(tools::ToolHostLease);
+        #[async_trait::async_trait]
+        impl crate::RuntimeExecutionHost for InitiallyDeferredHost {
+            fn pin_step_catalog(&self) -> Option<tools::ToolHostLease> {
+                Some(self.0.clone())
+            }
+
+            fn delegated_tool_definitions(
+                &self,
+                names: &[String],
+            ) -> Vec<crate::ProviderToolDefinition> {
+                // The first provider request exposes discovery but defers the
+                // reader. The immutable grant must still contain the reader.
+                names
+                    .iter()
+                    .filter(|name| name.as_str() == "tool_search")
+                    .filter_map(|name| {
+                        self.0
+                            .snapshot()
+                            .catalog
+                            .definitions(None)
+                            .into_iter()
+                            .find(|definition| &definition.name == name)
+                            .map(|definition| crate::ProviderToolDefinition {
+                                name: definition.name,
+                                description: definition.description,
+                                input_schema: definition.input_schema,
+                            })
+                    })
+                    .collect()
+            }
+
+            async fn execute_runtime_tool(
+                &self,
+                _: &crate::RuntimeToolExecutionRequest,
+            ) -> crate::RuntimeToolExecutionOutcome {
+                panic!("admission never invokes a tool")
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let host = InitiallyDeferredHost(
+            tools::ToolHost::builtin("deferred-capability-closure", root.path()).pin_snapshot(),
+        );
+        let requested = BTreeSet::from(["tool_search".to_string(), "read_file".to_string()]);
+        let snapshot = super::snapshot_agentic_tools(
+            &host,
+            &requested,
+            PermissionMode::ReadOnly,
+            &["read:.".to_string()],
+        );
+        assert_eq!(
+            snapshot.tools, requested,
+            "activation may narrow presentation but must never shrink the immutable grant"
+        );
+        assert!(
+            snapshot.tools.contains("read_file"),
+            "the deferred reader remains in the immutable grant"
+        );
+        assert!(
+            snapshot.tools.contains("tool_search"),
+            "discovery remains in the immutable grant"
+        );
+    }
 
     #[test]
     #[ignore = "the surface now authenticates the registered interface only and refuses the call by lease; this case pins the older scope-filtered surface"]

@@ -1223,7 +1223,7 @@ mod tests {
         let live = serde_json::json!({"scenarios": [{
             "scenario_id": "partial", "trace": {"archived": true},
             "observation_integrity":{"timeline_drained":true,"cursor_monotonic":true,"omitted_changes":0},
-            "metrics": {"model_rounds": 1, "provider_attempt_count": 2,
+            "metrics": {"provider_rounds": 1, "provider_attempt_count": 2,
                 "provider_usage_records": 1, "usage_unknown_attempts": 1,
                 "provider_attempt_cache_dimensions_unknown_count":0,
                 "cache_creation_input_tokens":0,"cache_read_input_tokens":0,

@@ -107,12 +107,17 @@ struct HistoryProgress {
 impl HistoryProgress {
     fn parse(summary: &Value) -> Option<Self> {
         let root = summary.get("execution_id")?.as_str()?;
-        if root.is_empty() { return None; }
+        if root.is_empty() {
+            return None;
+        }
         let value = summary.get("history_progress")?;
         value.get("position")?; // Missing cannot establish a comparable source position.
         let progress: harness_contract::projection::HistoryVerificationProgress =
             serde_json::from_value(value.clone()).ok()?;
-        progress.is_valid().then_some(Self { execution: root.into(), progress })
+        progress.is_valid().then_some(Self {
+            execution: root.into(),
+            progress,
+        })
     }
 }
 
@@ -427,7 +432,8 @@ impl LiveScenarioObserver {
                 }
             } else {
                 if !timeline_body_observed(&event) {
-                    self.timeline_unobserved_bodies = self.timeline_unobserved_bodies.saturating_add(1);
+                    self.timeline_unobserved_bodies =
+                        self.timeline_unobserved_bodies.saturating_add(1);
                 }
                 self.timeline_event_payloads.insert(identity, event.clone());
                 self.timeline_events.push(event.clone());
@@ -520,22 +526,38 @@ impl LiveScenarioObserver {
         self.update_phase_from_root(summary);
         let history_advanced = if let Some(next) = HistoryProgress::parse(summary) {
             match &self.last_history_progress {
-                Some(previous) if previous.execution == next.execution
-                    && previous.progress.source_fence_identity == next.progress.source_fence_identity
-                    && previous.progress.target_cursor == next.progress.target_cursor
-                    && previous.progress.target_graph_revision == next.progress.target_graph_revision => {
-                    if next.progress.position >= previous.progress.position && next.progress.verified_through >= previous.progress.verified_through {
-                        let advanced = next.progress.position > previous.progress.position || next.progress.verified_through > previous.progress.verified_through;
-                        if advanced && !next.progress.new_prefix_committed { false } else {
+                Some(previous)
+                    if previous.execution == next.execution
+                        && previous.progress.source_fence_identity
+                            == next.progress.source_fence_identity
+                        && previous.progress.target_cursor == next.progress.target_cursor
+                        && previous.progress.target_graph_revision
+                            == next.progress.target_graph_revision =>
+                {
+                    if next.progress.position >= previous.progress.position
+                        && next.progress.verified_through >= previous.progress.verified_through
+                    {
+                        let advanced = next.progress.position > previous.progress.position
+                            || next.progress.verified_through > previous.progress.verified_through;
+                        if advanced && !next.progress.new_prefix_committed {
+                            false
+                        } else {
                             self.last_history_progress = Some(next);
                             advanced
                         }
-                    } else { false }
+                    } else {
+                        false
+                    }
                 }
                 Some(previous) if previous.execution != next.execution => false,
-                _ => { self.last_history_progress = Some(next); false }
+                _ => {
+                    self.last_history_progress = Some(next);
+                    false
+                }
             }
-        } else { false };
+        } else {
+            false
+        };
         let fingerprint = fingerprint.unwrap_or_default();
         let changed = self.last_root_fingerprint.as_deref() != Some(fingerprint);
         if changed {
@@ -558,7 +580,14 @@ impl LiveScenarioObserver {
             }
         } else if history_advanced && self.root_baseline_seen {
             self.mark_progress(elapsed_ms);
-            self.record_changed("root", path, "history_progress", elapsed_ms, bytes, summary.clone());
+            self.record_changed(
+                "root",
+                path,
+                "history_progress",
+                elapsed_ms,
+                bytes,
+                summary.clone(),
+            );
             true
         } else {
             self.record_span(
@@ -968,7 +997,7 @@ impl LiveScenarioObserver {
 /// The liveness clock must answer "is the execution still doing work", not "is the
 /// projection still changing". Runtime maintains its own periodic projections, and
 /// those events arrive forever: in one live run the timeline carried 170
-/// `model.item_completed` events and 84 provider request/outcome pairs, yet the
+/// `model_items` events and 84 provider request/outcome pairs, yet the
 /// inactivity clock was kept alive almost entirely by `evolution.*` case indexing,
 /// `runtime.strategy.outcome` bookkeeping and `resource.admission.granted`
 /// renewals. The turn had been silent for 33 minutes while the evaluator still
@@ -980,7 +1009,7 @@ impl LiveScenarioObserver {
 pub(crate) fn is_execution_activity(kind: &str) -> bool {
     matches!(
         kind,
-        "model.item_completed"
+        "model_items"
             | "context.provider_request_packed"
             | "context.provider_attempt_outcome"
             | "agent.provider.first_output"
@@ -1428,35 +1457,77 @@ mod tests {
     fn r685_history_progress_requires_same_root_fence_cut_and_monotonic_position() {
         let fence = format!("sha256:{}", "a".repeat(64));
         let other_fence = format!("sha256:{}", "b".repeat(64));
-        let summary = |execution: &str, fence: &str, cut: u64, position: u64, verified: u64| json!({
-            "execution_id":execution, "terminal_state":"pending", "live_status":"calling_model",
-            "history_progress":{"source_fence_identity":fence,"new_prefix_committed":true,
-                "target_cursor":cut,"target_graph_revision":7,"position":[position,0],"verified_through":verified}
-        });
+        let summary = |execution: &str, fence: &str, cut: u64, position: u64, verified: u64| {
+            json!({
+                "execution_id":execution, "terminal_state":"pending", "live_status":"calling_model",
+                "history_progress":{"source_fence_identity":fence,"new_prefix_committed":true,
+                    "target_cursor":cut,"target_graph_revision":7,"position":[position,0],"verified_through":verified}
+            })
+        };
         let mut observer = LiveScenarioObserver::default();
-        let observe = |observer: &mut LiveScenarioObserver, value: Value, time|
-            observer.observe_root("/execution", &Ok(value), Some("same-graph"), None, time);
-        assert!(!observe(&mut observer, summary("root", &fence, 100, 10, 5), 1));
-        assert!(observe(&mut observer, summary("root", &fence, 100, 11, 5), 2));
-        assert!(!observe(&mut observer, summary("root", &fence, 100, 11, 5), 3));
+        let observe = |observer: &mut LiveScenarioObserver, value: Value, time| {
+            observer.observe_root("/execution", &Ok(value), Some("same-graph"), None, time)
+        };
+        assert!(!observe(
+            &mut observer,
+            summary("root", &fence, 100, 10, 5),
+            1
+        ));
+        assert!(observe(
+            &mut observer,
+            summary("root", &fence, 100, 11, 5),
+            2
+        ));
+        assert!(!observe(
+            &mut observer,
+            summary("root", &fence, 100, 11, 5),
+            3
+        ));
         let mut not_committed = summary("root", &fence, 100, 12, 6);
         not_committed["history_progress"]["new_prefix_committed"] = json!(false);
         assert!(!observe(&mut observer, not_committed, 3));
         let mut flag_only = summary("root", &fence, 100, 11, 5);
         flag_only["history_progress"]["new_prefix_committed"] = json!(false);
         assert!(!observe(&mut observer, flag_only, 3));
-        assert!(!observe(&mut observer, summary("root", &fence, 100, 9, 6), 4));
-        assert!(!observe(&mut observer, summary("root", &fence, 100, 10, 5), 5));
+        assert!(!observe(
+            &mut observer,
+            summary("root", &fence, 100, 9, 6),
+            4
+        ));
+        assert!(!observe(
+            &mut observer,
+            summary("root", &fence, 100, 10, 5),
+            5
+        ));
         let mut absent = summary("root", &fence, 100, 12, 6);
         absent["history_progress"]["source_fence_identity"] = Value::Null;
         assert!(!observe(&mut observer, absent, 6));
         let mut missing_position = summary("root", &fence, 100, 12, 6);
-        missing_position["history_progress"].as_object_mut().unwrap().remove("position");
+        missing_position["history_progress"]
+            .as_object_mut()
+            .unwrap()
+            .remove("position");
         assert!(!observe(&mut observer, missing_position, 6));
-        assert!(!observe(&mut observer, summary("foreign", &fence, 100, 90, 90), 7));
-        assert!(!observe(&mut observer, summary("root", &fence, 101, 12, 6), 8));
-        assert!(!observe(&mut observer, summary("root", &other_fence, 101, 12, 6), 9));
-        assert!(observe(&mut observer, summary("root", &other_fence, 101, 12, 7), 10));
+        assert!(!observe(
+            &mut observer,
+            summary("foreign", &fence, 100, 90, 90),
+            7
+        ));
+        assert!(!observe(
+            &mut observer,
+            summary("root", &fence, 101, 12, 6),
+            8
+        ));
+        assert!(!observe(
+            &mut observer,
+            summary("root", &other_fence, 101, 12, 6),
+            9
+        ));
+        assert!(observe(
+            &mut observer,
+            summary("root", &other_fence, 101, 12, 7),
+            10
+        ));
         assert_eq!(observer.progress_observations(), 2);
     }
 
@@ -1593,11 +1664,7 @@ mod tests {
     #[test]
     fn housekeeping_events_do_not_re_arm_the_liveness_clock() {
         let mut observer = LiveScenarioObserver::default();
-        observer.observe_timeline_page(
-            "/timeline",
-            &Ok(timeline_page(0, 1, true, "v2:1:1:0")),
-            10,
-        );
+        observer.observe_timeline_page("/timeline", &Ok(timeline_page(0, 1, true, "v2:1:1:0")), 10);
         assert_eq!(observer.progress_observations(), 0);
 
         observer.observe_timeline_page(
@@ -1623,7 +1690,7 @@ mod tests {
         observer.observe_timeline_page(
             "/timeline",
             &Ok(events_of_kind(
-                &[("model.item_completed", 6), ("tool.invocation.completed", 7)],
+                &[("model_items", 6), ("tool.invocation.completed", 7)],
                 "v2:1:8:0",
             )),
             30,
@@ -1637,7 +1704,7 @@ mod tests {
 
     #[test]
     fn the_activity_allowlist_rejects_unknown_kinds() {
-        assert!(is_execution_activity("model.item_completed"));
+        assert!(is_execution_activity("model_items"));
         assert!(is_execution_activity("context.provider_attempt_outcome"));
         assert!(is_execution_activity("execution_node.transitioned"));
         assert!(is_execution_activity("agentic.action_applied"));

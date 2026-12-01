@@ -36,7 +36,9 @@ async fn snapshot_once(
         .graph_projection(execution_id)
         .await?;
     if graph.commit_cursor > cursor {
-        return Err(RuntimeServicesError::Invariant("history prefix: graph ahead of requested cut".into()));
+        return Err(RuntimeServicesError::Invariant(
+            "history prefix: graph ahead of requested cut".into(),
+        ));
     }
     let scope = ExecutionProjectionScope::load_budgeted(
         services,
@@ -53,13 +55,16 @@ async fn snapshot_once(
     if let Some(mut projection) = services.cached_execution_projection(&cache_key) {
         if !proof_deferred
             && budget.cached_source_current(services, execution_id, cursor)?
-            && !projection.health.iter().any(|entity| entity.kind == "history_verification" && entity.status.as_deref() == Some("incomplete"))
+            && !projection.health.iter().any(|entity| {
+                entity.kind == "history_verification"
+                    && entity.status.as_deref() == Some("incomplete")
+            })
             && !projection
-            .terminal_axes
-            .execution
-            .evidence_refs
-            .iter()
-            .any(|reference| super::settlement::local_reference(reference))
+                .terminal_axes
+                .execution
+                .evidence_refs
+                .iter()
+                .any(|reference| super::settlement::local_reference(reference))
         {
             projection.live = services.execution_live(execution_id);
             return Ok(projection);
@@ -124,30 +129,57 @@ mod cut_race_tests {
         let services = RuntimeServices::in_memory().unwrap();
         let mut graph = ExecutionGraph::new("projection cut race");
         crate::test_support::attach_execution_graph_lineage(&mut graph);
-        let graph = services.commit_service().register_graph(graph).unwrap().graph;
+        let graph = services
+            .commit_service()
+            .register_graph(graph)
+            .unwrap()
+            .graph;
         let old_cut = services.event_store().durable_commit_cursor().unwrap();
         let old_projection = services.graph_state_store().projection(&graph.id).unwrap();
         let mut budget = history::RequestBudget::default();
         budget.enable_incremental();
         budget.capture_source_fence(&services).unwrap();
         let scope = ExecutionProjectionScope::load_budgeted(
-            &services, &graph.id, &old_projection, true, old_cut, &mut budget,
-        ).unwrap();
-        let current = services.commit_service().apply_command(&graph,
-            &ExecutionGraphCommand::Start { expected_revision: graph.revision }).unwrap().graph;
-        let error = history::load_scope_budgeted(&services, &scope, old_cut, false, &mut budget).unwrap_err();
+            &services,
+            &graph.id,
+            &old_projection,
+            true,
+            old_cut,
+            &mut budget,
+        )
+        .unwrap();
+        let current = services
+            .commit_service()
+            .apply_command(
+                &graph,
+                &ExecutionGraphCommand::Start {
+                    expected_revision: graph.revision,
+                },
+            )
+            .unwrap()
+            .graph;
+        let error = history::load_scope_budgeted(&services, &scope, old_cut, false, &mut budget)
+            .unwrap_err();
         assert!(history::is_graph_ahead_of_cut(&error));
         let before_retry = budget.consumed_work();
         budget.restart_after_cut_race().unwrap();
         assert!(budget.request_source.is_none());
         assert_eq!(budget.consumed_work(), (before_retry.0 + 1, before_retry.1));
         let context = ProjectionQueryContext {
-            principal: "test".into(), workspace_id: services.workspace_key().to_string(),
-            session_scopes: Vec::new(), mission_scopes: Vec::new(),
-            visibility_grants: vec![format!("workspace:{}", services.workspace_key()), "resource:*".into()],
-            detail_scope: ProjectionDetailScope::Full, authorization_revision: 1,
+            principal: "test".into(),
+            workspace_id: services.workspace_key().to_string(),
+            session_scopes: Vec::new(),
+            mission_scopes: Vec::new(),
+            visibility_grants: vec![
+                format!("workspace:{}", services.workspace_key()),
+                "resource:*".into(),
+            ],
+            detail_scope: ProjectionDetailScope::Full,
+            authorization_revision: 1,
         };
-        let projection = snapshot_once(&services, &graph.id, &context, &mut budget).await.unwrap();
+        let projection = snapshot_once(&services, &graph.id, &context, &mut budget)
+            .await
+            .unwrap();
         assert_eq!(projection.graph.revision, current.revision);
         assert!(projection.cursor > old_cut);
         assert!(projection.graph.commit_cursor <= projection.cursor);
@@ -200,7 +232,9 @@ pub(super) fn materialize_snapshot(
         incomplete.id = format!("history-verification:{execution_id}");
         incomplete.kind = "history_verification".into();
         incomplete.status = Some("incomplete".into());
-        incomplete.summary = Some("Canonical history verification is incomplete; no terminal proof is available".into());
+        incomplete.summary = Some(
+            "Canonical history verification is incomplete; no terminal proof is available".into(),
+        );
         incomplete.detail = Some(serde_json::json!({
             "new_prefix_committed": false,
             "sources": facts.iter().map(|(identity, state)| (identity.clone(), state.progress())).collect::<BTreeMap<_, _>>(),
@@ -248,7 +282,9 @@ pub(super) fn materialize_snapshot(
         .get(execution_id)
         .and_then(|state| state.cancellation.clone());
     let concurrency = execution_concurrency(services, &graph, &scope);
-    let history_verification_progress = facts.get(execution_id).and_then(history::HistoryState::machine_progress);
+    let history_verification_progress = facts
+        .get(execution_id)
+        .and_then(history::HistoryState::machine_progress);
     let mut projection = ExecutionProjection {
         terminal_axes,
         history_verification_progress,
@@ -1203,7 +1239,7 @@ pub(super) fn entity_from_runtime_event(
     // references; raw evidence remains behind its dedicated authority.
     let detail = if full && strategy_event {
         Some(safe_strategy_event_detail(&event))
-    } else if full && event.kind == "model.item_completed" {
+    } else if full && event.kind == "model_items" {
         // This event contains only provider-visible text, public reasoning
         // summaries, or a governed tool call. Private reasoning is never
         // persisted by ModelStreamReducer, so an authorized full projection
@@ -1462,33 +1498,67 @@ mod directory_grant_tests {
             "read:/etc/passwd",
             "write:crates/runtime/src/lib.rs",
         ] {
-            assert!(!strategy_ref_visible(path, &context, Some("read")), "{path}");
+            assert!(
+                !strategy_ref_visible(path, &context, Some("read")),
+                "{path}"
+            );
         }
     }
     #[test]
     fn new_team_profiles_reuse_original_exact_and_directory_matcher() {
         let cases = [
-            ("live-group-theory-v1", "read:crates/runtime/src/agentic/action_service.rs", "read:crates/runtime/src/lib.rs"),
-            ("live-three-domain-team-v1", "read:crates/memory/src/lib.rs", "read:crates/tools/src/lib.rs"),
-            ("live-agent-escalation-v1", "read:crates/gateway/src/main.rs", "read:crates/memory/src/lib.rs"),
-            ("live-large-scale-v1", "read:crates/gateway/src/api_routes/runtime_routes.rs", "read:crates/runtime/src/lib.rs"),
+            (
+                "live-group-theory-v1",
+                "read:crates/runtime/src/agentic/action_service.rs",
+                "read:crates/runtime/src/lib.rs",
+            ),
+            (
+                "live-three-domain-team-v1",
+                "read:crates/memory/src/lib.rs",
+                "read:crates/tools/src/lib.rs",
+            ),
+            (
+                "live-agent-escalation-v1",
+                "read:crates/gateway/src/main.rs",
+                "read:crates/memory/src/lib.rs",
+            ),
+            (
+                "live-large-scale-v1",
+                "read:crates/gateway/src/api_routes/runtime_routes.rs",
+                "read:crates/runtime/src/lib.rs",
+            ),
         ];
         for (corpus, allowed, outside) in cases {
             let context = ProjectionQueryContext {
-                principal: "original-session-owner".into(), workspace_id: "workspace".into(),
-                session_scopes: vec!["session".into()], mission_scopes: vec![],
+                principal: "original-session-owner".into(),
+                workspace_id: "workspace".into(),
+                session_scopes: vec!["session".into()],
+                mission_scopes: vec![],
                 visibility_grants: harness_contract::evaluation::evaluation_fixture_profile(corpus)
-                    .unwrap().observer_resource_grants,
-                detail_scope: ProjectionDetailScope::Full, authorization_revision: 1,
+                    .unwrap()
+                    .observer_resource_grants,
+                detail_scope: ProjectionDetailScope::Full,
+                authorization_revision: 1,
             };
-            assert!(strategy_ref_visible(allowed, &context, Some("read")), "{corpus}");
-            assert!(!strategy_ref_visible(outside, &context, Some("read")), "{corpus}");
-            for bad in [allowed.replacen("read:", "write:", 1),
+            assert!(
+                strategy_ref_visible(allowed, &context, Some("read")),
+                "{corpus}"
+            );
+            assert!(
+                !strategy_ref_visible(outside, &context, Some("read")),
+                "{corpus}"
+            );
+            for bad in [
+                allowed.replacen("read:", "write:", 1),
                 "read:crates/runtime-extra/src/lib.rs".into(),
-                "read:crates/runtime/../tools/src/lib.rs".into(), "read:/etc/passwd".into()] {
-                assert!(!strategy_ref_visible(&bad, &context, Some("read")), "{corpus}/{bad}");
+                "read:crates/runtime/../tools/src/lib.rs".into(),
+                "read:/etc/passwd".into(),
+            ] {
+                assert!(
+                    !strategy_ref_visible(&bad, &context, Some("read")),
+                    "{corpus}/{bad}"
+                );
             }
         }
     }
-
 }

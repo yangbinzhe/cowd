@@ -88,7 +88,9 @@ pub(crate) fn original_static_file_scopes(
                 let search_path = if tool_id == "glob_search" {
                     match request.get("path") {
                         None | Some(Value::Null) => Some(".".to_string()),
-                        Some(Value::String(value)) if value.trim().is_empty() => Some(".".to_string()),
+                        Some(Value::String(value)) if value.trim().is_empty() => {
+                            Some(".".to_string())
+                        }
                         value => directory_path(value),
                     }
                 } else {
@@ -122,7 +124,9 @@ pub(crate) fn original_static_file_scopes(
                         }) {
                     // A nested search may resolve its base through a symlink,
                     // so certify the workspace rather than a lexical subtree.
-                    request.get("pattern").and_then(Value::as_str)
+                    request
+                        .get("pattern")
+                        .and_then(Value::as_str)
                         .filter(|pattern| !pattern.contains(['{', '}', '\\']))
                         .and_then(|_| search_path.clone())
                         .map(|_| ".".to_string())
@@ -168,7 +172,10 @@ pub(crate) fn original_static_file_scopes(
                     );
                 }
             } else {
-                let default_root = input.get("roots").is_none_or(Value::is_null).then(|| ".".to_string());
+                let default_root = input
+                    .get("roots")
+                    .is_none_or(Value::is_null)
+                    .then(|| ".".to_string());
                 add(read, default_root, ProofEffectPurpose::InputRead);
             }
         }
@@ -734,11 +741,13 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
     }
     let mut calls = Vec::new();
     let mut declared_calls = 0usize;
+    let mut dispatch_rejections = Vec::new();
     for step in &parsed.steps {
         let (operation, _) = step_descriptor(&step.kind);
         let mut append = |tool: &str, input: &Value, maximum_calls: usize, compute: bool| {
             if tool.contains('$') || !is_allowed_orchestration_tool(tool) {
-                return Err(orchestration_dispatch_rejection(tool));
+                dispatch_rejections.push(orchestration_dispatch_rejection(tool));
+                return Ok::<bool, String>(false);
             }
             let mut references = Vec::new();
             let value = if compute { &input["input"] } else { input };
@@ -759,11 +768,13 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
                 references,
                 maximum_calls,
             });
-            Ok::<(), String>(())
+            Ok::<bool, String>(true)
         };
         match &step.kind {
             StepKind::Call { tool, input } | StepKind::When { tool, input, .. } => {
-                append(tool, input, 1, false)?;
+                if !append(tool, input, 1, false)? {
+                    continue;
+                }
                 if matches!(&step.kind, StepKind::Call { .. }) {
                     declared_calls += 1;
                 }
@@ -773,12 +784,16 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
                     return Err(format!("batch exceeds the limit of {MAX_MAP_ITEMS}"));
                 }
                 for call in calls {
-                    append(&call.tool, &call.input, 1, false)?;
+                    if !append(&call.tool, &call.input, 1, false)? {
+                        continue;
+                    }
                 }
                 declared_calls += calls.len();
             }
             StepKind::Map { tool, input, .. } => {
-                append(tool, input, MAX_MAP_ITEMS, false)?;
+                if !append(tool, input, MAX_MAP_ITEMS, false)? {
+                    continue;
+                }
             }
             StepKind::Repeat {
                 tool, input, max, ..
@@ -786,7 +801,9 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
                 if *max > MAX_REPEAT {
                     return Err(format!("repeat exceeds the limit of {MAX_REPEAT}"));
                 }
-                append(tool, input, *max, false)?;
+                if !append(tool, input, *max, false)? {
+                    continue;
+                }
             }
             StepKind::Compute {
                 language,
@@ -801,12 +818,14 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
                         "compute supports python or javascript, got `{language}`"
                     ));
                 }
-                append(
+                if !append(
                     "execute_code",
                     &json!({"language": language, "code": code, "input": input, "input_files": []}),
                     1,
                     true,
-                )?;
+                )? {
+                    continue;
+                }
                 declared_calls += 1;
             }
             StepKind::Filter { .. } | StepKind::Collect { .. } => {}
@@ -817,11 +836,19 @@ fn parse_preflight(input: &Value) -> Result<(OrchestrateInput, Vec<PreflightCall
             ));
         }
     }
+    if !dispatch_rejections.is_empty() {
+        return Err(format!(
+            "tool_orchestrate static capability preflight rejected all invalid sub-calls: {}",
+            dispatch_rejections.join("; ")
+        ));
+    }
     Ok((parsed, calls))
 }
 
 fn has_incomplete_search<'a>(items: impl Iterator<Item = (&'a str, bool)>) -> bool {
-    items.into_iter().any(|(tool, incomplete)| tool == "grep_search" && incomplete)
+    items
+        .into_iter()
+        .any(|(tool, incomplete)| tool == "grep_search" && incomplete)
 }
 
 fn evaluate(
@@ -864,7 +891,12 @@ fn evaluate(
                 call_tool_uncounted(lease, step_index, step_id, call.3, &call.1, &call.2)
             });
             *total_calls += items.len();
-            if has_incomplete_search(items.iter().zip(&results).map(|(item, result)| (item.1.as_str(), result.output.is_none()))) {
+            if has_incomplete_search(
+                items
+                    .iter()
+                    .zip(&results)
+                    .map(|(item, result)| (item.1.as_str(), result.output.is_none())),
+            ) {
                 lease.discard_orchestrated_searches();
             }
             let collect = matches!(on_error, Some(OnError::Collect));
@@ -913,7 +945,9 @@ fn evaluate(
                 ));
             }
             // Bounded parallel fan-out, matching `read_many`/`grep_many`.
-            if tool == "grep_search" && items.is_empty() { lease.discard_orchestrated_searches(); }
+            if tool == "grep_search" && items.is_empty() {
+                lease.discard_orchestrated_searches();
+            }
             let indexed = items.iter().cloned().enumerate().collect::<Vec<_>>();
             let results =
                 crate::executor::run_ordered_batch(indexed, max_concurrency, |(position, item)| {
@@ -1001,7 +1035,9 @@ fn evaluate(
                 let resolved = resolve_value(input, state, None)?;
                 call_tool(lease, step_index, step_id, 0, tool, &resolved, total_calls)
             } else {
-                if tool == "grep_search" { lease.discard_orchestrated_searches(); }
+                if tool == "grep_search" {
+                    lease.discard_orchestrated_searches();
+                }
                 Ok(Value::Null)
             }
         }
@@ -1033,7 +1069,9 @@ fn evaluate(
                     total_calls,
                 )?;
             }
-            if tool == "grep_search" && *total_calls == before { lease.discard_orchestrated_searches(); }
+            if tool == "grep_search" && *total_calls == before {
+                lease.discard_orchestrated_searches();
+            }
             Ok(last)
         }
     }
@@ -1076,19 +1114,26 @@ fn call_tool_uncounted(
         return Err(orchestration_dispatch_rejection(tool));
     }
     // Other child tools are not represented by search novelty candidates.
-    if tool != "grep_search" { lease.discard_orchestrated_searches(); }
+    if tool != "grep_search" {
+        lease.discard_orchestrated_searches();
+    }
     let located = lease.with_read_location(step_index, step_id, position);
     let output = match execute_with_lease(&located, tool, input) {
         Ok(output) => output,
         Err(error) => {
-            if tool == "grep_search" { lease.discard_orchestrated_searches(); }
+            if tool == "grep_search" {
+                lease.discard_orchestrated_searches();
+            }
             return Err(error);
         }
     };
     if tool == "read_file" {
         lease.record_orchestrated_read(step_index, step_id, position, input, &output)?;
     } else if tool == "grep_search" {
-        if lease.record_orchestrated_search(step_index, step_id, position, tool, input, &output).is_err() {
+        if lease
+            .record_orchestrated_search(step_index, step_id, position, tool, input, &output)
+            .is_err()
+        {
             lease.discard_orchestrated_searches();
         }
     }
@@ -1310,15 +1355,24 @@ mod tests {
     #[test]
     fn batch_worker_panic_marks_only_failed_search_incomplete() {
         let results = crate::executor::run_ordered_batch(vec![0, 1], Some(2), |index| {
-            if index == 1 { panic!("intentional local worker panic"); }
+            if index == 1 {
+                panic!("intentional local worker panic");
+            }
             Ok(serde_json::json!({"ok":true}))
         });
-        assert!(has_incomplete_search(["read_file", "grep_search"].into_iter().zip(&results)
-            .map(|(tool, result)| (tool, result.output.is_none()))));
-        assert!(!has_incomplete_search(["grep_search", "read_file"].into_iter().zip(&results)
-            .map(|(tool, result)| (tool, result.output.is_none()))));
+        assert!(has_incomplete_search(
+            ["read_file", "grep_search"]
+                .into_iter()
+                .zip(&results)
+                .map(|(tool, result)| (tool, result.output.is_none()))
+        ));
+        assert!(!has_incomplete_search(
+            ["grep_search", "read_file"]
+                .into_iter()
+                .zip(&results)
+                .map(|(tool, result)| (tool, result.output.is_none()))
+        ));
     }
-
 
     #[test]
     fn compute_uses_explicit_empty_project_input_and_cannot_import_live_files() {
@@ -1895,6 +1949,19 @@ mod tests {
         ] {
             assert!(effect_preflight(&program).is_err());
         }
+    }
+
+    #[test]
+    fn static_preflight_reports_every_invalid_sub_call_in_one_pass() {
+        let error = effect_preflight(&json!({"steps":[
+            {"id":"first","op":"call","tool":"read_ref","input":{"reference":"artifact://a"}},
+            {"id":"second","op":"call","tool":"agent_invite","input":{}},
+            {"id":"third","op":"call","tool":"$dynamic","input":{}}
+        ]}))
+        .unwrap_err();
+        assert!(error.contains("read_ref"), "{error}");
+        assert!(error.contains("agent_invite"), "{error}");
+        assert!(error.contains("$dynamic"), "{error}");
     }
 
     #[test]

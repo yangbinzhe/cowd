@@ -1,148 +1,300 @@
 #!/usr/bin/env python3
-# Per-run metrics: chain/rounds, deviations, token/time distribution, task completion.
-# Usage: COWD_TEST_POSTGRES_URL=postgres://... python3 scripts/diagnostics/run-metrics.py [report.json]
-import glob, json, os, subprocess, sys
+"""Replay the cost-and-lifecycle subset of metrics schema revision 1.
 
-url = os.environ.get("COWD_TEST_POSTGRES_URL")
-if not url:
-    raise SystemExit("set COWD_TEST_POSTGRES_URL to the run's evidence database")
+This is a partial diagnostics replay, not a full scenario-metrics replay: the
+Database events do not contain agent/team/task projections or wall-time
+distributions. Report comparison covers every field emitted here and fails if
+one is missing; it never claims equality for fields outside this explicit scope.
 
-report = sys.argv[1] if len(sys.argv) > 1 else None
-if not report:
-    candidates = sorted(glob.glob("target/acceptance/real-qwen/runs/*/report.json"), key=os.path.getmtime, reverse=True)
-    report = candidates[0] if candidates else None
+Usage:
+  COWD_TEST_POSTGRES_URL=postgres://... python3 scripts/diagnostics/run-metrics.py [report.json]
+  COWD_TEST_POSTGRES_URL=postgres://... python3 scripts/diagnostics/run-metrics.py --baseline run120
 
-def psql(sql):
-    out = subprocess.run(["psql", url, "-At", "-v", "ON_ERROR_STOP=1", "-c", sql],
-                         capture_output=True, text=True)
-    if out.returncode != 0:
-        return ["psql-error: " + out.stderr.strip().splitlines()[-1][:200]]
-    return [line for line in out.stdout.splitlines() if line.strip()]
+The database replay is read-only. Historical reports are not rewritten and their
+legacy metric fields are never used as fallback evidence.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
 
-print("== report ==")
-if report and os.path.exists(report):
-    data = json.load(open(report))
-    live = (data.get("live_gateway_scenarios") or {}).get("scenarios") or []
-    scenario = live[0] if live else {}
-    fd = scenario.get("failure_diagnostics") or {}
-    def find(key):
-        stack=[data]
-        while stack:
-            cur=stack.pop()
-            if isinstance(cur,dict):
-                if key in cur and not isinstance(cur[key],(dict,list)): return cur[key]
-                stack.extend(cur.values())
-            elif isinstance(cur,list): stack.extend(cur)
+METRICS_SCHEMA_REVISION = 1
+EVENT_KINDS = (
+    "model_items", "model.item_completed", "model.step_bound", "context.provider_request_packed",
+    "context.provider_attempt_outcome", "context.model_input_observed",
+    "tool.invocation.started", "tool.invocation.completed", "tool.invocation.failed",
+    "tool.invocation.denied", "tool.invocation.refused", "tool.call.rejected_before_dispatch",
+)
+TERMINAL_RANK = {
+    "tool.invocation.started": 0,
+    "tool.invocation.completed": 1,
+    "tool.invocation.failed": 2,
+    "tool.invocation.denied": 3,
+    "tool.invocation.refused": 3,
+    "tool.call.rejected_before_dispatch": 4,
+}
+BUCKET = {
+    "tool.invocation.started": "started",
+    "tool.invocation.completed": "completed",
+    "tool.invocation.failed": "failed",
+    "tool.invocation.denied": "refused",
+    "tool.invocation.refused": "refused",
+    "tool.call.rejected_before_dispatch": "rejected_before_dispatch",
+}
+
+
+def psql(url, sql):
+    result = subprocess.run(
+        ["psql", url, "-At", "-v", "ON_ERROR_STOP=1", "-c", sql],
+        capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.strip())
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def load_events(url):
+    kinds = ",".join("'" + kind + "'" for kind in EVENT_KINDS)
+    rows = psql(url, "SELECT coalesce(jsonb_agg(jsonb_build_object("
+               "'event_id',event_id,'kind',kind,'payload',payload,"
+               "'created_at_ms',created_at_ms) ORDER BY commit_cursor),'[]'::jsonb) "
+               "FROM runtime_events WHERE kind IN (" + kinds + ")")
+    events = json.loads(rows[0])
+    # Offline decoder for sealed pre-revision evidence only. Current Runtime
+    # writers emit model_items and no legacy event kind is accepted.
+    for event in events:
+        if event.get("kind") == "model.item_completed":
+            event["kind"] = "model_items"
+    return events
+
+
+def unique_events(events):
+    seen = set()
+    result = []
+    for event in events:
+        payload = event.get("payload") or {}
+        identity = event.get("event_id")
+        if not identity:
+            stable = payload.get("invocation_id") or payload.get("item_id")
+            if stable:
+                identity = str(event.get("kind")) + ":" + str(stable)
+        if identity is None or identity not in seen:
+            result.append(event)
+            if identity is not None:
+                seen.add(identity)
+    return result
+
+
+def observation_ratio(numerator, denominator):
+    return round(numerator / denominator, 2) if denominator else 0.0
+
+
+def interval_overlap_ms(intervals):
+    boundaries = []
+    for start, end in intervals:
+        if end > start:
+            boundaries.extend(((start, 1), (end, -1)))
+    boundaries.sort()
+    active = 0
+    previous = None
+    overlap = 0
+    for at, delta in boundaries:
+        if previous is not None and active >= 2:
+            overlap += at - previous
+        active += delta
+        previous = at
+    return overlap
+
+
+def replay_metrics(events):
+    events = unique_events(events)
+    rounds = set()
+    items = set()
+    states = {}
+    inputs = set()
+    input_occurrences = 0
+    contents = {}
+    acquisitions = set()
+    observations = 0
+    intervals = []
+    packed = {}
+    outcomes = {}
+    input_tokens = output_tokens = cache_create = cache_read = 0
+    usage_records = 0
+    usage_unknown = 0
+    cache_dimensions_unknown = 0
+    for event in events:
+        kind = event.get("kind")
+        payload = event.get("payload") or {}
+        if kind == "model.step_bound":
+            identity = ((payload.get("provider_attempt") or {}).get("attempt_id")
+                        or (payload.get("identity") or {}).get("step_id")
+                        or event.get("event_id"))
+            if identity:
+                rounds.add(identity)
+        elif kind == "model_items":
+            identity = payload.get("item_id") or event.get("event_id")
+            if identity:
+                items.add(identity)
+        elif kind == "context.model_input_observed":
+            observations += 1
+            acquisition = payload.get("acquisition") or {}
+            call_id = (acquisition.get("origin") or {}).get("call_id") or acquisition.get("call_id")
+            if call_id:
+                acquisitions.add(call_id)
+        elif kind in ("context.provider_request_packed", "context.provider_attempt_outcome"):
+            target = packed if kind.endswith("packed") else outcomes
+            if payload.get("request_id"):
+                target[payload["request_id"]] = event
+
+        if kind not in TERMINAL_RANK:
+            continue
+        identity = payload.get("invocation_id") or payload.get("tool_call_id") or event.get("event_id")
+        if not identity:
+            continue
+        if kind == "tool.invocation.started":
+            if payload.get("tool_name") and payload.get("input_hash"):
+                input_occurrences += 1
+                inputs.add((payload["tool_name"], payload["input_hash"]))
+        if kind == "tool.invocation.completed":
+            sha = (payload.get("runtime_raw_content_v1") or {}).get("sha256")
+            if payload.get("tool_name") and sha:
+                key = (payload["tool_name"], sha)
+                contents[key] = contents.get(key, 0) + 1
+        start, end = payload.get("started_at_ms"), payload.get("ended_at_ms")
+        if isinstance(start, int) and isinstance(end, int):
+            intervals.append((start, max(start, end)))
+        if TERMINAL_RANK[kind] > TERMINAL_RANK.get(states.get(identity), -1):
+            states[identity] = kind
+
+    buckets = {name: 0 for name in ("started", "completed", "failed", "rejected_before_dispatch", "refused")}
+    for kind in states.values():
+        buckets[BUCKET[kind]] += 1
+    wait_ms = wait_samples = 0
+    attempt_ids = set(packed) | set(outcomes)
+    usage_unknown += sum(1 for request_id in packed if request_id not in outcomes)
+    cache_dimensions_unknown = usage_unknown
+    for request_id, outcome in outcomes.items():
+        request = packed.get(request_id)
+        if request and isinstance(request.get("created_at_ms"), int) and isinstance(outcome.get("created_at_ms"), int):
+            wait_ms += max(0, outcome["created_at_ms"] - request["created_at_ms"])
+            wait_samples += 1
+        outcome_payload = outcome.get("payload") or {}
+        usage = outcome_payload.get("usage") or {}
+        if (outcome_payload.get("usage_status") == "known"
+                and isinstance(usage.get("input_tokens"), int)
+                and isinstance(usage.get("output_tokens"), int)):
+            input_tokens += usage["input_tokens"]
+            output_tokens += usage["output_tokens"]
+            cache_create += usage.get("cache_creation_input_tokens") or 0
+            cache_read += usage.get("cache_read_input_tokens") or 0
+            usage_records += 1
+            if (outcome_payload.get("cache_dimensions_status") != "known"
+                    or not isinstance(usage.get("cache_creation_input_tokens"), int)
+                    or not isinstance(usage.get("cache_read_input_tokens"), int)):
+                cache_dimensions_unknown += 1
+        else:
+            usage_unknown += 1
+            cache_dimensions_unknown += 1
+    return {
+        "metrics_schema_revision": METRICS_SCHEMA_REVISION,
+        "provider_rounds": len(rounds),
+        "provider_attempt_count": len(attempt_ids),
+        "usage_unknown_attempts": usage_unknown,
+        "provider_attempt_cache_dimensions_unknown_count": cache_dimensions_unknown,
+        "model_items": len(items),
+        **buckets,
+        "tool_calls": sum(buckets.values()),
+        "duplicate_input_calls": input_occurrences - len(inputs),
+        "duplicate_content_acquisitions": sum(count - 1 for count in contents.values()),
+        "content_acquisitions": len(acquisitions),
+        "model_observations": observations,
+        "observation_per_acquisition": observation_ratio(observations, len(acquisitions)),
+        "physical_tool_overlap_ms": interval_overlap_ms(intervals),
+        "provider_wait_ms": wait_ms,
+        "provider_wait_samples": wait_samples,
+        "prompt_bytes": sum((event.get("payload") or {}).get("model_visible_prompt_bytes") or 0 for event in packed.values()),
+        "schema_bytes": sum(((event.get("payload") or {}).get("prompt_composition") or {}).get("tool_array_bytes") or 0 for event in packed.values()),
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_creation_input_tokens": cache_create,
+        "cache_read_input_tokens": cache_read,
+        "cache_tokens": cache_create + cache_read,
+        "total_tokens": input_tokens + output_tokens + cache_create + cache_read,
+        "token_usage_records": usage_records,
+        "provider_usage_records": usage_records,
+    }
+
+
+def report_metrics(report):
+    if not report or not os.path.exists(report):
         return None
-    print("status", data.get("status"))
-    print("elapsed_ms", find("total_elapsed_ms"), "provider_rounds", find("provider_rounds"),
-          "tool_calls", find("tool_calls"), "tokens", find("total_tokens"))
-    print("scenario", scenario.get("scenario_id"), "elapsed_ms", scenario.get("elapsed_ms"),
-          "error", scenario.get("error"))
-    print("agentic_progress", json.dumps(fd.get("agentic_progress"), ensure_ascii=False))
-    if fd.get("failure"):
-        print("failure", json.dumps(fd["failure"], ensure_ascii=False)[:600])
-else:
-    print("report not found (pass path explicitly)")
-
-print("\n== chain ==")
-for line in psql("""
-    SELECT 'events', count(*)::text FROM runtime_events
-    UNION ALL SELECT 'commits', count(*)::text FROM runtime_commits
-    UNION ALL SELECT 'first_ts', to_char(to_timestamp(min(created_at_ms)/1000.0),'HH24:MI:SS') FROM runtime_events
-    UNION ALL SELECT 'last_ts', to_char(to_timestamp(max(created_at_ms)/1000.0),'HH24:MI:SS') FROM runtime_events
-    """):
-    print(line)
-
-print("\n== top kinds ==")
-for line in psql("SELECT kind,count(*) FROM runtime_events GROUP BY 1 ORDER BY 2 DESC LIMIT 12"):
-    print(line)
-
-print("\n== rounds / commits ==")
-for line in psql("""
-    SELECT 'model_steps', count(*)::text FROM runtime_events WHERE kind IN ('model.item_completed','model.step_bound')
-    UNION ALL SELECT 'provider_rounds_est', count(DISTINCT transaction_id)::text FROM runtime_events WHERE kind='model.item_completed'
-    UNION ALL SELECT 'tx_event_distribution', string_agg(bucket||':'||n, ' ' ORDER BY bucket) FROM (
-      SELECT CASE WHEN events <= 3 THEN events ELSE 4 END AS bucket, count(*) AS n FROM (
-        SELECT transaction_id, count(*) AS events FROM runtime_events GROUP BY 1) t GROUP BY 1) d
-    """):
-    print(line)
-
-print("\n== task completion actions ==")
-for line in psql("SELECT coalesce(payload->'envelope'->'action'->>'kind','(none)'), count(*) FROM runtime_events WHERE kind='agentic.action_applied' GROUP BY 1 ORDER BY 2 DESC"):
-    print(line)
-
-print("\n== completion chain ==")
-for line in psql("""
-    SELECT 'objective_complete_request', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='objective_complete_request'
-    UNION ALL SELECT 'objective_review', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='objective_review'
-    UNION ALL SELECT 'goal_completed', count(*)::text FROM runtime_events WHERE kind='goal.completed'
-    UNION ALL SELECT 'completion_waiting', count(*)::text FROM runtime_events WHERE kind='goal.completion_waiting'
-    """):
-    print(line)
-print("hint: grep the run's gateway.log for cowd::completion_drive and cowd::objective_review_instruction to confirm those runtime paths fired")
+    with open(report, encoding="utf-8") as handle:
+        data = json.load(handle)
+    scenarios = (data.get("live_gateway_scenarios") or {}).get("scenarios") or []
+    canonical = [scenario.get("metrics") for scenario in scenarios
+                 if (scenario.get("metrics") or {}).get("metrics_schema_revision") == METRICS_SCHEMA_REVISION]
+    if not canonical:
+        return None
+    keys = ("provider_rounds", "provider_attempt_count", "usage_unknown_attempts",
+            "provider_attempt_cache_dimensions_unknown_count",
+            "input_tokens", "output_tokens", "cache_creation_input_tokens",
+            "cache_read_input_tokens", "cache_tokens", "total_tokens",
+            "token_usage_records", "provider_usage_records",
+            "model_items", "started", "completed", "failed",
+            "rejected_before_dispatch", "refused", "tool_calls", "duplicate_input_calls",
+            "duplicate_content_acquisitions", "content_acquisitions", "model_observations",
+            "physical_tool_overlap_ms", "provider_wait_ms", "provider_wait_samples",
+            "prompt_bytes", "schema_bytes")
+    missing = sorted({key for metrics in canonical for key in keys if key not in metrics})
+    if missing:
+        raise ValueError("canonical report metrics missing replay fields: " + ",".join(missing))
+    result = {key: sum(metrics[key] for metrics in canonical) for key in keys}
+    result["metrics_schema_revision"] = METRICS_SCHEMA_REVISION
+    result["observation_per_acquisition"] = observation_ratio(result["model_observations"], result["content_acquisitions"])
+    return result
 
 
-print("\n== review apply health (A/B2 acceptance) ==")
-for line in psql("""
-    SELECT 'review_phase_events', count(*)::text FROM runtime_events WHERE kind='agentic.review_apply.phase'
-    UNION ALL SELECT 'review_phase_evidence_validated_p50_ms', coalesce((percentile_cont(0.5) WITHIN GROUP (ORDER BY (payload->>'elapsed_ms')::int))::int,0)::text FROM runtime_events WHERE kind='agentic.review_apply.phase' AND payload->>'phase'='evidence_validated'
-    UNION ALL SELECT 'review_phase_evidence_built_p95_ms', coalesce((percentile_cont(0.95) WITHIN GROUP (ORDER BY (payload->>'elapsed_ms')::int))::int,0)::text FROM runtime_events WHERE kind='agentic.review_apply.phase' AND payload->>'phase'='evidence_built'
-    UNION ALL SELECT 'review_fail_total', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review'
-    UNION ALL SELECT 'review_fail_cut_changed', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review' AND payload->>'output_preview' LIKE '%cut changed%'
-    UNION ALL SELECT 'review_fail_custody', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review' AND payload->>'output_preview' LIKE '%custody%'
-    UNION ALL SELECT 'review_fail_form', count(*)::text FROM runtime_events WHERE kind='tool.invocation.failed' AND payload->>'tool_name'='task_review' AND (payload->>'output_preview' LIKE '%review_requirement_not_in_objective%' OR payload->>'output_preview' LIKE '%rework_without_declared_criterion%')
-    UNION ALL SELECT 'review_verdicts', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_review'
-    UNION ALL SELECT 'review_verdict_unverified', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_review' AND payload->'envelope'->'action'->>'unverified_reason' IS NOT NULL
-    UNION ALL SELECT 'task_attempt_fail_review', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_attempt_fail' AND payload->'envelope'->'action'->'input'->>'mode'='review'
-    UNION ALL SELECT 'task_attempt_fail_review_custody', count(*)::text FROM runtime_events WHERE kind='agentic.action_applied' AND payload->'envelope'->'action'->>'kind'='task_attempt_fail' AND payload->'envelope'->'action'->'input'->>'mode'='review' AND payload->'envelope'->'action'->'input'->>'reason' LIKE '%custody%'
-    """):
-    print(line)
-print("\n== phase timeline ==")
-for line in psql("""
-    SELECT kind, count(*)::text,
-           to_char(to_timestamp(min(created_at_ms)/1000.0),'HH24:MI:SS'),
-           to_char(to_timestamp(max(created_at_ms)/1000.0),'HH24:MI:SS'),
-           ((max(created_at_ms)-min(created_at_ms))/1000)::text
-    FROM runtime_events
-    WHERE kind IN ('goal.created','model.item_completed','execution.effect.intent','execution.effect.receipt',
-                   'goal.completion_waiting','agentic.action_applied','goal.completed',
-                   'conversation.turn.terminal_recorded','runtime.outcome.recorded.v1')
-    GROUP BY kind ORDER BY min(created_at_ms)
-    """):
-    print(line)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("report", nargs="?")
+    parser.add_argument("--baseline", choices=("run120", "run125", "run130", "rs126", "v0110_run1"))
+    args = parser.parse_args()
+    url = os.environ.get("COWD_TEST_POSTGRES_URL")
+    if not url:
+        raise SystemExit("set COWD_TEST_POSTGRES_URL to the run's evidence database")
+    metrics = replay_metrics(load_events(url))
+    print("replay_scope cost_and_lifecycle_v1 (partial diagnostics; excludes projection and wall-time fields)")
+    print(json.dumps(metrics, ensure_ascii=False, indent=2, sort_keys=True))
+    stored = report_metrics(args.report)
+    if stored is not None:
+        differences = {key: (stored.get(key), metrics.get(key)) for key in metrics
+                       if key not in stored or stored.get(key) != metrics.get(key)}
+        print("report_cost_lifecycle_replay_matches", not differences)
+        if differences:
+            print(json.dumps(differences, indent=2, sort_keys=True))
+            return 1
+    elif args.report:
+        print("report has no canonical metrics; database replay only")
+    if args.baseline:
+        expected = BASELINES[args.baseline]
+        differences = {key: (expected.get(key), metrics.get(key)) for key in expected
+                       if expected.get(key) != metrics.get(key)}
+        print("baseline", args.baseline, "matches", not differences)
+        if differences:
+            print(json.dumps(differences, indent=2, sort_keys=True))
+            return 1
+    return 0
 
-print("\n== v59 refs ==")
-for line in psql("""
-    SELECT 'tool_batch_ref_events', count(*)::text FROM runtime_events WHERE payload::text LIKE '%cowd_tool_batch_ref_v1%'
-    UNION ALL SELECT 'tools_ref_marker_visible_in_events', count(*)::text FROM runtime_events WHERE payload::text LIKE '%__cowd_tools_ref__%'
-    UNION ALL SELECT 'tool_batch_manifest', count(*)::text FROM runtime_events WHERE kind='execution_node.agent_batch_manifest'
-    UNION ALL SELECT 'tools_ref_bodies', count(*)::text FROM artifact_objects WHERE compact_body IS NOT NULL AND position('__cowd_tools_ref__' IN encode(compact_body,'escape')) > 0
-    UNION ALL SELECT 'tools_ref_pointers', coalesce(sum(jsonb_array_length(jsonb_path_query_array(convert_from(compact_body,'UTF8')::jsonb, '$.**.__cowd_tools_ref__'))),0)::text FROM artifact_objects WHERE compact_body IS NOT NULL AND position('__cowd_tools_ref__' IN encode(compact_body,'escape')) > 0
-    UNION ALL SELECT 'tools_ref_referenced_bytes', coalesce(sum((jsonb_path_query_first(convert_from(compact_body,'UTF8')::jsonb, '$.**.__cowd_tools_ref__.bytes') #>> '{}')::bigint),0)::text FROM artifact_objects WHERE compact_body IS NOT NULL AND position('__cowd_tools_ref__' IN encode(compact_body,'escape')) > 0
-    """):
-    print(line)
-print("note: readers expand tools-catalog pointers, so a marker is normally invisible in runtime_events.payload; the content plane rows above are the written form. bodies/pointers/referenced_bytes > 0 proves the writer fired.")
 
-print("\n== deviations ==")
-for line in psql("""
-    SELECT 'goal_interventions', count(*) FROM runtime_events WHERE kind='goal.intervention'
-    UNION ALL SELECT 'completion_waiting', count(*) FROM runtime_events WHERE kind='goal.completion_waiting'
-    UNION ALL SELECT 'graph_recovered', count(*) FROM runtime_events WHERE kind='execution_graph.recovered'
-    UNION ALL SELECT 'graph_replanned', count(*) FROM runtime_events WHERE kind='execution_graph.node_transitioned_and_replanned'
-    UNION ALL SELECT 'goal_completed', count(*) FROM runtime_events WHERE kind='goal.completed'
-    UNION ALL SELECT 'turn_terminal', count(*) FROM runtime_events WHERE kind='conversation.turn.terminal_recorded'
-    """):
-    print(line)
-for line in psql("SELECT left(payload->'goal'->'waiting'->>'reason',300) FROM runtime_events WHERE kind='goal.completion_waiting' ORDER BY commit_cursor"):
-    print("completion_gap:", line)
+BASELINES = {
+    "run120": {"provider_rounds":55,"model_items":221,"started":0,"completed":97,"failed":20,"rejected_before_dispatch":3,"refused":0,"tool_calls":120,"duplicate_input_calls":17,"duplicate_content_acquisitions":15,"content_acquisitions":32,"model_observations":156,"observation_per_acquisition":4.88,"physical_tool_overlap_ms":91914},
+    "run125": {"provider_rounds":104,"model_items":357,"started":2,"completed":141,"failed":23,"rejected_before_dispatch":6,"refused":0,"tool_calls":172,"duplicate_input_calls":26,"duplicate_content_acquisitions":19,"content_acquisitions":46,"model_observations":301,"observation_per_acquisition":6.54,"physical_tool_overlap_ms":320957},
+    "run130": {"provider_rounds":134,"model_items":542,"started":3,"completed":240,"failed":28,"rejected_before_dispatch":0,"refused":21,"tool_calls":292,"duplicate_input_calls":72,"duplicate_content_acquisitions":52,"content_acquisitions":103,"model_observations":650,"observation_per_acquisition":6.31,"physical_tool_overlap_ms":567401},
+    "rs126": {"provider_rounds":57,"model_items":199,"started":0,"completed":87,"failed":8,"rejected_before_dispatch":1,"refused":1,"tool_calls":97,"duplicate_input_calls":8,"duplicate_content_acquisitions":8,"content_acquisitions":32,"model_observations":140,"observation_per_acquisition":4.38,"physical_tool_overlap_ms":14296},
+    "v0110_run1": {"provider_rounds":114,"model_items":424,"started":4,"completed":193,"failed":16,"rejected_before_dispatch":9,"refused":3,"tool_calls":225,"duplicate_input_calls":58,"duplicate_content_acquisitions":41,"content_acquisitions":95,"model_observations":553,"observation_per_acquisition":5.82,"physical_tool_overlap_ms":163801},
+}
 
-print("\n== token/time by turn (outcome records) ==")
-for line in psql("""
-    SELECT coalesce(payload->>'turn_id',''), count(*),
-           sum(coalesce((payload->'usage'->>'input_tokens')::bigint,0)),
-           sum(coalesce((payload->'usage'->>'output_tokens')::bigint,0)),
-           sum(coalesce((payload->'timing'->>'duration_ms')::bigint,0))
-    FROM runtime_events WHERE kind='runtime.outcome.recorded.v1' GROUP BY 1
-    """):
-    print(line)
+if __name__ == "__main__":
+    sys.exit(main())

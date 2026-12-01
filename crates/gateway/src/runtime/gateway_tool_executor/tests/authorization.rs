@@ -31,7 +31,7 @@
         let binding = RuntimeToolExecutionBinding {
             action_invocation: None,
             tool_lease: None,
-            action_id: Some("root-action"),
+            action_id: Some("root-action"), call_id: Some("root-call"),
             session_id: Some("session-root"),
             authorized_scopes: &admitted_scopes,
             memory_context: None, reality_context: None,
@@ -513,7 +513,7 @@
             let actor = root_agent_action_actor(RuntimeToolExecutionBinding {
             action_invocation: None,
                 tool_lease: None,
-                action_id: None,
+                action_id: None, call_id: None,
                 session_id: Some("quantity-session"),
                 authorized_scopes: &[],
                 memory_context: None,
@@ -546,7 +546,7 @@
         let bind = |decision| RuntimeToolExecutionBinding {
             action_invocation: None,
             tool_lease: None,
-            action_id: None,
+            action_id: None, call_id: None,
             session_id: Some("quantity-session"),
             authorized_scopes: &[],
             memory_context: None,

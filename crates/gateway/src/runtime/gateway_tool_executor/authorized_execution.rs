@@ -125,7 +125,8 @@ impl GatewayToolExecutor {
                     value,
                     RuntimeToolExecutionBinding { action_invocation: None,
                         tool_lease: is_step_bound.then_some(&lease),
-                        action_id: None,
+                        action_id: authorization.idempotency_key.as_deref(),
+                        call_id: Some(&authorization.request_id),
                         session_id: self.runtime_session_id.as_deref(),
                         authorized_scopes: &[],
                         memory_context: self.runtime_memory_context.as_ref(),
@@ -141,6 +142,8 @@ impl GatewayToolExecutor {
                 .map(harness_contract::context::ToolOutputDraft::bounded_inline);
         }
         let authorization = authorization.clone();
+        let is_read_file = tool_name == "read_file";
+        let receipt_request_id = authorization.request_id.clone();
         if is_step_bound && matches!(tool_name.as_str(), "tool_orchestrate" | "grep_search") {
             let effect = lease.describe_effect(&tool_name, &value);
             if effect.effect_kind == harness_contract::tool::ToolEffectKind::Read
@@ -156,7 +159,7 @@ impl GatewayToolExecutor {
                 });
             }
         }
-        let output = if tool_name == "bash" {
+        let mut output = if tool_name == "bash" {
             let progress = progress.cloned();
             lease
                 .execute_async_with_progress(
@@ -186,6 +189,16 @@ impl GatewayToolExecutor {
             .await
             .map_err(|error| ToolError::new(error.to_string()))??
         };
+        if is_read_file {
+            if let (Some(services), Ok(mut value)) = (self.upgrade_runtime_services(), serde_json::from_str::<serde_json::Value>(&output)) {
+                let actor_id = self.runtime_memory_context.as_ref().map_or_else(|| "root".to_string(), |context| context.agent_id.clone());
+                match services.record_workspace_read(self.runtime_session_id.as_deref(), &actor_id, &receipt_request_id, &value) {
+                    Ok(receipt) => { if let Some(object) = value.as_object_mut() { object.insert("read_receipt".into(), receipt); } }
+                    Err(error) => return Err(ToolError::new(format!("read_file receipt projection failed: {error}"))),
+                }
+                output = serde_json::to_string_pretty(&value).map_err(|error| ToolError::new(error.to_string()))?;
+            }
+        }
         // J3: remember which Session owns a freshly started background job so a
         // later Session deletion can fence and reap it.
         if let (Some(session_id), Ok(value)) = (
@@ -202,12 +215,28 @@ impl GatewayToolExecutor {
         ))
     }
 
-    async fn execute_evidence_retrieve(
+    #[cfg(test)]
+    async fn execute_evidence_retrieve_for_test(
         &self,
         input: EvidenceRetrieveToolRequest,
         session_id: Option<&str>,
         authorized_scopes: &[String],
     ) -> Result<String, ToolError> {
+        self.execute_evidence_retrieve(input, RuntimeToolExecutionBinding {
+            action_invocation: None, tool_lease: None, action_id: Some("test-effect-key"), call_id: Some("test-call-id"),
+            session_id, authorized_scopes, memory_context: None, reality_context: None, model_lease: None,
+            parent_execution: None, parent_execution_attempt: None, execution_decision: None,
+            permission_ceiling: harness_contract::policy::PermissionMode::ReadOnly,
+        }).await
+    }
+
+    async fn execute_evidence_retrieve(
+        &self,
+        input: EvidenceRetrieveToolRequest,
+        binding: RuntimeToolExecutionBinding<'_>,
+    ) -> Result<String, ToolError> {
+        let session_id = binding.session_id;
+        let authorized_scopes = binding.authorized_scopes;
         let services = self.upgrade_runtime_services().ok_or_else(|| {
             ToolError::new("evidence_retrieve requires the workspace RuntimeServices")
         })?;
@@ -354,25 +383,57 @@ impl GatewayToolExecutor {
             .map_err(|error| ToolError::new(error.to_string()));
         }
         let (max_bytes, continuation) = evidence_read_selection(&artifact, &input)?;
-        let read = services
-            .read_authorized_publication_page(
-                &artifact.selector,
-                &artifact.sha256,
+        let actor = runtime::read_plane::ReadActor {
+            session_id: session_id.unwrap_or_default().to_string(),
+            actor_id: binding.memory_context.as_ref().map_or_else(|| "root".to_string(), |context| context.agent_id.clone()),
+            owner_id: binding.parent_execution.map_or_else(
+                || binding.execution_decision.and_then(|decision| decision.turn_ref.clone()).unwrap_or_else(|| session_id.unwrap_or_default().to_string()),
+                |parent| format!("{}:{}", parent.execution_id, parent.node_id),
+            ),
+            attempt: binding.parent_execution_attempt.unwrap_or(1),
+        };
+        let durable_receipt_ref = binding.call_id.map(|id| format!("tool://{id}"))
+            .or_else(|| binding.action_invocation.map(|invocation| format!("tool://{}", invocation.call_id())))
+            .or_else(|| binding.action_id.map(|id| format!("tool://{id}")))
+            .ok_or_else(|| ToolError::new("production_tool_origin_required: evidence read has no durable tool receipt"))?;
+        let read = match services
+            .read_artifact_page(
+                &artifact,
                 session_id.unwrap_or_default(),
                 &effective_scopes,
+                actor,
+                &durable_receipt_ref,
                 max_bytes,
                 continuation.as_ref(),
             )
             .await
-            .map_err(|e| ToolError::new(format!("evidence_retrieve read failed:{e}")))?;
-        let page = publication_evidence_page(&read, &input)?;
+        {
+            Ok(read) => read,
+            Err(error) if error.starts_with("reference_not_replayable:") => {
+                return serde_json::to_string_pretty(&serde_json::json!({
+                    "kind":"evidence_retrieve","evidence_ref":input.evidence_ref,"available":false,
+                    "reason":"reference_not_replayable","hint":error
+                })).map_err(|error| ToolError::new(error.to_string()));
+            }
+            Err(error) => return Err(ToolError::new(format!("evidence_retrieve read failed:{error}"))),
+        };
+        let page = artifact_evidence_page(&read, &input)?;
         serde_json::to_string_pretty(&serde_json::json!({
             "kind": "evidence_retrieve",
             "evidence_ref": input.evidence_ref,
-            "available": true,
+            "available": page.get("available").and_then(serde_json::Value::as_bool).unwrap_or(true),
+            "reason": page.get("reason"),
+            "hint": page.get("hint"),
             "bytes": artifact.bytes,
             "read_bytes": read.body.len(),
-            "media_type": artifact.media_type,
+            "media_type": page["media_type"],
+            "charset": page["charset"],
+            "content_encoding": page["content_encoding"],
+            "compression": page["compression"],
+            "raw_sha256": page["raw_sha256"],
+            "decoded_sha256": page["decoded_sha256"],
+            "decoded_bytes": page["decoded_bytes"],
+            "read_receipt": page["read_receipt"],
             "encoding": page["encoding"],
             "query": input.query,
             "sha256": artifact.sha256,

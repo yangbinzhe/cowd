@@ -27,8 +27,10 @@ pub(crate) mod tool_plane;
 mod turn_engine;
 #[path = "turn_terminal_record.rs"]
 pub(crate) mod turn_terminal_record;
-pub(crate) use turn_engine::{capture_member_consumption, original_memory_authorization_identity, OriginalHostPreparedMember, OriginalReadRefTarget,
-    PreparedHostMemberAssessment, SharedPolicyOwner};
+pub(crate) use turn_engine::{
+    capture_member_consumption, original_memory_authorization_identity, OriginalHostPreparedMember,
+    OriginalReadRefTarget, PreparedHostMemberAssessment, SharedPolicyOwner,
+};
 
 /// T35: Lightweight cancellation token (tokio-util not available in dep tree).
 #[derive(Default, Debug)]
@@ -46,7 +48,6 @@ struct CancellationState {
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod tests;
-
 
 /// Test-fixture only: the last cancellation signals with their source line and
 /// token identity, so an unexplained turn cancellation can be attributed.
@@ -81,7 +82,9 @@ pub(crate) struct OriginalTurnInputControl {
 }
 pub(crate) struct OriginalApprovalWait(Arc<OriginalTurnInputControl>);
 impl Drop for OriginalApprovalWait {
-    fn drop(&mut self) { self.0.approval_waiters.fetch_sub(1, Ordering::AcqRel); }
+    fn drop(&mut self) {
+        self.0.approval_waiters.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 impl OriginalTurnInputControl {
     pub(crate) fn begin_approval_wait(self: &Arc<Self>) -> OriginalApprovalWait {
@@ -89,21 +92,36 @@ impl OriginalTurnInputControl {
         OriginalApprovalWait(Arc::clone(self))
     }
     pub(crate) fn signal_if_approval_waiting(&self) {
-        if self.approval_waiters.load(Ordering::Acquire) != 0 { self.signal(); }
+        if self.approval_waiters.load(Ordering::Acquire) != 0 {
+            self.signal();
+        }
     }
-    pub(crate) fn load(&self, ordering: Ordering) -> bool { self.requested.load(ordering) }
-    pub(crate) fn swap(&self, value: bool, ordering: Ordering) -> bool { self.requested.swap(value, ordering) }
+    pub(crate) fn load(&self, ordering: Ordering) -> bool {
+        self.requested.load(ordering)
+    }
+    pub(crate) fn swap(&self, value: bool, ordering: Ordering) -> bool {
+        self.requested.swap(value, ordering)
+    }
     pub(crate) fn signal(&self) {
-        let mut members = self.members.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut members = self
+            .members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.requested.store(true, Ordering::Release);
         members.retain(|weak| {
             if let Some(control) = weak.upgrade() {
-                crate::RuntimeTransactionCommitControl::request_cancel(control.as_ref()); true
-            } else { false }
+                crate::RuntimeTransactionCommitControl::request_cancel(control.as_ref());
+                true
+            } else {
+                false
+            }
         });
     }
     pub(crate) fn register(&self, control: &Arc<MemberCommitControl>) {
-        let mut members = self.members.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut members = self
+            .members
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         members.retain(|weak| weak.strong_count() > 0);
         members.push(Arc::downgrade(control));
         if self.requested.load(Ordering::Acquire) {
@@ -116,26 +134,47 @@ impl OriginalTurnInputControl {
 /// original transaction owner resolves it. This does not authenticate Session
 /// ingress or replace the durable transaction source fence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MemberCommitState { Ready, Running, CancelRequested, Committing, Committed, RolledBack, Unknown }
+pub(crate) enum MemberCommitState {
+    Ready,
+    Running,
+    CancelRequested,
+    Committing,
+    Committed,
+    RolledBack,
+    Unknown,
+}
 #[derive(Debug)]
 pub(crate) struct MemberCommitControl(std::sync::Mutex<MemberCommitState>);
 impl MemberCommitControl {
     #[cfg(test)]
     pub(crate) fn state(&self) -> MemberCommitState {
-        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(crate) fn original_noncommit_reconciled(&self) -> Result<bool, String> {
-        self.0.lock().map(|state| *state == MemberCommitState::RolledBack)
+        self.0
+            .lock()
+            .map(|state| *state == MemberCommitState::RolledBack)
             .map_err(|_| "member transaction control unavailable".into())
     }
 
     /// Only the original checked owner may call this after authenticating the
     /// same member's durable noncommit decision and receipt.
     pub(crate) fn reconcile_original_noncommit(&self) -> Result<(), String> {
-        let mut state = self.0.lock().map_err(|_| "member transaction control unavailable")?;
+        let mut state = self
+            .0
+            .lock()
+            .map_err(|_| "member transaction control unavailable")?;
         match *state {
-            MemberCommitState::Unknown | MemberCommitState::Ready | MemberCommitState::CancelRequested => { *state = MemberCommitState::RolledBack; Ok(()) }
+            MemberCommitState::Unknown
+            | MemberCommitState::Ready
+            | MemberCommitState::CancelRequested => {
+                *state = MemberCommitState::RolledBack;
+                Ok(())
+            }
             MemberCommitState::RolledBack => Ok(()),
             _ => Err("member transaction control conflicts with noncommit".into()),
         }
@@ -143,12 +182,21 @@ impl MemberCommitControl {
 }
 #[test]
 fn original_noncommit_reconciliation_preserves_running_and_committed_controls() {
-    for state in [MemberCommitState::Ready, MemberCommitState::CancelRequested, MemberCommitState::Unknown, MemberCommitState::RolledBack] {
+    for state in [
+        MemberCommitState::Ready,
+        MemberCommitState::CancelRequested,
+        MemberCommitState::Unknown,
+        MemberCommitState::RolledBack,
+    ] {
         let control = MemberCommitControl(std::sync::Mutex::new(state));
         control.reconcile_original_noncommit().unwrap();
         assert!(control.original_noncommit_reconciled().unwrap());
     }
-    for state in [MemberCommitState::Running, MemberCommitState::Committing, MemberCommitState::Committed] {
+    for state in [
+        MemberCommitState::Running,
+        MemberCommitState::Committing,
+        MemberCommitState::Committed,
+    ] {
         let control = MemberCommitControl(std::sync::Mutex::new(state));
         assert!(control.reconcile_original_noncommit().is_err());
         assert_eq!(control.state(), state);
@@ -156,35 +204,72 @@ fn original_noncommit_reconciliation_preserves_running_and_committed_controls() 
 }
 impl crate::RuntimeTransactionCommitControl for MemberCommitControl {
     fn request_cancel(&self) -> bool {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match *state {
-            MemberCommitState::Ready | MemberCommitState::Running => { *state = MemberCommitState::CancelRequested; true }
+            MemberCommitState::Ready | MemberCommitState::Running => {
+                *state = MemberCommitState::CancelRequested;
+                true
+            }
             MemberCommitState::CancelRequested => true,
             _ => false,
         }
     }
     fn begin(&self) -> Result<bool, String> {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match *state {
-            MemberCommitState::Ready => { *state = MemberCommitState::Running; Ok(true) }
-            MemberCommitState::CancelRequested => { *state = MemberCommitState::RolledBack; Ok(false) }
+            MemberCommitState::Ready => {
+                *state = MemberCommitState::Running;
+                Ok(true)
+            }
+            MemberCommitState::CancelRequested => {
+                *state = MemberCommitState::RolledBack;
+                Ok(false)
+            }
             _ => Err("member transaction control already used".into()),
         }
     }
     fn before_commit(&self) {}
     fn commit_wins(&self) -> Result<bool, String> {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match *state {
-            MemberCommitState::Running => { *state = MemberCommitState::Committing; Ok(true) }
+            MemberCommitState::Running => {
+                *state = MemberCommitState::Committing;
+                Ok(true)
+            }
             MemberCommitState::CancelRequested => Ok(false),
             _ => Err("member transaction decision state invalid".into()),
         }
     }
     fn finish(&self, outcome: crate::RuntimeTransactionOutcome) {
-        let mut state = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         *state = match outcome {
-            crate::RuntimeTransactionOutcome::Committed if *state == MemberCommitState::Committing => MemberCommitState::Committed,
-            crate::RuntimeTransactionOutcome::RolledBack if matches!(*state, MemberCommitState::Ready | MemberCommitState::CancelRequested | MemberCommitState::Running) => MemberCommitState::RolledBack,
+            crate::RuntimeTransactionOutcome::Committed
+                if *state == MemberCommitState::Committing =>
+            {
+                MemberCommitState::Committed
+            }
+            crate::RuntimeTransactionOutcome::RolledBack
+                if matches!(
+                    *state,
+                    MemberCommitState::Ready
+                        | MemberCommitState::CancelRequested
+                        | MemberCommitState::Running
+                ) =>
+            {
+                MemberCommitState::RolledBack
+            }
             _ => MemberCommitState::Unknown,
         };
     }
@@ -251,7 +336,12 @@ impl CancellationToken {
 
     #[cfg(feature = "test-fixtures")]
     pub(crate) fn last_cancel_site(&self) -> Option<String> {
-        let own = self.0.cancel_site.lock().ok().and_then(|guard| guard.clone());
+        let own = self
+            .0
+            .cancel_site
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
         let parents = self
             .0
             .parents
@@ -269,12 +359,18 @@ impl CancellationToken {
     #[track_caller]
     pub(crate) fn cancel_first_signal(&self) -> bool {
         let began = Instant::now();
-        let mut controls = self.0.member_commit_controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut controls = self
+            .0
+            .member_commit_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         controls.retain(|weak| {
             if let Some(control) = weak.upgrade() {
                 crate::RuntimeTransactionCommitControl::request_cancel(control.as_ref());
                 true
-            } else { false }
+            } else {
+                false
+            }
         });
         if !self.0.cancelled.swap(true, Ordering::SeqCst) {
             #[cfg(feature = "test-fixtures")]
@@ -300,7 +396,9 @@ impl CancellationToken {
     }
 
     pub(crate) fn member_commit_control(&self) -> Arc<MemberCommitControl> {
-        let control = Arc::new(MemberCommitControl(std::sync::Mutex::new(MemberCommitState::Ready)));
+        let control = Arc::new(MemberCommitControl(std::sync::Mutex::new(
+            MemberCommitState::Ready,
+        )));
         self.register_member_commit_control(&control);
         control
     }
@@ -309,8 +407,13 @@ impl CancellationToken {
         let mut states = vec![self.0.clone()];
         let mut visited = std::collections::BTreeSet::new();
         while let Some(state) = states.pop() {
-            if !visited.insert(Arc::as_ptr(&state) as usize) { continue; }
-            let mut controls = state.member_commit_controls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !visited.insert(Arc::as_ptr(&state) as usize) {
+                continue;
+            }
+            let mut controls = state
+                .member_commit_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             controls.retain(|weak| weak.strong_count() > 0);
             controls.push(Arc::downgrade(control));
             if state.cancelled.load(Ordering::SeqCst) {
@@ -1416,7 +1519,9 @@ pub(crate) enum ToolLifecycleReuse {
     },
     /// The effect is recovered from its original durable receipt. No new
     /// invocation lifecycle may be manufactured for it.
-    DurableEffectReplay { original_lifecycle: Option<crate::DurableRuntimeEvent> },
+    DurableEffectReplay {
+        original_lifecycle: Option<crate::DurableRuntimeEvent>,
+    },
     /// The actual lifecycle owner could not be recovered; never invent one.
     Unknown,
 }
@@ -1442,7 +1547,8 @@ pub(crate) struct EarlyToolOriginalSource {
 
 impl PartialEq for EarlyToolOriginalSource {
     fn eq(&self, other: &Self) -> bool {
-        self.ticket == other.ticket && Arc::ptr_eq(&self.request, &other.request)
+        self.ticket == other.ticket
+            && Arc::ptr_eq(&self.request, &other.request)
             && self.completed_calls == other.completed_calls
     }
 }
@@ -1501,7 +1607,11 @@ pub(crate) type EarlyToolDispatchFuture =
 
 pub(crate) trait EarlyToolDispatcher: Send + Sync {
     fn dispatch(&self, candidate: EarlyToolCandidate) -> EarlyToolDispatchFuture;
-    fn confirms_original_undispatched(&self, _call_id: &str, _deferred: &EarlyToolDeferral) -> bool {
+    fn confirms_original_undispatched(
+        &self,
+        _call_id: &str,
+        _deferred: &EarlyToolDeferral,
+    ) -> bool {
         false
     }
 }
@@ -1576,9 +1686,16 @@ impl ModelStepToolPlan {
 }
 
 #[cfg(feature = "test-fixtures")]
-pub(crate) fn k02_apply_fixture_event(bus: &crate::CowdEventBus, event: AssistantEvent) -> Result<(), String> {
-    let mut reducer = ModelStreamReducer::new(Some(Arc::new(bus.clone())), None, "fixture-session".into());
-    reducer.apply(event, Instant::now()).map(|_| ()).map_err(|error| error.to_string())
+pub(crate) fn k02_apply_fixture_event(
+    bus: &crate::CowdEventBus,
+    event: AssistantEvent,
+) -> Result<(), String> {
+    let mut reducer =
+        ModelStreamReducer::new(Some(Arc::new(bus.clone())), None, "fixture-session".into());
+    reducer
+        .apply(event, Instant::now())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 impl ModelStreamReducer {
@@ -1848,7 +1965,7 @@ impl ModelStreamReducer {
             let mut input = RuntimeEventInput {
                 stream_id: format!("session:{}", self.session_id),
                 scope: RuntimeEventScope::Session,
-                kind: "model.item_completed".to_string(),
+                kind: "model_items".to_string(),
                 status: Some("completed".to_string()),
                 actor: Some("conversation_runtime.model_stream".to_string()),
                 refs,
@@ -1937,7 +2054,11 @@ impl ModelStreamReducer {
                 false
             }
             AssistantEvent::TextDelta(delta) => {
-                if !delta.is_empty() { if let Some(bus) = &self.bus { bus.observe_semantic_progress(); } }
+                if !delta.is_empty() {
+                    if let Some(bus) = &self.bus {
+                        bus.observe_semantic_progress();
+                    }
+                }
                 self.first_text_at.get_or_insert(observed_at);
                 self.text.push_str(&delta);
                 let index = self.ensure_active(AssistantItemKind::Text);
@@ -1945,14 +2066,22 @@ impl ModelStreamReducer {
                 false
             }
             AssistantEvent::ReasoningSummaryDelta(delta) => {
-                if !delta.is_empty() { if let Some(bus) = &self.bus { bus.observe_semantic_progress(); } }
+                if !delta.is_empty() {
+                    if let Some(bus) = &self.bus {
+                        bus.observe_semantic_progress();
+                    }
+                }
                 self.public_reasoning.push_str(&delta);
                 let index = self.ensure_active(AssistantItemKind::PublicReasoning);
                 self.append_public_delta(index, &delta, true);
                 false
             }
             AssistantEvent::PrivateReasoningDelta(delta) => {
-                if !delta.is_empty() { if let Some(bus) = &self.bus { bus.observe_semantic_progress(); } }
+                if !delta.is_empty() {
+                    if let Some(bus) = &self.bus {
+                        bus.observe_semantic_progress();
+                    }
+                }
                 self.private_reasoning.push_str(&delta);
                 let index = self.ensure_active(AssistantItemKind::PrivateReasoning);
                 if let Some(item) = self.items.get_mut(&index) {
@@ -2256,8 +2385,7 @@ async fn consume_owned_provider_stream(
     let (consumed, producer_result) = match execution {
         Some(execution) => Box::pin(execution.drive(consumer)).await,
         None => (
-            Box::pin(std::panic::AssertUnwindSafe(consumer)
-                .catch_unwind())
+            Box::pin(std::panic::AssertUnwindSafe(consumer).catch_unwind())
                 .await
                 .map_err(|_| ()),
             Ok(ProviderLocalExit::Completed),
@@ -2269,12 +2397,20 @@ async fn consume_owned_provider_stream(
         resource_result_class: crate::execution_core::graph::ResourceResultClass::Failed,
     });
     if let Ok(ProviderLocalExit::UserCancelled(proof)) = &producer_result {
-        if run.resource_result_class == crate::execution_core::graph::ResourceResultClass::Cancelled || run.failure.is_none() {
-            let error = run.failure.take().unwrap_or_else(|| RuntimeError::with_provider_failure_metadata(
-                "provider operation stopped by original authorized cancellation", None, false,
-                crate::execution_core::graph::ResourceResultClass::Cancelled));
+        if run.resource_result_class == crate::execution_core::graph::ResourceResultClass::Cancelled
+            || run.failure.is_none()
+        {
+            let error = run.failure.take().unwrap_or_else(|| {
+                RuntimeError::with_provider_failure_metadata(
+                    "provider operation stopped by original authorized cancellation",
+                    None,
+                    false,
+                    crate::execution_core::graph::ResourceResultClass::Cancelled,
+                )
+            });
             run.failure = Some(error.with_authenticated_provider_cancellation((**proof).clone()));
-            run.resource_result_class = crate::execution_core::graph::ResourceResultClass::Cancelled;
+            run.resource_result_class =
+                crate::execution_core::graph::ResourceResultClass::Cancelled;
         }
     }
     if matches!(producer_result, Ok(ProviderLocalExit::Stopped)) && run.failure.is_none() {
@@ -2487,7 +2623,10 @@ async fn consume_provider_stream_inner(
                             if reducer.early_tool_start_enabled() {
                                 if let Some(dispatcher) = &early_dispatcher {
                                     let dispatcher = Arc::clone(dispatcher);
-                                    early_worker_identities.push((candidate.call.id.clone(), candidate.identity.clone()));
+                                    early_worker_identities.push((
+                                        candidate.call.id.clone(),
+                                        candidate.identity.clone(),
+                                    ));
                                     early_workers.push(tokio::spawn(async move {
                                         dispatcher.dispatch(candidate).await
                                     }));
@@ -2598,23 +2737,31 @@ async fn consume_provider_stream_inner(
                 // worker existed; a worker cannot assert that about itself.
                 deferral.origin = EarlyToolDeferralOrigin::OriginalWorker;
                 if deferral.tool_call_id != tool_call_id
-                    || deferral.original_undispatched.as_ref().is_some_and(|original| {
-                        original.call_id != tool_call_id || original.identity != identity
-                    })
+                    || deferral
+                        .original_undispatched
+                        .as_ref()
+                        .is_some_and(|original| {
+                            original.call_id != tool_call_id || original.identity != identity
+                        })
                 {
                     early_tool_failures.push(EarlyToolFailure {
-                        identity, tool_call_id, owner_ticket: None,
+                        identity,
+                        tool_call_id,
+                        owner_ticket: None,
                         kind: EarlyToolFailureKind::WorkerOutcomeUnknown,
                         detail: "original early worker deferral identity differs".into(),
                     });
                 } else {
                     early_tool_deferrals.push(deferral);
                 }
-            },
+            }
             Ok(EarlyToolDispatchResult::Failed(failure)) => early_tool_failures.push(failure),
             Err(error) => early_tool_failures.push(EarlyToolFailure {
-                identity, tool_call_id, owner_ticket: None,
-                kind: EarlyToolFailureKind::WorkerOutcomeUnknown, detail: error.to_string(),
+                identity,
+                tool_call_id,
+                owner_ticket: None,
+                kind: EarlyToolFailureKind::WorkerOutcomeUnknown,
+                detail: error.to_string(),
             }),
         }
     }
@@ -3313,7 +3460,10 @@ impl<'a> ApiClientStream<'a> {
                     execution.poll_work(cx);
                     if matches!(
                         execution.result,
-                        Some(Err(_)) | Some(Ok(ProviderLocalExit::Stopped | ProviderLocalExit::UserCancelled(_)))
+                        Some(Err(_))
+                            | Some(Ok(
+                                ProviderLocalExit::Stopped | ProviderLocalExit::UserCancelled(_)
+                            ))
                     ) {
                         let error = match execution.result.take().unwrap() {
                             Err(error) => error,
@@ -3446,27 +3596,55 @@ impl OriginalRootCall {
             "original_input":self.call.input,"step_binding":self.call.binding,
             "depends_on":self.call.depends_on,"execution":self.execution,"owner":self.owner})
     }
-    pub(crate) fn matches_owner(&self, context: &crate::CowdExecutionContext,
-        owner: &harness_contract::projection::RuntimeActivityBinding) -> bool {
+    pub(crate) fn matches_owner(
+        &self,
+        context: &crate::CowdExecutionContext,
+        owner: &harness_contract::projection::RuntimeActivityBinding,
+    ) -> bool {
         &self.execution == context && &self.owner == owner
     }
     pub(crate) fn matches_workspace(&self, services: &crate::RuntimeServices) -> bool {
-        self.call.binding.as_ref().and_then(|binding| binding.resolve(None).ok())
+        self.call
+            .binding
+            .as_ref()
+            .and_then(|binding| binding.resolve(None).ok())
             .is_some_and(|step| step.lease().workspace_root() == services.workspace_root())
     }
     pub(crate) fn matches_request(&self, request: &crate::RuntimeToolExecutionRequest) -> bool {
-        let Some(binding) = request.step_binding.as_ref() else { return false; };
-        let Some(invocation) = request.compiled_invocation.as_ref() else { return false; };
-        let (Ok(original), Ok(effective)) = (harness_contract::step::parse_strict_json(&self.call.input),
-            harness_contract::step::parse_strict_json(&request.input)) else { return false; };
-        let Some(original_binding) = self.call.binding.as_ref() else { return false; };
-        let Ok(mut derived) = original_binding.prepare_invocation(None, &self.call.name, &original) else { return false; };
-        let explicit = invocation.explicit_dependencies.iter().map(|dependency| &dependency.depends_on).collect::<BTreeSet<_>>();
+        let Some(binding) = request.step_binding.as_ref() else {
+            return false;
+        };
+        let Some(invocation) = request.compiled_invocation.as_ref() else {
+            return false;
+        };
+        let (Ok(original), Ok(effective)) = (
+            harness_contract::step::parse_strict_json(&self.call.input),
+            harness_contract::step::parse_strict_json(&request.input),
+        ) else {
+            return false;
+        };
+        let Some(original_binding) = self.call.binding.as_ref() else {
+            return false;
+        };
+        let Ok(mut derived) = original_binding.prepare_invocation(None, &self.call.name, &original)
+        else {
+            return false;
+        };
+        let explicit = invocation
+            .explicit_dependencies
+            .iter()
+            .map(|dependency| &dependency.depends_on)
+            .collect::<BTreeSet<_>>();
         if explicit.len() != invocation.explicit_dependencies.len()
             || explicit != self.call.depends_on.iter().collect::<BTreeSet<_>>()
-            || invocation.explicit_dependencies.iter().any(|edge| edge.invocation_id != self.call.id
-                || edge.reason != "model_explicit_dependency")
-            || invocation.compiled_dependencies.iter().any(|edge| edge.invocation_id != self.call.id) {
+            || invocation.explicit_dependencies.iter().any(|edge| {
+                edge.invocation_id != self.call.id || edge.reason != "model_explicit_dependency"
+            })
+            || invocation
+                .compiled_dependencies
+                .iter()
+                .any(|edge| edge.invocation_id != self.call.id)
+        {
             return false;
         }
         // Dependencies are authored by the original plan compiler after the
@@ -3474,9 +3652,13 @@ impl OriginalRootCall {
         // structurally with the invocation re-derived from that pinned Step.
         derived.explicit_dependencies = invocation.explicit_dependencies.clone();
         derived.compiled_dependencies = invocation.compiled_dependencies.clone();
-        self.call.id == request.tool_use_id && self.call.name == request.tool_name
-            && self.call.binding.as_ref() == Some(binding) && binding.effect_idempotency_key() == request.idempotency_key
-            && original == effective && effective == invocation.intent.normalized_input && &derived == invocation
+        self.call.id == request.tool_use_id
+            && self.call.name == request.tool_name
+            && self.call.binding.as_ref() == Some(binding)
+            && binding.effect_idempotency_key() == request.idempotency_key
+            && original == effective
+            && effective == invocation.intent.normalized_input
+            && &derived == invocation
     }
 }
 
@@ -3554,7 +3736,11 @@ pub trait ToolExecutor: Send + Sync + 'static {
     /// all name what executes. Err means the input cannot be normalized
     /// deterministically; the caller refuses the call rather than admitting an
     /// effect on an unreadable input.
-    fn normalize_turn_tool_input(&self, _tool_name: &str, input: &str) -> Result<String, ToolError> {
+    fn normalize_turn_tool_input(
+        &self,
+        _tool_name: &str,
+        input: &str,
+    ) -> Result<String, ToolError> {
         Ok(input.to_string())
     }
 
@@ -3595,10 +3781,13 @@ pub trait ToolExecutor: Send + Sync + 'static {
         input: &str,
     ) -> Result<String, ToolError> {
         let Some(binding) = binding else {
-            if tool_name == "agent_action_batch" || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&tool_name) {
+            if tool_name == "agent_action_batch"
+                || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&tool_name)
+            {
                 return Err(ToolError::new("original action Step binding missing"));
             }
-            harness_contract::step::parse_strict_json(input).map_err(|error| ToolError::new(error.to_string()))?;
+            harness_contract::step::parse_strict_json(input)
+                .map_err(|error| ToolError::new(error.to_string()))?;
             return Ok(input.to_string());
         };
         let step = binding
@@ -3626,48 +3815,93 @@ pub trait ToolExecutor: Send + Sync + 'static {
         pinned: Option<&std::sync::Arc<tools::ToolHostLease>>,
         original_executor: &std::sync::Arc<dyn ToolExecutor>,
     ) -> Result<Vec<crate::governed_tool_plan::OriginalPinnedInvocation>, ToolError> {
-        if (self as *const Self as *const ()) != (original_executor.as_ref() as *const dyn ToolExecutor as *const ()) {
+        if (self as *const Self as *const ())
+            != (original_executor.as_ref() as *const dyn ToolExecutor as *const ())
+        {
             return Err(ToolError::new("original tool executor differs"));
         }
         let mut invocations = Vec::with_capacity(requests.len());
         for request in requests {
             let mut matching = calls.iter().filter(|call| call.id == request.tool_use_id);
-            let call = matching.next().ok_or_else(|| ToolError::new("original tool call missing"))?;
+            let call = matching
+                .next()
+                .ok_or_else(|| ToolError::new("original tool call missing"))?;
             if matching.next().is_some() || call.name != request.tool_name {
                 return Err(ToolError::new("original tool call identity mismatch"));
             }
             let (lease, invocation) = if let Some(binding) = call.binding.as_ref() {
-                let pinned = pinned.ok_or_else(|| ToolError::new("original Step catalogue unavailable"))?;
-                let step = binding.resolve(Some(pinned.as_ref().clone())).map_err(|error| ToolError::new(error.to_string()))?;
-                let input = step.validate_call(&binding.origin, &binding.snapshot.identity.session_id,
-                    &request.tool_use_id, &request.tool_name, &request.input, chrono::Utc::now().timestamp_millis())
+                let pinned =
+                    pinned.ok_or_else(|| ToolError::new("original Step catalogue unavailable"))?;
+                let step = binding
+                    .resolve(Some(pinned.as_ref().clone()))
                     .map_err(|error| ToolError::new(error.to_string()))?;
-                let mut invocation = step.lease().prepare_governed_invocation(&request.tool_use_id,
-                    &request.tool_name, &input, &request.depends_on);
+                let input = step
+                    .validate_call(
+                        &binding.origin,
+                        &binding.snapshot.identity.session_id,
+                        &request.tool_use_id,
+                        &request.tool_name,
+                        &request.input,
+                        chrono::Utc::now().timestamp_millis(),
+                    )
+                    .map_err(|error| ToolError::new(error.to_string()))?;
+                let mut invocation = step.lease().prepare_governed_invocation(
+                    &request.tool_use_id,
+                    &request.tool_name,
+                    &input,
+                    &request.depends_on,
+                );
                 invocation.origin = Some(binding.origin.clone());
                 (Some(std::sync::Arc::clone(pinned)), invocation)
             } else {
-                if request.tool_name == "agent_action_batch" || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str()) {
+                if request.tool_name == "agent_action_batch"
+                    || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                        .contains(&request.tool_name.as_str())
+                {
                     return Err(ToolError::new("original action Step binding missing"));
                 }
-                let input = harness_contract::step::parse_strict_json(&request.input).map_err(|error| ToolError::new(error.to_string()))?;
+                let input = harness_contract::step::parse_strict_json(&request.input)
+                    .map_err(|error| ToolError::new(error.to_string()))?;
                 if let Some(pinned) = pinned {
-                    pinned.validate_input(&request.tool_name, &input).map_err(|error| ToolError::new(error.to_string()))?;
-                    (Some(std::sync::Arc::clone(pinned)), pinned.prepare_governed_invocation(&request.tool_use_id, &request.tool_name, &input, &request.depends_on))
+                    pinned
+                        .validate_input(&request.tool_name, &input)
+                        .map_err(|error| ToolError::new(error.to_string()))?;
+                    (
+                        Some(std::sync::Arc::clone(pinned)),
+                        pinned.prepare_governed_invocation(
+                            &request.tool_use_id,
+                            &request.tool_name,
+                            &input,
+                            &request.depends_on,
+                        ),
+                    )
                 } else {
-                    let validated = original_executor.validate_tool_input(&request.tool_name, &request.input)?;
-                    if harness_contract::step::parse_strict_json(&validated).map_err(|error| ToolError::new(error.to_string()))? != input {
+                    let validated = original_executor
+                        .validate_tool_input(&request.tool_name, &request.input)?;
+                    if harness_contract::step::parse_strict_json(&validated)
+                        .map_err(|error| ToolError::new(error.to_string()))?
+                        != input
+                    {
                         return Err(ToolError::new("native original input requires replan"));
                     }
-                    let mut invocations = original_executor.prepare_governed_invocations(std::slice::from_ref(request));
-                    if invocations.len() != 1 { return Err(ToolError::new("native original invocation unavailable")); }
+                    let mut invocations = original_executor
+                        .prepare_governed_invocations(std::slice::from_ref(request));
+                    if invocations.len() != 1 {
+                        return Err(ToolError::new("native original invocation unavailable"));
+                    }
                     (None, invocations.remove(0))
                 }
             };
             if invocation.invocation_id != call.id || invocation.intent.tool_name != call.name {
-                return Err(ToolError::new("pinned original invocation identity mismatch"));
+                return Err(ToolError::new(
+                    "pinned original invocation identity mismatch",
+                ));
             }
-            invocations.push(crate::governed_tool_plan::OriginalPinnedInvocation::new(invocation, lease, std::sync::Arc::clone(original_executor)));
+            invocations.push(crate::governed_tool_plan::OriginalPinnedInvocation::new(
+                invocation,
+                lease,
+                std::sync::Arc::clone(original_executor),
+            ));
         }
         Ok(invocations)
     }
@@ -3675,10 +3909,13 @@ pub trait ToolExecutor: Send + Sync + 'static {
     /// Forward an original admitted single action; implementations without
     /// the original owner cannot manufacture this capability.
     async fn execute_root_action_with_invocation(
-        &self, _request: &crate::RuntimeToolExecutionRequest,
+        &self,
+        _request: &crate::RuntimeToolExecutionRequest,
         _capability: &crate::agentic::action_invocation::VerifiedActionInvocation,
     ) -> Result<harness_contract::context::ToolOutputDraft, ToolError> {
-        Err(ToolError::new("unknown: original action carrier unsupported"))
+        Err(ToolError::new(
+            "unknown: original action carrier unsupported",
+        ))
     }
 
     async fn execute_step_authorized_invocation_output(
@@ -4001,7 +4238,10 @@ pub trait MemoryCallback: Send + Sync {
 #[derive(Clone)]
 pub struct PendingAgentBatch(
     std::sync::Arc<PendingAgentBatchValue>,
-    Option<(crate::execution_core::NodeExecutionTicket, Vec<ModelToolCall>)>,
+    Option<(
+        crate::execution_core::NodeExecutionTicket,
+        Vec<ModelToolCall>,
+    )>,
     bool,
 );
 
@@ -4022,14 +4262,34 @@ pub struct OriginalPacketScopePending {
     receipt: Option<std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>>,
 }
 impl OriginalPacketScopePending {
-    pub(crate) fn matches(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        store: &std::sync::Arc<crate::RuntimeEventStore>, call_id: &str) -> bool {
-        &self.ticket == ticket && self.fact.belongs_to(store) && self.request.tool_use_id == call_id
-            && crate::execution_core::graph::executors::agent_tool::validate_original_call_request(ticket, &self.request).is_ok()
+    pub(crate) fn matches(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        store: &std::sync::Arc<crate::RuntimeEventStore>,
+        call_id: &str,
+    ) -> bool {
+        &self.ticket == ticket
+            && self.fact.belongs_to(store)
+            && self.request.tool_use_id == call_id
+            && crate::execution_core::graph::executors::agent_tool::validate_original_call_request(
+                ticket,
+                &self.request,
+            )
+            .is_ok()
     }
-    pub(crate) fn fact(&self) -> &std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial> { &self.fact }
-    pub(crate) fn request(&self) -> &crate::RuntimeToolExecutionRequest { &self.request }
-    pub(crate) fn receipt(&self) -> Option<&std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>> { self.receipt.as_ref() }
+    pub(crate) fn fact(
+        &self,
+    ) -> &std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial> {
+        &self.fact
+    }
+    pub(crate) fn request(&self) -> &crate::RuntimeToolExecutionRequest {
+        &self.request
+    }
+    pub(crate) fn receipt(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>> {
+        self.receipt.as_ref()
+    }
 }
 
 pub struct OriginalBoundedAcquisitionPending {
@@ -4038,13 +4298,31 @@ pub struct OriginalBoundedAcquisitionPending {
     receipt: Option<std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>>,
 }
 impl OriginalBoundedAcquisitionPending {
-    pub(crate) fn matches(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        store: &std::sync::Arc<crate::RuntimeEventStore>, call_id: &str) -> bool {
-        &self.ticket == ticket && self.fact.belongs_to(store) && self.fact.request().tool_use_id == call_id
-            && crate::execution_core::graph::executors::agent_tool::validate_original_call_request(ticket, self.fact.request()).is_ok()
+    pub(crate) fn matches(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        store: &std::sync::Arc<crate::RuntimeEventStore>,
+        call_id: &str,
+    ) -> bool {
+        &self.ticket == ticket
+            && self.fact.belongs_to(store)
+            && self.fact.request().tool_use_id == call_id
+            && crate::execution_core::graph::executors::agent_tool::validate_original_call_request(
+                ticket,
+                self.fact.request(),
+            )
+            .is_ok()
     }
-    pub(crate) fn fact(&self) -> &std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure> { &self.fact }
-    pub(crate) fn receipt(&self) -> Option<&std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>> { self.receipt.as_ref() }
+    pub(crate) fn fact(
+        &self,
+    ) -> &std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure> {
+        &self.fact
+    }
+    pub(crate) fn receipt(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>> {
+        self.receipt.as_ref()
+    }
 }
 
 /// A boundary recorded by the original sequential producer, not a receipt or authorization.
@@ -4061,7 +4339,12 @@ pub enum PendingAgentBatchValue {
     OriginalReplay(OriginalReplayedPartial),
     Prefix(crate::tool_host::AgentBatchCommittedPrefixRead),
     Submission(crate::tool_host::OriginalMemberSubmitOutcome),
-    Recorded(Vec<(usize, std::sync::Arc<crate::tool_host::OriginalMemberSubmitOutcome>)>),
+    Recorded(
+        Vec<(
+            usize,
+            std::sync::Arc<crate::tool_host::OriginalMemberSubmitOutcome>,
+        )>,
+    ),
     /// Same live owner-bound call transport, never a durable fact.
     RecordedSink(crate::ToolProgressSink),
     OriginalCall(std::sync::Arc<crate::tool_host::OriginalMemberCallCarrier>),
@@ -4073,7 +4356,10 @@ pub enum PendingAgentBatchValue {
     /// A separate unresolved phase, never evidence that a member may be settled.
     UnresolvedContext,
     /// Preserve an independently returned stop beside the same-call prefix.
-    WithCause { primary: PendingAgentBatch, cause: PendingAgentBatch },
+    WithCause {
+        primary: PendingAgentBatch,
+        cause: PendingAgentBatch,
+    },
     Calls(Vec<(String, PendingAgentBatch)>),
 }
 
@@ -4082,14 +4368,20 @@ impl PendingAgentBatch {
         // Capture provenance at the original stop producer; it is still only
         // a claim until the same sink and durable facts are authenticated.
         let coordinate = match &value {
-            PendingAgentBatchValue::OriginalStopPublication(publication) => match publication.as_ref() {
-                crate::tool_host::OriginalStopPublication::Recorded(stop) =>
-                    Some((stop.coordinate().ticket().clone(), stop.coordinate().call_id().to_owned())),
-                _ => None,
-            },
+            PendingAgentBatchValue::OriginalStopPublication(publication) => {
+                match publication.as_ref() {
+                    crate::tool_host::OriginalStopPublication::Recorded(stop) => Some((
+                        stop.coordinate().ticket().clone(),
+                        stop.coordinate().call_id().to_owned(),
+                    )),
+                    _ => None,
+                }
+            }
             PendingAgentBatchValue::RecordedSink(sink) => match sink.original_member_stop() {
-                crate::tool_host::OriginalStopRead::Available(Some(stop)) =>
-                    Some((stop.coordinate().ticket().clone(), stop.coordinate().call_id().to_owned())),
+                crate::tool_host::OriginalStopRead::Available(Some(stop)) => Some((
+                    stop.coordinate().ticket().clone(),
+                    stop.coordinate().call_id().to_owned(),
+                )),
                 _ => None,
             },
             _ => None,
@@ -4102,20 +4394,38 @@ impl PendingAgentBatch {
     }
     /// Preserve the original node's complete call set without making it authority.
     pub(crate) fn with_original_host_call_set(
-        mut self, ticket: &crate::execution_core::NodeExecutionTicket, call_id: &str,
+        mut self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        call_id: &str,
     ) -> Self {
         let already_captured = self.2;
         self.2 = true;
-        if ticket.executor_kind != "tool_batch" { self.1 = None; return self; }
-        let Ok((calls, _)) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref) else { self.1 = None; return self };
-        let unique = calls.iter().map(|call| call.id.as_str()).collect::<std::collections::BTreeSet<_>>();
-        if !call_id.is_empty() && unique.len() == calls.len()
-            && calls.iter().filter(|call| call.id == call_id).count() == 1 {
+        if ticket.executor_kind != "tool_batch" {
+            self.1 = None;
+            return self;
+        }
+        let Ok((calls, _)) = crate::host::decode_tool_batch_with_global_refs(&ticket.payload_ref)
+        else {
+            self.1 = None;
+            return self;
+        };
+        let unique = calls
+            .iter()
+            .map(|call| call.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !call_id.is_empty()
+            && unique.len() == calls.len()
+            && calls.iter().filter(|call| call.id == call_id).count() == 1
+        {
             match self.1.as_ref() {
-                Some((original, original_calls)) if original != ticket || original_calls != &calls => self.1 = None,
-                Some(_) => {},
+                Some((original, original_calls))
+                    if original != ticket || original_calls != &calls =>
+                {
+                    self.1 = None
+                }
+                Some(_) => {}
                 None if !already_captured => self.1 = Some((ticket.clone(), calls)),
-                None => {},
+                None => {}
             }
         } else {
             self.1 = None;
@@ -4124,40 +4434,76 @@ impl PendingAgentBatch {
     }
     pub(crate) fn original_host_call_set(
         &self,
-    ) -> Option<(&crate::execution_core::NodeExecutionTicket, &[ModelToolCall])> {
-        self.1.as_ref().map(|(ticket, calls)| (ticket, calls.as_slice()))
+    ) -> Option<(
+        &crate::execution_core::NodeExecutionTicket,
+        &[ModelToolCall],
+    )> {
+        self.1
+            .as_ref()
+            .map(|(ticket, calls)| (ticket, calls.as_slice()))
     }
     /// Called at the original sequential loop's terminal return; does not authenticate a receipt.
     pub fn original_terminal_boundary(
-        sink: crate::ToolProgressSink, publication: std::sync::Arc<crate::tool_host::OriginalStopPublication>,
-        index: usize, total: usize,
+        sink: crate::ToolProgressSink,
+        publication: std::sync::Arc<crate::tool_host::OriginalStopPublication>,
+        index: usize,
+        total: usize,
     ) -> Result<Self, String> {
-        if total == 0 || total > 25 || index >= total { return Err("original terminal batch bounds differ".into()); }
+        if total == 0 || total > 25 || index >= total {
+            return Err("original terminal batch bounds differ".into());
+        }
         let crate::tool_host::OriginalStopPublication::Recorded(stop) = publication.as_ref() else {
             return Err("original terminal publication unresolved".into());
         };
-        let crate::tool_host::OriginalStopRead::Available(Some(current)) = sink.original_member_stop() else {
+        let crate::tool_host::OriginalStopRead::Available(Some(current)) =
+            sink.original_member_stop()
+        else {
             return Err("original terminal stop unavailable".into());
         };
         let publications = sink.checked_original_stop_publications()?;
-        if publications.len() != 1 || !std::sync::Arc::ptr_eq(&publications[0], &publication)
-            || !std::sync::Arc::ptr_eq(stop, &current) || !stop.recorded_in_original_sink()
-            || !stop.belongs_to_original_sink(&sink) || stop.coordinate().index() != index
-            || !matches!(stop.reason(), crate::tool_host::OriginalBatchMemberStopReason::ConfirmedNoncommit(_)) {
+        if publications.len() != 1
+            || !std::sync::Arc::ptr_eq(&publications[0], &publication)
+            || !std::sync::Arc::ptr_eq(stop, &current)
+            || !stop.recorded_in_original_sink()
+            || !stop.belongs_to_original_sink(&sink)
+            || stop.coordinate().index() != index
+            || !matches!(
+                stop.reason(),
+                crate::tool_host::OriginalBatchMemberStopReason::ConfirmedNoncommit(_)
+            )
+        {
             return Err("original terminal publication differs".into());
         }
         let members = sink.checked_original_members()?;
-        if members.len() != index || members.iter().enumerate().any(|(expected, (actual, result))|
-            expected != *actual || !matches!(result.as_ref(), crate::tool_host::OriginalMemberSubmitOutcome::Committed(_))) {
+        if members.len() != index
+            || members
+                .iter()
+                .enumerate()
+                .any(|(expected, (actual, result))| {
+                    expected != *actual
+                        || !matches!(
+                            result.as_ref(),
+                            crate::tool_host::OriginalMemberSubmitOutcome::Committed(_)
+                        )
+                })
+        {
             return Err("original terminal prefix unavailable".into());
         }
         let ticket = stop.coordinate().ticket().clone();
         let call_id = stop.coordinate().call_id().to_owned();
-        Ok(Self::new(PendingAgentBatchValue::OriginalTerminalBoundary(OriginalTerminalBatchBoundary {
-            sink, publication, index, total,
-        })).with_original_host_call_set(&ticket, &call_id))
+        Ok(Self::new(PendingAgentBatchValue::OriginalTerminalBoundary(
+            OriginalTerminalBatchBoundary {
+                sink,
+                publication,
+                index,
+                total,
+            },
+        ))
+        .with_original_host_call_set(&ticket, &call_id))
     }
-    pub fn value(&self) -> &PendingAgentBatchValue { &self.0 }
+    pub fn value(&self) -> &PendingAgentBatchValue {
+        &self.0
+    }
     pub fn primary_value(&self) -> &PendingAgentBatchValue {
         match self.value() {
             PendingAgentBatchValue::WithCause { primary, .. } => primary.primary_value(),
@@ -4167,7 +4513,10 @@ impl PendingAgentBatch {
     pub(crate) fn original_terminal_boundary_ref(&self) -> Option<&OriginalTerminalBatchBoundary> {
         match self.value() {
             PendingAgentBatchValue::OriginalTerminalBoundary(boundary) => Some(boundary),
-            PendingAgentBatchValue::WithCause { primary, cause } => match (primary.original_terminal_boundary_ref(), cause.original_terminal_boundary_ref()) {
+            PendingAgentBatchValue::WithCause { primary, cause } => match (
+                primary.original_terminal_boundary_ref(),
+                cause.original_terminal_boundary_ref(),
+            ) {
                 (Some(_), Some(_)) => None,
                 (Some(boundary), None) | (None, Some(boundary)) => Some(boundary),
                 (None, None) => None,
@@ -4176,11 +4525,15 @@ impl PendingAgentBatch {
         }
     }
     pub(crate) fn same_original_terminal_carrier(
-        &self, request: &crate::RuntimeToolExecutionRequest, boundary: &OriginalTerminalBatchBoundary,
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+        boundary: &OriginalTerminalBatchBoundary,
     ) -> bool {
         match self.value() {
-            PendingAgentBatchValue::WithCause { primary, cause } =>
-                primary.same_original_terminal_carrier(request, boundary) && cause.same_original_terminal_carrier(request, boundary),
+            PendingAgentBatchValue::WithCause { primary, cause } => {
+                primary.same_original_terminal_carrier(request, boundary)
+                    && cause.same_original_terminal_carrier(request, boundary)
+            }
             PendingAgentBatchValue::OriginalTerminalBoundary(value) => {
                 let stop = value.publication.current();
                 std::ptr::eq(value, boundary)
@@ -4189,50 +4542,94 @@ impl PendingAgentBatch {
                     && stop.coordinate().call_id() == request.tool_use_id
                     && stop.coordinate().outer_key() == request.idempotency_key
                     && stop.coordinate().step() == request.step_binding.as_ref()
-                    && serde_json::from_str::<serde_json::Value>(&request.input).ok()
-                        .and_then(|input| input.get("actions").and_then(serde_json::Value::as_array).map(Vec::len))
+                    && serde_json::from_str::<serde_json::Value>(&request.input)
+                        .ok()
+                        .and_then(|input| {
+                            input
+                                .get("actions")
+                                .and_then(serde_json::Value::as_array)
+                                .map(Vec::len)
+                        })
                         == Some(value.total)
-            },
-            PendingAgentBatchValue::OriginalCall(carrier) => carrier.original_request() == request
-                && carrier.original_request().tool_progress.same_original_channels(&request.tool_progress),
-            PendingAgentBatchValue::RecordedSink(sink) => request.tool_progress.same_original_channels(sink),
+            }
+            PendingAgentBatchValue::OriginalCall(carrier) => {
+                carrier.original_request() == request
+                    && carrier
+                        .original_request()
+                        .tool_progress
+                        .same_original_channels(&request.tool_progress)
+            }
+            PendingAgentBatchValue::RecordedSink(sink) => {
+                request.tool_progress.same_original_channels(sink)
+            }
             PendingAgentBatchValue::Recorded(recorded) => {
-                let Ok(actual) = request.tool_progress.checked_original_members() else { return false; };
-                recorded.len() == actual.len() && recorded.iter().zip(&actual).all(|((i, a), (j, b))|
-                    i == j && std::sync::Arc::ptr_eq(a, b))
-            },
-            PendingAgentBatchValue::OriginalStopPublication(publication) => std::sync::Arc::ptr_eq(publication, &boundary.publication),
+                let Ok(actual) = request.tool_progress.checked_original_members() else {
+                    return false;
+                };
+                recorded.len() == actual.len()
+                    && recorded
+                        .iter()
+                        .zip(&actual)
+                        .all(|((i, a), (j, b))| i == j && std::sync::Arc::ptr_eq(a, b))
+            }
+            PendingAgentBatchValue::OriginalStopPublication(publication) => {
+                std::sync::Arc::ptr_eq(publication, &boundary.publication)
+            }
             _ => false,
         }
     }
     pub(crate) fn same_original_stop_carrier(
-        &self, request: &crate::RuntimeToolExecutionRequest,
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
         publication: &std::sync::Arc<crate::tool_host::OriginalStopPublication>,
     ) -> bool {
         match self.value() {
-            PendingAgentBatchValue::WithCause { primary, cause } =>
+            PendingAgentBatchValue::WithCause { primary, cause } => {
                 primary.same_original_stop_carrier(request, publication)
-                    && cause.same_original_stop_carrier(request, publication),
-            PendingAgentBatchValue::OriginalCall(carrier) => carrier.original_request() == request
-                && carrier.original_request().tool_progress.same_original_channels(&request.tool_progress),
-            PendingAgentBatchValue::RecordedSink(sink) => request.tool_progress.same_original_channels(sink),
+                    && cause.same_original_stop_carrier(request, publication)
+            }
+            PendingAgentBatchValue::OriginalCall(carrier) => {
+                carrier.original_request() == request
+                    && carrier
+                        .original_request()
+                        .tool_progress
+                        .same_original_channels(&request.tool_progress)
+            }
+            PendingAgentBatchValue::RecordedSink(sink) => {
+                request.tool_progress.same_original_channels(sink)
+            }
             PendingAgentBatchValue::Recorded(recorded) => {
-                let Ok(actual) = request.tool_progress.checked_original_members() else { return false; };
-                recorded.len() == actual.len() && recorded.iter().zip(&actual).all(|((i, a), (j, b))|
-                    i == j && std::sync::Arc::ptr_eq(a, b))
-            },
-            PendingAgentBatchValue::OriginalStopPublication(original) => std::sync::Arc::ptr_eq(original, publication),
+                let Ok(actual) = request.tool_progress.checked_original_members() else {
+                    return false;
+                };
+                recorded.len() == actual.len()
+                    && recorded
+                        .iter()
+                        .zip(&actual)
+                        .all(|((i, a), (j, b))| i == j && std::sync::Arc::ptr_eq(a, b))
+            }
+            PendingAgentBatchValue::OriginalStopPublication(original) => {
+                std::sync::Arc::ptr_eq(original, publication)
+            }
             _ => false,
         }
     }
-    pub fn original_stop_publication(&self) -> Option<&std::sync::Arc<crate::tool_host::OriginalStopPublication>> {
+    pub fn original_stop_publication(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::tool_host::OriginalStopPublication>> {
         match self.value() {
             PendingAgentBatchValue::OriginalStopPublication(publication) => Some(publication),
-            PendingAgentBatchValue::OriginalTerminalBoundary(boundary) => Some(&boundary.publication),
-            PendingAgentBatchValue::OriginalCall(carrier) if carrier.stop_publications().len() == 1 =>
-                carrier.stop_publications().first(),
-            PendingAgentBatchValue::WithCause { primary, cause } =>
-                cause.original_stop_publication().or_else(|| primary.original_stop_publication()),
+            PendingAgentBatchValue::OriginalTerminalBoundary(boundary) => {
+                Some(&boundary.publication)
+            }
+            PendingAgentBatchValue::OriginalCall(carrier)
+                if carrier.stop_publications().len() == 1 =>
+            {
+                carrier.stop_publications().first()
+            }
+            PendingAgentBatchValue::WithCause { primary, cause } => cause
+                .original_stop_publication()
+                .or_else(|| primary.original_stop_publication()),
             _ => None,
         }
     }
@@ -4246,13 +4643,17 @@ impl PendingAgentBatch {
     ) {
         match self.value() {
             PendingAgentBatchValue::OriginalStopPublication(publication) => visitor(publication),
-            PendingAgentBatchValue::OriginalTerminalBoundary(boundary) => visitor(&boundary.publication),
+            PendingAgentBatchValue::OriginalTerminalBoundary(boundary) => {
+                visitor(&boundary.publication)
+            }
             PendingAgentBatchValue::WithCause { primary, cause } => {
                 primary.visit_original_stop_publications(visitor);
                 cause.visit_original_stop_publications(visitor);
             }
             PendingAgentBatchValue::Calls(calls) => {
-                for (_, pending) in calls { pending.visit_original_stop_publications(visitor); }
+                for (_, pending) in calls {
+                    pending.visit_original_stop_publications(visitor);
+                }
             }
             _ => {}
         }
@@ -4260,8 +4661,13 @@ impl PendingAgentBatch {
 
     pub(crate) fn with_unresolved_marker(self) -> Self {
         if self.original_terminal_boundary_ref().is_some() {
-            Self::with_cause(self, Some(Self::new(PendingAgentBatchValue::UnresolvedContext)))
-        } else { self }
+            Self::with_cause(
+                self,
+                Some(Self::new(PendingAgentBatchValue::UnresolvedContext)),
+            )
+        } else {
+            self
+        }
     }
     pub fn with_cause(primary: PendingAgentBatch, cause: Option<PendingAgentBatch>) -> Self {
         match cause {
@@ -4274,18 +4680,22 @@ impl PendingAgentBatch {
                 result.1 = origin;
                 result.2 = true;
                 result
-            },
+            }
             None => primary,
         }
     }
 }
 impl std::fmt::Debug for PendingAgentBatch {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result { f.write_str("PendingAgentBatch(..)") }
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingAgentBatch(..)")
+    }
 }
 // This equality only preserves ToolError value semantics for clones of the
 // same in-process carrier; it is never used to authenticate a fact.
 impl PartialEq for PendingAgentBatch {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for PendingAgentBatch {}
 
@@ -4293,56 +4703,82 @@ impl Eq for PendingAgentBatch {}
 #[derive(Debug, Clone)]
 struct OriginalChildDriveError(std::sync::Arc<crate::execution_core::graph::ExecutionRunnerError>);
 impl PartialEq for OriginalChildDriveError {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalChildDriveError {}
 
 #[derive(Debug, Clone)]
 struct OriginalChildCloseError(std::sync::Arc<crate::execution_core::graph::NodeExecutorError>);
 impl PartialEq for OriginalChildCloseError {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalChildCloseError {}
 
 #[derive(Debug, Clone)]
-struct OriginalChildReceiptError(std::sync::Arc<crate::execution_core::graph::ExecutionCommitError>);
+struct OriginalChildReceiptError(
+    std::sync::Arc<crate::execution_core::graph::ExecutionCommitError>,
+);
 impl PartialEq for OriginalChildReceiptError {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalChildReceiptError {}
 
 #[derive(Debug, Clone)]
 struct OriginalChildCancellationError(std::sync::Arc<crate::RuntimeServicesError>);
 impl PartialEq for OriginalChildCancellationError {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalChildCancellationError {}
 
 #[derive(Debug, Clone)]
-pub(crate) struct OriginalPacketScopeDenialHandle(std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>);
+pub(crate) struct OriginalPacketScopeDenialHandle(
+    std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>,
+);
 impl PartialEq for OriginalPacketScopeDenialHandle {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalPacketScopeDenialHandle {}
 
 #[derive(Debug, Clone)]
-pub(crate) struct OriginalPacketScopeReceiptHandle(std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>);
+pub(crate) struct OriginalPacketScopeReceiptHandle(
+    std::sync::Arc<crate::execution_core::graph::CommittedCallRefusal>,
+);
 impl PartialEq for OriginalPacketScopeReceiptHandle {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalPacketScopeReceiptHandle {}
 
 #[derive(Debug, Clone)]
-pub(crate) struct OriginalPacketScopeRequestHandle(std::sync::Arc<crate::RuntimeToolExecutionRequest>);
+pub(crate) struct OriginalPacketScopeRequestHandle(
+    std::sync::Arc<crate::RuntimeToolExecutionRequest>,
+);
 impl PartialEq for OriginalPacketScopeRequestHandle {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalPacketScopeRequestHandle {}
 
 #[derive(Debug, Clone)]
-struct OriginalBoundedAcquisitionFailureHandle(std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>);
+struct OriginalBoundedAcquisitionFailureHandle(
+    std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>,
+);
 impl PartialEq for OriginalBoundedAcquisitionFailureHandle {
-    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 impl Eq for OriginalBoundedAcquisitionFailureHandle {}
 
@@ -4375,7 +4811,8 @@ impl ToolError {
             message: message.into(),
             unknown: false,
             failure: None,
-            pre_effect_refusal: None, refusal_before_effect: false,
+            pre_effect_refusal: None,
+            refusal_before_effect: false,
             original_bounded_acquisition_failure: None,
             original_packet_scope_denial: None,
             original_packet_scope_receipt: None,
@@ -4393,9 +4830,11 @@ impl ToolError {
     pub fn from_failure(failure: harness_contract::tool::ToolExecutionFailure) -> Self {
         Self {
             message: failure.message.clone(),
-            unknown: failure.class == harness_contract::tool::ToolExecutionFailureClass::EffectUncertain,
+            unknown: failure.class
+                == harness_contract::tool::ToolExecutionFailureClass::EffectUncertain,
             failure: Some(failure),
-            pre_effect_refusal: None, refusal_before_effect: false,
+            pre_effect_refusal: None,
+            refusal_before_effect: false,
             original_bounded_acquisition_failure: None,
             original_packet_scope_denial: None,
             original_packet_scope_receipt: None,
@@ -4429,26 +4868,50 @@ impl ToolError {
         error: crate::execution_core::graph::ExecutionCommitError,
     ) -> Self {
         let mut original = Self::new(error.to_string());
-        original.original_child_receipt = Some(OriginalChildReceiptError(std::sync::Arc::new(error)));
+        original.original_child_receipt =
+            Some(OriginalChildReceiptError(std::sync::Arc::new(error)));
         original
     }
 
     pub(crate) fn from_original_child_cancel(error: crate::RuntimeServicesError) -> Self {
         let mut original = Self::new(error.to_string());
-        original.original_child_cancel = Some(OriginalChildCancellationError(std::sync::Arc::new(error)));
+        original.original_child_cancel =
+            Some(OriginalChildCancellationError(std::sync::Arc::new(error)));
         original
     }
 
     /// The original effect may have committed and must remain unresolved.
     #[must_use]
     pub fn unknown(message: impl Into<String>) -> Self {
-        Self { message: message.into(), unknown: true, failure: None, pre_effect_refusal: None, refusal_before_effect: false, original_bounded_acquisition_failure: None, original_packet_scope_denial: None, original_packet_scope_receipt: None, original_packet_scope_request: None, pending_agent_batch: None, secondary_failures: Vec::new(), original_child_drive: None, original_child_close: None, original_child_receipt: None, original_child_cancel: None }
+        Self {
+            message: message.into(),
+            unknown: true,
+            failure: None,
+            pre_effect_refusal: None,
+            refusal_before_effect: false,
+            original_bounded_acquisition_failure: None,
+            original_packet_scope_denial: None,
+            original_packet_scope_receipt: None,
+            original_packet_scope_request: None,
+            pending_agent_batch: None,
+            secondary_failures: Vec::new(),
+            original_child_drive: None,
+            original_child_close: None,
+            original_child_receipt: None,
+            original_child_cancel: None,
+        }
     }
 
     /// Carry the original producer boundary; Runtime still authenticates and closes the outer effect.
     pub fn original_terminal_batch(pending: PendingAgentBatch) -> Self {
-        if !matches!(pending.value(), PendingAgentBatchValue::OriginalTerminalBoundary(_)) {
-            return Self::unknown_with_agent_batch("original terminal boundary unavailable", pending);
+        if !matches!(
+            pending.value(),
+            PendingAgentBatchValue::OriginalTerminalBoundary(_)
+        ) {
+            return Self::unknown_with_agent_batch(
+                "original terminal boundary unavailable",
+                pending,
+            );
         }
         // The member decision is preserved by the typed carrier; the outer effect
         // remains unresolved until its original Runtime owner authenticates it.
@@ -4458,13 +4921,19 @@ impl ToolError {
     }
 
     /// Preserve the original owner result without interpreting it as delivery.
-    pub fn unknown_with_agent_batch(message: impl Into<String>, pending: PendingAgentBatch) -> Self {
+    pub fn unknown_with_agent_batch(
+        message: impl Into<String>,
+        pending: PendingAgentBatch,
+    ) -> Self {
         let mut error = Self::unknown(message);
         error.pending_agent_batch = Some(pending.with_unresolved_marker());
         error
     }
 
-    pub fn unknown_with_optional_agent_batch(message: impl Into<String>, pending: Option<PendingAgentBatch>) -> Self {
+    pub fn unknown_with_optional_agent_batch(
+        message: impl Into<String>,
+        pending: Option<PendingAgentBatch>,
+    ) -> Self {
         let mut error = Self::unknown(message);
         error.pending_agent_batch = pending.map(PendingAgentBatch::with_unresolved_marker);
         error
@@ -4474,14 +4943,17 @@ impl ToolError {
     /// effect or cleanup remains unresolved. The original refusal remains
     /// evidence, but cannot be consumed as a settled no-dispatch decision.
     pub(crate) fn with_unresolved_context(
-        mut self, context: impl AsRef<str>, pending: Option<PendingAgentBatch>,
+        mut self,
+        context: impl AsRef<str>,
+        pending: Option<PendingAgentBatch>,
     ) -> Self {
         let context = context.as_ref();
         self.message = format!("{}; {}", self.message, context);
         self.unknown = true;
         self.pending_agent_batch = match (self.pending_agent_batch.take(), pending) {
-            (Some(original), Some(extra)) if original != extra =>
-                Some(PendingAgentBatch::with_cause(original, Some(extra))),
+            (Some(original), Some(extra)) if original != extra => {
+                Some(PendingAgentBatch::with_cause(original, Some(extra)))
+            }
             (Some(original), _) => Some(original),
             (None, extra) => extra,
         };
@@ -4492,11 +4964,16 @@ impl ToolError {
     }
 
     pub(crate) fn with_unresolved_cause(
-        self, phase: &str, cause: ToolError, pending: Option<PendingAgentBatch>,
+        self,
+        phase: &str,
+        cause: ToolError,
+        pending: Option<PendingAgentBatch>,
     ) -> Self {
         let context = format!("child {phase} failed: {cause}");
         let pending = match (pending, cause.pending_agent_batch().cloned()) {
-            (Some(primary), Some(extra)) if primary != extra => Some(PendingAgentBatch::with_cause(primary, Some(extra))),
+            (Some(primary), Some(extra)) if primary != extra => {
+                Some(PendingAgentBatch::with_cause(primary, Some(extra)))
+            }
             (Some(primary), _) => Some(primary),
             (None, extra) => extra,
         };
@@ -4510,55 +4987,104 @@ impl ToolError {
     }
 
     #[must_use]
-    pub fn is_unknown(&self) -> bool { self.unknown }
+    pub fn is_unknown(&self) -> bool {
+        self.unknown
+    }
 
     #[must_use]
     pub fn failure(&self) -> Option<&harness_contract::tool::ToolExecutionFailure> {
         self.failure.as_ref()
     }
 
-    pub(crate) fn with_original_bounded_acquisition_failure(mut self, fact: std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>) -> Self {
-        self.original_bounded_acquisition_failure = Some(OriginalBoundedAcquisitionFailureHandle(fact));
+    pub(crate) fn with_original_bounded_acquisition_failure(
+        mut self,
+        fact: std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>,
+    ) -> Self {
+        self.original_bounded_acquisition_failure =
+            Some(OriginalBoundedAcquisitionFailureHandle(fact));
         self
     }
-    pub(crate) fn original_bounded_acquisition_failure(&self) -> Option<&std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>> {
-        self.original_bounded_acquisition_failure.as_ref().map(|fact| &fact.0)
+    pub(crate) fn original_bounded_acquisition_failure(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>> {
+        self.original_bounded_acquisition_failure
+            .as_ref()
+            .map(|fact| &fact.0)
     }
-    pub(crate) fn original_bounded_acquisition_pending(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        receipt: Option<crate::execution_core::graph::CommittedCallRefusal>) -> Option<PendingAgentBatch> {
+    pub(crate) fn original_bounded_acquisition_pending(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        receipt: Option<crate::execution_core::graph::CommittedCallRefusal>,
+    ) -> Option<PendingAgentBatch> {
         let fact = std::sync::Arc::clone(self.original_bounded_acquisition_failure()?);
         let call_id = fact.request().tool_use_id.clone();
-        Some(PendingAgentBatch::new(PendingAgentBatchValue::OriginalBoundedAcquisition(std::sync::Arc::new(
-            OriginalBoundedAcquisitionPending { ticket: ticket.clone(), fact, receipt: receipt.map(std::sync::Arc::new) },
-        ))).with_original_host_call_set(ticket, &call_id))
+        Some(
+            PendingAgentBatch::new(PendingAgentBatchValue::OriginalBoundedAcquisition(
+                std::sync::Arc::new(OriginalBoundedAcquisitionPending {
+                    ticket: ticket.clone(),
+                    fact,
+                    receipt: receipt.map(std::sync::Arc::new),
+                }),
+            ))
+            .with_original_host_call_set(ticket, &call_id),
+        )
     }
 
-    pub(crate) fn with_original_packet_scope_denial(mut self, fact: std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>) -> Self {
+    pub(crate) fn with_original_packet_scope_denial(
+        mut self,
+        fact: std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>,
+    ) -> Self {
         self.original_packet_scope_denial = Some(OriginalPacketScopeDenialHandle(fact));
         self
     }
-    pub(crate) fn original_packet_scope_denial(&self) -> Option<&std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>> {
-        self.original_packet_scope_denial.as_ref().map(|fact| &fact.0)
+    pub(crate) fn original_packet_scope_denial(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>> {
+        self.original_packet_scope_denial
+            .as_ref()
+            .map(|fact| &fact.0)
     }
 
-    pub(crate) fn with_original_packet_scope_receipt(mut self, receipt: crate::execution_core::graph::CommittedCallRefusal) -> Self {
-        self.original_packet_scope_receipt = Some(OriginalPacketScopeReceiptHandle(std::sync::Arc::new(receipt)));
+    pub(crate) fn with_original_packet_scope_receipt(
+        mut self,
+        receipt: crate::execution_core::graph::CommittedCallRefusal,
+    ) -> Self {
+        self.original_packet_scope_receipt = Some(OriginalPacketScopeReceiptHandle(
+            std::sync::Arc::new(receipt),
+        ));
         self
     }
 
-    pub(crate) fn with_original_packet_scope_request(mut self, request: std::sync::Arc<crate::RuntimeToolExecutionRequest>) -> Self {
+    pub(crate) fn with_original_packet_scope_request(
+        mut self,
+        request: std::sync::Arc<crate::RuntimeToolExecutionRequest>,
+    ) -> Self {
         self.original_packet_scope_request = Some(OriginalPacketScopeRequestHandle(request));
         self
     }
 
-    pub(crate) fn original_packet_scope_pending(&self, ticket: &crate::execution_core::NodeExecutionTicket) -> Option<PendingAgentBatch> {
+    pub(crate) fn original_packet_scope_pending(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+    ) -> Option<PendingAgentBatch> {
         let fact = self.original_packet_scope_denial.as_ref()?.0.clone();
         let request = std::sync::Arc::clone(&self.original_packet_scope_request.as_ref()?.0);
         let call_id = request.tool_use_id.clone();
-        let receipt = self.original_packet_scope_receipt.as_ref().map(|receipt| std::sync::Arc::clone(&receipt.0));
-        Some(PendingAgentBatch::new(PendingAgentBatchValue::OriginalPacketScope(std::sync::Arc::new(
-            OriginalPacketScopePending { ticket: ticket.clone(), fact, request, receipt },
-        ))).with_original_host_call_set(ticket, &call_id))
+        let receipt = self
+            .original_packet_scope_receipt
+            .as_ref()
+            .map(|receipt| std::sync::Arc::clone(&receipt.0));
+        Some(
+            PendingAgentBatch::new(PendingAgentBatchValue::OriginalPacketScope(
+                std::sync::Arc::new(OriginalPacketScopePending {
+                    ticket: ticket.clone(),
+                    fact,
+                    request,
+                    receipt,
+                }),
+            ))
+            .with_original_host_call_set(ticket, &call_id),
+        )
     }
 
     pub(crate) fn from_pre_effect_refusal(
@@ -4596,7 +5122,9 @@ impl ToolError {
         input: &str,
         binding: Option<&crate::step_snapshot::StepCallBinding>,
     ) -> Option<&str> {
-        if self.unknown { return None; }
+        if self.unknown {
+            return None;
+        }
         self.pre_effect_refusal
             .as_ref()?
             .reason_for(call_id, tool_name, input, binding?)
@@ -4641,7 +5169,10 @@ mod original_child_error_tests {
     #[test]
     fn uncertain_cleanup_preserves_original_typed_failure_and_pending() {
         let original = harness_contract::tool::ToolExecutionFailure::input_contract(
-            "task_claim", "original failure", None, Vec::new(),
+            "task_claim",
+            "original failure",
+            None,
+            Vec::new(),
         );
         let pending = PendingAgentBatch::new(PendingAgentBatchValue::RecordedSink(
             crate::ToolProgressSink::default(),
@@ -4653,27 +5184,49 @@ mod original_child_error_tests {
         assert_eq!(error.pending_agent_batch(), Some(&pending));
         assert!(error.to_string().contains("original failure"));
         assert!(error.to_string().contains("close failed"));
-        let cause = ToolError::from_failure(harness_contract::tool::ToolExecutionFailure::input_contract(
-            "close", "secondary failure", None, Vec::new(),
-        ));
+        let cause = ToolError::from_failure(
+            harness_contract::tool::ToolExecutionFailure::input_contract(
+                "close",
+                "secondary failure",
+                None,
+                Vec::new(),
+            ),
+        );
         let combined = error.with_unresolved_cause("close", cause.clone(), None);
         assert_eq!(combined.failure(), Some(&original));
         assert_eq!(combined.secondary_failures[0], ("close".to_string(), cause));
         let original_drive = ToolError::from_original_child_drive(
             crate::execution_core::graph::ExecutionRunnerError::Driver("original".into()),
         );
-        let combined = original_drive.clone().with_unresolved_cause("close", ToolError::new("close failed"), None);
-        assert_eq!(combined.original_child_drive, original_drive.original_child_drive);
+        let combined = original_drive.clone().with_unresolved_cause(
+            "close",
+            ToolError::new("close failed"),
+            None,
+        );
+        assert_eq!(
+            combined.original_child_drive,
+            original_drive.original_child_drive
+        );
         let close = ToolError::from_original_child_close(
-            crate::execution_core::graph::NodeExecutorError::Cancel { node_id: "node".into(), reason: "pending".into() },
+            crate::execution_core::graph::NodeExecutorError::Cancel {
+                node_id: "node".into(),
+                reason: "pending".into(),
+            },
         );
         let receipt = ToolError::from_original_child_receipt(
             crate::execution_core::graph::ExecutionCommitError::InvalidCommand("unknown".into()),
         );
-        let combined = combined.with_unresolved_cause("close", close.clone(), None)
+        let combined = combined
+            .with_unresolved_cause("close", close.clone(), None)
             .with_unresolved_cause("receipt", receipt.clone(), None);
-        assert_eq!(combined.secondary_failures[1].1.original_child_close, close.original_child_close);
-        assert_eq!(combined.secondary_failures[2].1.original_child_receipt, receipt.original_child_receipt);
+        assert_eq!(
+            combined.secondary_failures[1].1.original_child_close,
+            close.original_child_close
+        );
+        assert_eq!(
+            combined.secondary_failures[2].1.original_child_receipt,
+            receipt.original_child_receipt
+        );
     }
 }
 
@@ -4681,8 +5234,17 @@ mod original_child_error_tests {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ToolBatchUnresolved {
-    Unknown { call_id: String, detail: String, terminal_detail: String, commit_error: Option<String> },
-    MissingReceipt { call_id: String, terminal_detail: String, commit_error: Option<String> },
+    Unknown {
+        call_id: String,
+        detail: String,
+        terminal_detail: String,
+        commit_error: Option<String>,
+    },
+    MissingReceipt {
+        call_id: String,
+        terminal_detail: String,
+        commit_error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4713,7 +5275,8 @@ pub struct RuntimeError {
     /// Runtime already answered this exact malformed frame in-step and the
     /// model re-sent it unchanged.
     repeated_tool_frame_refusal: bool,
-    authenticated_provider_cancellation: Option<Box<crate::provider_runtime_client::AuthenticatedProviderCancellation>>,
+    authenticated_provider_cancellation:
+        Option<Box<crate::provider_runtime_client::AuthenticatedProviderCancellation>>,
     authenticated_graph_cancellation: bool,
     tool_effect_unknown: Option<Box<ToolError>>,
     original_packet_scope_error: Option<Box<ToolError>>,
@@ -4722,13 +5285,17 @@ pub struct RuntimeError {
 }
 
 impl RuntimeError {
-    pub(crate) fn from_session_execution_fence(error: crate::session_execution::SessionExecutionFenceError) -> Self {
+    pub(crate) fn from_session_execution_fence(
+        error: crate::session_execution::SessionExecutionFenceError,
+    ) -> Self {
         let mut result = Self::new(error.to_string());
         result.session_execution_fence_error = Some(error);
         result
     }
 
-    pub(crate) fn session_execution_fence_error(&self) -> Option<&crate::session_execution::SessionExecutionFenceError> {
+    pub(crate) fn session_execution_fence_error(
+        &self,
+    ) -> Option<&crate::session_execution::SessionExecutionFenceError> {
         self.session_execution_fence_error.as_ref()
     }
 
@@ -4752,7 +5319,9 @@ impl RuntimeError {
         result.original_packet_scope_error = Some(Box::new(error));
         result
     }
-    pub(crate) fn original_packet_scope_error(&self) -> Option<&ToolError> { self.original_packet_scope_error.as_deref() }
+    pub(crate) fn original_packet_scope_error(&self) -> Option<&ToolError> {
+        self.original_packet_scope_error.as_deref()
+    }
     pub(crate) fn from_tool_effect_unknown(error: ToolError) -> Self {
         let mut runtime_error = Self::new(error.to_string());
         runtime_error.tool_effect_unknown = Some(Box::new(error));
@@ -4960,11 +5529,22 @@ impl RuntimeError {
     }
 
     pub(crate) fn early_tool_failure(failures: Vec<EarlyToolFailure>) -> Self {
-        let description = failures.iter().map(|failure| format!(
-            "call={} step={} kind={:?} detail={}",
-            failure.tool_call_id, failure.identity.model_step_id, failure.kind, failure.detail
-        )).collect::<Vec<_>>().join("; ");
-        let mut error = Self::new(format!("early tool infrastructure outcome unknown: {description}"));
+        let description = failures
+            .iter()
+            .map(|failure| {
+                format!(
+                    "call={} step={} kind={:?} detail={}",
+                    failure.tool_call_id,
+                    failure.identity.model_step_id,
+                    failure.kind,
+                    failure.detail
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut error = Self::new(format!(
+            "early tool infrastructure outcome unknown: {description}"
+        ));
         error.early_tool_failures = failures;
         error
     }
@@ -4973,7 +5553,9 @@ impl RuntimeError {
         &self.early_tool_failures
     }
 
-    pub(crate) fn authenticated_provider_cancellation(&self) -> Option<&crate::provider_runtime_client::AuthenticatedProviderCancellation> {
+    pub(crate) fn authenticated_provider_cancellation(
+        &self,
+    ) -> Option<&crate::provider_runtime_client::AuthenticatedProviderCancellation> {
         self.authenticated_provider_cancellation.as_deref()
     }
 
@@ -4986,7 +5568,10 @@ impl RuntimeError {
     pub(crate) fn is_authenticated_graph_cancellation(&self) -> bool {
         self.authenticated_graph_cancellation
     }
-    fn with_authenticated_provider_cancellation(mut self, proof: crate::provider_runtime_client::AuthenticatedProviderCancellation) -> Self {
+    fn with_authenticated_provider_cancellation(
+        mut self,
+        proof: crate::provider_runtime_client::AuthenticatedProviderCancellation,
+    ) -> Self {
         self.authenticated_provider_cancellation = Some(Box::new(proof));
         self
     }
@@ -5111,10 +5696,17 @@ mod session_fence_error_tests {
             let error = RuntimeError::from_session_execution_fence(failure.clone());
             assert_eq!(error.to_string(), message);
             assert_eq!(error.session_execution_fence_error(), Some(&failure));
-            assert_eq!(error.clone().session_execution_fence_error(), Some(&failure));
+            assert_eq!(
+                error.clone().session_execution_fence_error(),
+                Some(&failure)
+            );
         }
-        assert!(RuntimeError::new("provider error").session_execution_fence_error().is_none());
-        assert!(RuntimeError::with_tool_exposure_miss("exposure").session_execution_fence_error().is_none());
+        assert!(RuntimeError::new("provider error")
+            .session_execution_fence_error()
+            .is_none());
+        assert!(RuntimeError::with_tool_exposure_miss("exposure")
+            .session_execution_fence_error()
+            .is_none());
     }
 }
 
@@ -5163,8 +5755,7 @@ pub struct TurnSummary {
     /// terminal producer.  It is one of the two durable facts the verified
     /// business conclusion is derived from; the model's terminal wording is
     /// never part of it.
-    pub obligation_ledger:
-        Option<crate::execution_core::business_conclusion::ObligationLedgerFact>,
+    pub obligation_ledger: Option<crate::execution_core::business_conclusion::ObligationLedgerFact>,
 }
 
 /// One provider decision. Model steps are deliberately side-effect free with
@@ -5276,7 +5867,11 @@ pub(crate) struct PreDispatchRefusal {
 
 impl From<(String, String)> for PreDispatchRefusal {
     fn from((call_id, reason): (String, String)) -> Self {
-        Self { call_id, reason, source: PreDispatchRefusalSource::LegacyOwner }
+        Self {
+            call_id,
+            reason,
+            source: PreDispatchRefusalSource::LegacyOwner,
+        }
     }
 }
 
@@ -6170,7 +6765,8 @@ impl<C: ApiClient, T> ConversationRuntime<C, T> {
         // The shared home is kept on the runtime as well, so turn-level
         // predicates in this instance answer from the same state as every
         // other instance of this turn.
-        self.api_client.configure_turn_cancellation(control.clone())?;
+        self.api_client
+            .configure_turn_cancellation(control.clone())?;
         self.turn_cancellation_control = control;
         Ok(())
     }
@@ -6325,7 +6921,8 @@ pub struct ConversationRuntime<C, T> {
     /// The shared home for turn-level cancellation state. Every instance that
     /// holds this Arc answers the same question, so turn-level predicates
     /// never depend on which runtime instance they run in.
-    turn_cancellation_control: Option<std::sync::Arc<crate::execution_core::services::TurnCancellationControl>>,
+    turn_cancellation_control:
+        Option<std::sync::Arc<crate::execution_core::services::TurnCancellationControl>>,
     /// Latest assembled context envelope used by a real turn.
     last_context_envelope: std::sync::Mutex<Option<ContextEnvelope>>,
     /// Active context profile used to assemble the next runtime envelope.
@@ -6475,9 +7072,13 @@ pub(crate) struct PreparedCallEffect {
 }
 
 impl PreparedCallEffect {
-    pub(crate) fn matches(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        request: &crate::RuntimeToolExecutionRequest) -> bool {
-        &self.ticket == ticket && serde_json::to_value(request).is_ok_and(|value| value == self.request)
+    pub(crate) fn matches(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> bool {
+        &self.ticket == ticket
+            && serde_json::to_value(request).is_ok_and(|value| value == self.request)
     }
     pub(crate) fn matches_workspace(&self, services: &crate::RuntimeServices) -> bool {
         self.workspace_root == services.workspace_root()
@@ -6485,7 +7086,9 @@ impl PreparedCallEffect {
 }
 
 impl BoundPolicyAssessment {
-    pub(crate) fn event(&self) -> &crate::DurableRuntimeEvent { &self.event }
+    pub(crate) fn event(&self) -> &crate::DurableRuntimeEvent {
+        &self.event
+    }
 }
 
 pub(crate) enum ToolAuthorizationDecision {
@@ -6648,7 +7251,9 @@ where
         receipt: Option<&Self::Receipt>,
     ) {
         // A failed durability barrier is not a tool terminal event.
-        if receipt.is_none() { return; }
+        if receipt.is_none() {
+            return;
+        }
         let (summary, failed) = receipt.map_or_else(
             || (conversation_tool_terminal_reason(terminal), true),
             |(message, _)| {

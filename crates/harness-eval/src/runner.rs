@@ -998,6 +998,7 @@ struct LiveGatewayProviderEvidence {
 #[derive(Default)]
 struct ProviderCacheStructureEvidence {
     prompt_bytes: u64,
+    schema_bytes: u64,
     reusable_prefix_bytes: u64,
     warm_prompt_bytes: u64,
     warm_reusable_prefix_bytes: u64,
@@ -1037,7 +1038,7 @@ fn live_gateway_provider_evidence(details: Option<&Value>) -> LiveGatewayProvide
         let cache_creation_tokens = json_u32(metrics.get("cache_creation_input_tokens"));
         let cache_read_tokens = json_u32(metrics.get("cache_read_input_tokens"));
         let total_tokens = json_u32(metrics.get("total_tokens"));
-        let model_rounds = json_u32(metrics.get("model_rounds"));
+        let model_rounds = json_u32(metrics.get("provider_rounds"));
         let physical_attempts = metrics
             .get("provider_attempt_count")
             .and_then(Value::as_u64)
@@ -1066,9 +1067,10 @@ fn live_gateway_provider_evidence(details: Option<&Value>) -> LiveGatewayProvide
                 );
             };
         }
-        add_structure!(prompt_bytes, "model_visible_prompt_bytes");
+        add_structure!(prompt_bytes, "prompt_bytes");
+        add_structure!(schema_bytes, "schema_bytes");
         add_structure!(reusable_prefix_bytes, "reusable_prefix_bytes");
-        add_structure!(warm_prompt_bytes, "warm_model_visible_prompt_bytes");
+        add_structure!(warm_prompt_bytes, "warm_prompt_bytes");
         add_structure!(warm_reusable_prefix_bytes, "warm_reusable_prefix_bytes");
         add_structure!(warm_input_miss_tokens, "warm_input_miss_tokens");
         add_structure!(
@@ -1162,7 +1164,8 @@ fn provider_cache_evidence(
         "structural_reuse_ratio_bp": structural_ratio,
         "warm_structural_reuse_ratio_bp": warm_structural_ratio,
         "warm_cache_hit_ratio_bp": warm_cache_ratio,
-        "model_visible_prompt_bytes": structure.prompt_bytes,
+        "prompt_bytes": structure.prompt_bytes,
+        "schema_bytes": structure.schema_bytes,
         "reusable_prefix_bytes": structure.reusable_prefix_bytes,
         "warm_provider_prompt_tokens": warm_prompt_tokens,
         "cache_cold_leader_count": structure.cold_leaders,
@@ -1584,7 +1587,7 @@ mod tests {
                         "cache_creation_input_tokens": 0,
                         "cache_read_input_tokens": 3,
                         "total_tokens": 123,
-                        "model_rounds": 1,
+                        "provider_rounds": 1,
                         "provider_attempt_count": 1,
                         "provider_usage_records": 1,
                         "usage_unknown_attempts": 0,
@@ -1601,7 +1604,7 @@ mod tests {
                         "cache_creation_input_tokens": 0,
                         "cache_read_input_tokens": 7,
                         "total_tokens": 247,
-                        "model_rounds": 4,
+                        "provider_rounds": 4,
                         "provider_attempt_count": 4,
                         "provider_usage_records": 4,
                         "usage_unknown_attempts": 0,
@@ -1624,14 +1627,25 @@ mod tests {
         assert!(crate::report::observed_usage_source(
             &evidence.usage.usage_source
         ));
-        let expected: std::collections::BTreeSet<_> = details["scenarios"].as_array().unwrap().iter()
-            .map(|scenario| scenario["scenario_id"].as_str().unwrap()).collect();
+        let expected: std::collections::BTreeSet<_> = details["scenarios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|scenario| scenario["scenario_id"].as_str().unwrap())
+            .collect();
         let mut observed = std::collections::BTreeSet::new();
         assert!(!expected.is_empty());
-        assert!(evidence.rounds.iter().all(|round| round["round_kind"] == "live_gateway_scenario"
-            && observed.insert(round["scenario_id"].as_str().unwrap())));
+        assert!(evidence
+            .rounds
+            .iter()
+            .all(|round| round["round_kind"] == "live_gateway_scenario"
+                && observed.insert(round["scenario_id"].as_str().unwrap())));
         assert_eq!(observed, expected);
-        let team = evidence.rounds.iter().find(|round| round["scenario_id"] == "team").unwrap();
+        let team = evidence
+            .rounds
+            .iter()
+            .find(|round| round["scenario_id"] == "team")
+            .unwrap();
         assert_eq!(team["trace_artifact"], "live-scenarios/team.json");
         for value in [Value::Null, json!(1)] {
             let mut partial = details.clone();

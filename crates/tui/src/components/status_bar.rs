@@ -534,7 +534,7 @@ impl StatusBar {
                     |metrics| {
                         Some(format!(
                             "⚙{} 🧠{}/{} ✓{} files:{}",
-                            metrics.tool_calls,
+                            metrics.tool_invocations,
                             metrics.memory_recalls,
                             metrics.memory_evidence,
                             metrics.approvals,

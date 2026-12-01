@@ -184,7 +184,7 @@ pub(crate) const METRIC_DEFINITIONS: &[MetricDefinition] = &[
         "harness-eval",
     ),
     count_metric(
-        "model_rounds",
+        "provider_rounds",
         "runtime execution projection",
         "harness-eval",
     ),

@@ -769,7 +769,7 @@ mod tests {
                 .append(crate::RuntimeEventInput {
                     stream_id: format!("history:{graph_id}"),
                     scope: RuntimeEventScope::Session,
-                    kind: "model.item_completed".into(),
+                    kind: "model_items".into(),
                     status: None,
                     actor: None,
                     refs: vec![crate::RuntimeEventRef {
@@ -804,7 +804,7 @@ mod tests {
             let evidence = projection
                 .evidence
                 .iter()
-                .find(|entity| entity.summary.as_deref() == Some("model.item_completed"))
+                .find(|entity| entity.summary.as_deref() == Some("model_items"))
                 .unwrap();
             if detail_scope == ProjectionDetailScope::Full {
                 assert_eq!(
@@ -856,7 +856,7 @@ mod tests {
         for sequence in 0..2 {
             services.event_store().append(crate::RuntimeEventInput {
                 stream_id: format!("history:{graph_id}"), scope: RuntimeEventScope::Session,
-                kind: "model.item_completed".into(), status: None, actor: None,
+                kind: "model_items".into(), status: None, actor: None,
                 refs: vec![crate::RuntimeEventRef { kind: "execution_graph".into(), id: graph_id.clone() }],
                 payload: serde_json::json!({"sequence": sequence, "text": "public projection body ".repeat(30_000)}),
             }).unwrap();
@@ -962,11 +962,13 @@ mod tests {
         });
         let mut foreign = expected.clone();
         foreign.graph_id.push_str(":foreign");
-        assert!(crate::execution_core::graph::executors::ScopedNodeBackendResolver::resolve(
-            resolver.as_ref(),
-            &foreign,
-        )
-        .is_none());
+        assert!(
+            crate::execution_core::graph::executors::ScopedNodeBackendResolver::resolve(
+                resolver.as_ref(),
+                &foreign,
+            )
+            .is_none()
+        );
         services.model_step_executor().install_resolver(resolver);
         graph
             .node_statuses
@@ -1084,7 +1086,6 @@ mod tests {
         drop(lease);
         assert_eq!(locks.lease_is_active(&reference).unwrap(), Some(false));
     }
-
 
     struct BindingHistoryExecutor {
         polls: std::sync::atomic::AtomicUsize,
@@ -1701,7 +1702,7 @@ mod tests {
         let (services, backend, graph_id) = r1_history_fixture();
         let original_plan = services.graph_state_store().load(&graph_id).unwrap();
         for sequence in 0..1000 {
-            services.event_store().append(crate::RuntimeEventInput {stream_id:format!("history:{graph_id}"),scope:RuntimeEventScope::Session,kind:"model.item_completed".into(),status:None,actor:None,
+            services.event_store().append(crate::RuntimeEventInput {stream_id:format!("history:{graph_id}"),scope:RuntimeEventScope::Session,kind:"model_items".into(),status:None,actor:None,
                 refs:vec![crate::RuntimeEventRef {kind:"execution_graph".into(),id:graph_id.clone()}],payload:serde_json::json!({"sequence":sequence,"text":"public observable text ".repeat(2048)})}).unwrap();
         }
         backend.reset_history_reads();
@@ -1758,7 +1759,7 @@ mod tests {
                 services.event_store().append(crate::RuntimeEventInput {
                     stream_id: format!("history:{graph_id}"),
                     scope: RuntimeEventScope::Session,
-                    kind: "model.item_completed".into(),
+                    kind: "model_items".into(),
                     status: None,
                     actor: None,
                     refs: vec![crate::RuntimeEventRef { kind: "execution_graph".into(), id: graph_id.clone() }],
@@ -1767,21 +1768,48 @@ mod tests {
             }
             latest = snapshot(&services, &graph_id, &query).await.unwrap();
         }
-        assert_eq!(snapshot(&services, &graph_id, &query).await.unwrap(), latest);
+        assert_eq!(
+            snapshot(&services, &graph_id, &query).await.unwrap(),
+            latest
+        );
         let graph = services.graph_state_store().projection(&graph_id).unwrap();
         let scope = ExecutionProjectionScope::load(&services, &graph_id, &graph, true).unwrap();
         backend.reset_history_reads();
         let facts = history::load_scope(&services, &scope, latest.cursor).unwrap();
         assert_eq!(backend.history_reads().0, 0);
         let mut budget = history::RequestBudget::default();
-        let axes = execution_terminal_axes(&services, &graph, &scope, &facts, latest.cursor, &mut budget).unwrap();
+        let axes = execution_terminal_axes(
+            &services,
+            &graph,
+            &scope,
+            &facts,
+            latest.cursor,
+            &mut budget,
+        )
+        .unwrap();
         assert_eq!(axes, latest.terminal_axes);
-        let saved = services.event_store().projection_checkpoint(&format!("projection-history:{graph_id}")).unwrap().unwrap();
+        let saved = services
+            .event_store()
+            .projection_checkpoint(&format!("projection-history:{graph_id}"))
+            .unwrap()
+            .unwrap();
         assert_eq!(saved.payload["schema"], 6);
         assert!(serde_json::to_vec(&latest).unwrap().len() <= 1024 * 1024);
-        services.event_store().delete_projection_checkpoint(&format!("projection-history:{graph_id}")).unwrap();
-        assert!(matches!(history::load(&services, &scope, &graph, latest.cursor), Err(RuntimeServicesError::EventStore(crate::RuntimeEventStoreError::HistoryBudgetExceeded(_)))));
-        assert!(services.event_store().projection_checkpoint(&format!("projection-history:{graph_id}")).unwrap().is_none());
+        services
+            .event_store()
+            .delete_projection_checkpoint(&format!("projection-history:{graph_id}"))
+            .unwrap();
+        assert!(matches!(
+            history::load(&services, &scope, &graph, latest.cursor),
+            Err(RuntimeServicesError::EventStore(
+                crate::RuntimeEventStoreError::HistoryBudgetExceeded(_)
+            ))
+        ));
+        assert!(services
+            .event_store()
+            .projection_checkpoint(&format!("projection-history:{graph_id}"))
+            .unwrap()
+            .is_none());
         services.shutdown_execution().await;
     }
 
@@ -1815,7 +1843,7 @@ mod tests {
             .append(crate::RuntimeEventInput {
                 stream_id: format!("history:{graph_id}"),
                 scope: RuntimeEventScope::Session,
-                kind: "model.item_completed".into(),
+                kind: "model_items".into(),
                 status: None,
                 actor: None,
                 refs: vec![crate::RuntimeEventRef {
@@ -2030,8 +2058,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(
-                current.source_cursor,
-                saved.source_cursor,
+                current.source_cursor, saved.source_cursor,
                 "a refused publication must not advance the checkpoint"
             );
 
@@ -3318,7 +3345,6 @@ mod tests {
             .activities
             .iter()
             .any(|activity| { activity.scope.execution_id == sibling_id }));
-
     }
     #[ignore = "needs the physical session-owner fixture; the dispatch family covers this path"]
     #[tokio::test]
@@ -3688,7 +3714,7 @@ mod tests {
                     reason_ref: "tool://decision-review".into(),
                     // Pure projection fixture: physical receipt ingress has separate tests.
                     verification: Some(harness_contract::goal::ObjectiveReviewVerification {
-                    unverified_reason: None,
+                        unverified_reason: None,
                         input_set: None,
                         result_source_revisions: Default::default(),
                         independence_required: true,
@@ -4065,7 +4091,12 @@ mod tests {
         let appended = services
             .event_store()
             .list_stream("session:strategy-projection")
-            .map(|events| events.iter().map(|event| event.kind.clone()).collect::<Vec<_>>());
+            .map(|events| {
+                events
+                    .iter()
+                    .map(|event| event.kind.clone())
+                    .collect::<Vec<_>>()
+            });
         let selected_projection = selected_snapshot
             .strategy
             .unwrap_or_else(|| panic!("selected-only strategy missing; appended={appended:?}"));
@@ -4681,5 +4712,5 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature="test-fixtures"))]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use read_evidence::{read_evidence_fixture, read_evidence_fixture_in};

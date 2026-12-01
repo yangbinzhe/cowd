@@ -195,7 +195,10 @@ impl HarnessEvalReportGate {
         let total = items.len();
         let passed = items.iter().filter(|item| item.status == "passed").count();
         let (status, failed) = crate::required_evidence_status(
-            items.iter().filter(|item| item.required).map(|item| item.status.as_str()),
+            items
+                .iter()
+                .filter(|item| item.required)
+                .map(|item| item.status.as_str()),
         );
         Self {
             kind: "harness_eval.report_gate".to_string(),
@@ -952,7 +955,7 @@ pub(crate) fn execution_observation_ready(
 pub(crate) fn complete_metric_tokens(metrics: &Value) -> Option<u32> {
     let attempts = metrics.get("provider_attempt_count")?.as_u64()?;
     let records = metrics.get("provider_usage_records")?.as_u64()?;
-    let rounds = metrics.get("model_rounds")?.as_u64()?;
+    let rounds = metrics.get("provider_rounds")?.as_u64()?;
     if records != attempts
         || attempts < rounds
         || metrics.get("usage_unknown_attempts")?.as_u64()? != 0
@@ -978,8 +981,14 @@ pub(crate) fn complete_metric_tokens(metrics: &Value) -> Option<u32> {
 }
 
 pub(crate) fn timeline_bodies_observed(observation: &Value) -> bool {
-    observation.get("timeline_unobserved_bodies").and_then(Value::as_u64) == Some(0)
-        && observation.get("timeline_body_observation").and_then(Value::as_str) == Some("observed")
+    observation
+        .get("timeline_unobserved_bodies")
+        .and_then(Value::as_u64)
+        == Some(0)
+        && observation
+            .get("timeline_body_observation")
+            .and_then(Value::as_str)
+            == Some("observed")
 }
 
 fn timeline_coverage_complete(observation: &Value) -> bool {
@@ -1001,12 +1010,18 @@ fn u5_unobserved_timeline_is_not_complete_report_coverage() {
     assert!(!timeline_coverage_complete(&observation));
     observation["timeline_body_observation"] = serde_json::json!("observed");
     assert!(timeline_coverage_complete(&observation));
-    observation.as_object_mut().unwrap().remove("timeline_unobserved_bodies");
+    observation
+        .as_object_mut()
+        .unwrap()
+        .remove("timeline_unobserved_bodies");
     assert!(!timeline_coverage_complete(&observation));
     observation["timeline_unobserved_bodies"] = serde_json::json!("0");
     assert!(!timeline_coverage_complete(&observation));
     observation["timeline_unobserved_bodies"] = serde_json::json!(0);
-    observation.as_object_mut().unwrap().remove("timeline_body_observation");
+    observation
+        .as_object_mut()
+        .unwrap()
+        .remove("timeline_body_observation");
     assert!(!timeline_coverage_complete(&observation));
     observation["timeline_body_observation"] = serde_json::json!(true);
     assert!(!timeline_coverage_complete(&observation));
@@ -1017,7 +1032,10 @@ pub(crate) fn canonical_total_tokens(report: &Value) -> Option<u32> {
         let leaves = report
             .pointer("/live_gateway_scenarios/scenarios/0/sessions")?
             .as_array()?;
-        if !leaves.iter().all(|leaf| timeline_bodies_observed(&leaf["observation_integrity"])) {
+        if !leaves
+            .iter()
+            .all(|leaf| timeline_bodies_observed(&leaf["observation_integrity"]))
+        {
             return None;
         }
         let usage = u5_stage_usage(leaves).ok()?;
@@ -1104,7 +1122,7 @@ pub(crate) fn canonical_total_tokens(report: &Value) -> Option<u32> {
             observed_total = observed_total.checked_add(complete_metric_tokens(metrics)?)?;
             attempts = attempts.checked_add(metrics.get("provider_attempt_count")?.as_u64()?)?;
             observed_rounds =
-                observed_rounds.checked_add(metrics.get("model_rounds")?.as_u64()?)?;
+                observed_rounds.checked_add(metrics.get("provider_rounds")?.as_u64()?)?;
         }
     }
     for round in trace.get("rounds")?.as_array()? {
@@ -1126,7 +1144,7 @@ pub(crate) fn canonical_total_tokens(report: &Value) -> Option<u32> {
             return None;
         }
         observed_total = observed_total.checked_add(round_total)?;
-        observed_rounds = observed_rounds.checked_add(metrics.get("model_rounds")?.as_u64()?)?;
+        observed_rounds = observed_rounds.checked_add(metrics.get("provider_rounds")?.as_u64()?)?;
         attempts = attempts.checked_add(metrics.get("provider_attempt_count")?.as_u64()?)?;
     }
     let cache = trace.get("provider_cache")?;
@@ -1455,15 +1473,21 @@ pub(crate) fn u5_stage_gate_with_outer(
             )
         })
         .collect::<Vec<_>>();
-    if pair["status"] == "uncertain" && pair["acceptance"]["checks"]["observation_status"] == "uncertain" {
+    if pair["status"] == "uncertain"
+        && pair["acceptance"]["checks"]["observation_status"] == "uncertain"
+    {
         for item in &mut items {
-            if !cancellation && item.name == "u5_original_capacity_witness" && item.status == "failed" {
+            if !cancellation
+                && item.name == "u5_original_capacity_witness"
+                && item.status == "failed"
+            {
                 item.status = "uncertain".into();
                 item.evidence = "original capacity evidence budget exhausted".into();
             }
         }
     }
-    let (status, failed) = crate::required_evidence_status(items.iter().map(|item| item.status.as_str()));
+    let (status, failed) =
+        crate::required_evidence_status(items.iter().map(|item| item.status.as_str()));
     let passed = items.iter().filter(|item| item.status == "passed").count();
     HarnessEvalReportGate {
         kind: "harness_eval.u5_internal_gate".into(),
@@ -1667,7 +1691,7 @@ pub fn evaluate_report_gate(report: &Value) -> HarnessEvalReportGate {
         && cache_dimensions_unknown_attempts == 0
         && cache_physical_attempts >= cache_provider_rounds;
     let structural_prompt_bytes = cache
-        .get("model_visible_prompt_bytes")
+        .get("prompt_bytes")
         .and_then(Value::as_u64)
         .unwrap_or_default();
     let structural_reuse_ratio_bp = cache
@@ -1706,8 +1730,12 @@ pub fn evaluate_report_gate(report: &Value) -> HarnessEvalReportGate {
         let (status, failures) = crate::required_evidence_status(scenarios.iter().map(|item| {
             if (level != "deep" || focused_live_claim)
                 && item["capability"] == "next_gen_harness_closure"
-                && item["status"] == "not_observed" { "passed" }
-            else { item["status"].as_str().unwrap_or("incomplete") }
+                && item["status"] == "not_observed"
+            {
+                "passed"
+            } else {
+                item["status"].as_str().unwrap_or("incomplete")
+            }
         }));
         if failures == 0 && matches!(status, "uncertain" | "incomplete") {
             items.last_mut().expect("scenario item just added").status = status.into();
@@ -2333,9 +2361,12 @@ fn push_deep_live_gate_item(items: &mut Vec<HarnessEvalReportGateItem>, level: &
         && live_scenarios.len() >= required_live_scenarios
         && live["health_status"] == "passed"
         && live["selection_status"] == "passed"
-        && live_scenarios.iter().all(|scenario| scenario["status"] != "failed")
+        && live_scenarios
+            .iter()
+            .all(|scenario| scenario["status"] != "failed")
     {
-        items.last_mut().expect("deep live item just added").status = live["status"].as_str().unwrap_or("incomplete").into();
+        items.last_mut().expect("deep live item just added").status =
+            live["status"].as_str().unwrap_or("incomplete").into();
     }
 }
 
@@ -2647,7 +2678,7 @@ fn live_gateway_provider_rounds(live: &Value) -> u64 {
                 .iter()
                 .map(|scenario| {
                     scenario
-                        .pointer("/metrics/model_rounds")
+                        .pointer("/metrics/provider_rounds")
                         .and_then(Value::as_u64)
                         .unwrap_or_default()
                 })
@@ -2810,7 +2841,7 @@ mod gate_tests {
             },
             "business_observation":{"kind":"runtime.outcome.recorded.v1","execution_scope":"session","execution_id":execution,"session_id":session,"turn_id":turn,"event_status":"succeeded","terminal_class":"succeeded","verified_verdict":"satisfied"},
             "usage_observation_integrity":{"timeline_drained":true,"cursor_monotonic":true,"omitted_changes":0,"timeline_unobserved_bodies":0,"timeline_body_observation":"observed"},
-            "metrics":{"provider_attempt_count":1,"provider_usage_records":1,"usage_unknown_attempts":0,"provider_attempt_cache_dimensions_unknown_count":0,"model_rounds":1,"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"total_tokens":2}
+            "metrics":{"provider_attempt_count":1,"provider_usage_records":1,"usage_unknown_attempts":0,"provider_attempt_cache_dimensions_unknown_count":0,"provider_rounds":1,"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"total_tokens":2}
         })
     }
 
@@ -2964,7 +2995,7 @@ mod gate_tests {
             },
             "live_gateway_scenarios": {"scenarios": [{"observation_integrity":{"timeline_drained":true,"cursor_monotonic":true,"omitted_changes":0,"timeline_unobserved_bodies":0,"timeline_body_observation":"observed"},"metrics": {
                 "provider_attempt_count": 1, "provider_usage_records": 1,
-                "usage_unknown_attempts": 0, "model_rounds": 1,
+                "usage_unknown_attempts": 0, "provider_rounds": 1,
                 "provider_attempt_cache_dimensions_unknown_count":0,
                 "cache_creation_input_tokens":0,"cache_read_input_tokens":0,
                 "input_tokens": total, "output_tokens": 0, "total_tokens": total
@@ -3015,7 +3046,7 @@ mod gate_tests {
             },
             "live_gateway_scenarios": {"scenarios": [{"observation_integrity": integrity, "metrics": {
                 "provider_attempt_count": 1, "provider_usage_records": 1,
-                "usage_unknown_attempts": 0, "model_rounds": 1,
+                "usage_unknown_attempts": 0, "provider_rounds": 1,
                 "provider_attempt_cache_dimensions_unknown_count": 0,
                 "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
                 "input_tokens": 17, "output_tokens": 0, "total_tokens": 17
@@ -3172,8 +3203,11 @@ mod gate_tests {
     #[test]
     fn required_unknown_gate_stays_unaccepted_without_counting_as_failure() {
         let item = |status: &str| HarnessEvalReportGateItem {
-            name: "evidence".into(), status: status.into(), required: true,
-            evidence: "fixture".into(), repair_hint: "retain evidence".into(),
+            name: "evidence".into(),
+            status: status.into(),
+            required: true,
+            evidence: "fixture".into(),
+            repair_hint: "retain evidence".into(),
         };
         for status in ["uncertain", "incomplete"] {
             let gate = HarnessEvalReportGate::from_items(vec![item("passed"), item(status)]);
@@ -3266,7 +3300,7 @@ mod gate_tests {
                 "status": "passed",
                 "scenarios": [{
                     "status": "passed",
-                    "metrics": {"model_rounds": 2, "total_tokens": 321}
+                    "metrics": {"provider_rounds": 2, "total_tokens": 321}
                 }]
             }
         });
@@ -3283,6 +3317,21 @@ mod gate_tests {
             "passed"
         );
         assert_eq!(item("token_usage_nonzero_or_estimated").status, "passed");
+
+        let mut legacy = report.clone();
+        legacy["live_gateway_scenarios"]["scenarios"][0]["metrics"]["model_rounds"] = json!(2);
+        legacy["live_gateway_scenarios"]["scenarios"][0]["metrics"]
+            .as_object_mut()
+            .expect("metrics")
+            .remove("provider_rounds");
+        assert_eq!(
+            live_gateway_provider_rounds(&legacy["live_gateway_scenarios"]),
+            0
+        );
+        assert_eq!(
+            live_gateway_provider_rounds(&report["live_gateway_scenarios"]),
+            2
+        );
     }
 
     #[test]
@@ -3516,7 +3565,7 @@ mod gate_tests {
                 "usage_known": true,
                 "cache_dimensions_known": true,
                 "cache_dimensions_unknown_attempts": 0,
-                "model_visible_prompt_bytes": 10000,
+                "prompt_bytes": 10000,
                 "structural_reuse_ratio_bp": 9500,
                 "warm_provider_prompt_tokens": 80,
                 "warm_cache_hit_ratio_bp": 9500,

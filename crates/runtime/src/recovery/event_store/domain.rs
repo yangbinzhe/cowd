@@ -132,7 +132,7 @@ fn requires_activity_binding(input: &RuntimeEventInput) -> bool {
             input.kind.starts_with("team.lifecycle.") || input.kind.starts_with("team.execution.")
         }
         RuntimeEventScope::Session => {
-            input.kind == "model.item_completed"
+            input.kind == "model_items"
                 && input
                     .payload
                     .get("kind")

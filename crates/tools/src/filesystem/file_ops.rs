@@ -269,18 +269,42 @@ pub struct GrepReadWindow {
     pub(crate) output_row: usize,
 }
 impl GrepReadWindow {
-    pub fn path(&self) -> &str { &self.path }
-    pub fn relative_path(&self) -> &str { &self.relative_path }
-    pub fn physical_identity(&self) -> &str { &self.physical_identity }
-    pub fn directory_ancestry(&self) -> Option<&(String, String, String)> { self.directory_ancestry.as_ref() }
-    pub fn source_sha256(&self) -> &str { &self.source_sha256 }
-    pub fn source_bytes(&self) -> u64 { self.source_bytes }
-    pub fn total_lines(&self) -> u64 { self.total_lines }
-    pub fn ends_with_newline(&self) -> bool { self.ends_with_newline }
-    pub fn start_line(&self) -> u64 { self.start_line }
-    pub fn body(&self) -> &str { &self.body }
-    pub fn presentation(&self) -> &str { &self.presentation }
-    pub fn output_row(&self) -> usize { self.output_row }
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
+    pub fn physical_identity(&self) -> &str {
+        &self.physical_identity
+    }
+    pub fn directory_ancestry(&self) -> Option<&(String, String, String)> {
+        self.directory_ancestry.as_ref()
+    }
+    pub fn source_sha256(&self) -> &str {
+        &self.source_sha256
+    }
+    pub fn source_bytes(&self) -> u64 {
+        self.source_bytes
+    }
+    pub fn total_lines(&self) -> u64 {
+        self.total_lines
+    }
+    pub fn ends_with_newline(&self) -> bool {
+        self.ends_with_newline
+    }
+    pub fn start_line(&self) -> u64 {
+        self.start_line
+    }
+    pub fn body(&self) -> &str {
+        &self.body
+    }
+    pub fn presentation(&self) -> &str {
+        &self.presentation
+    }
+    pub fn output_row(&self) -> usize {
+        self.output_row
+    }
 }
 
 /// Read exact bytes from one opened file, including CRLF and trailing newlines.
@@ -446,17 +470,9 @@ pub fn materialize_file(
     Ok((resolved, created))
 }
 
-/// Reads a text file and returns a line-windowed payload.
-pub fn read_file(
-    policy: &WorkspacePathPolicy,
-    path: &str,
-    offset: Option<usize>,
-    limit: Option<usize>,
-    complete: bool,
-) -> io::Result<ReadFileOutput> {
+/// Reads and validates immutable source bytes without projecting a model window.
+pub fn read_file_bytes(policy: &WorkspacePathPolicy, path: &str) -> io::Result<Vec<u8>> {
     let absolute_path = policy.resolve(path)?;
-
-    // Check file size before reading
     let metadata = fs::metadata(&absolute_path)?;
     if metadata.len() > MAX_READ_SIZE {
         return Err(io::Error::new(
@@ -468,21 +484,26 @@ pub fn read_file(
             ),
         ));
     }
-
-    // Detect binary files
     if is_binary_file(&absolute_path)? {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "file appears to be binary",
         ));
     }
+    fs::read(&absolute_path)
+}
 
-    let content = fs::read_to_string(&absolute_path)?;
-    let lines: Vec<&str> = content.lines().collect();
-    // Provider tool emitters often retain an inherited pagination field while
-    // upgrading a read to complete coverage. `complete=true` is unambiguous
-    // and read-only, so it safely takes precedence instead of consuming a
-    // recovery turn on an otherwise harmless redundant offset or limit.
+/// Projects a line window from already-read immutable bytes.
+pub fn read_file_from_bytes(
+    file_path: &Path,
+    bytes: &[u8],
+    offset: Option<usize>,
+    limit: Option<usize>,
+    complete: bool,
+) -> io::Result<ReadFileOutput> {
+    let content = std::str::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let lines = content.lines().collect::<Vec<_>>();
     let start_index = if complete {
         0
     } else {
@@ -496,23 +517,35 @@ pub fn read_file(
     let end_index = start_index.saturating_add(line_limit).min(lines.len());
     let selected = lines[start_index..end_index].join("\n");
     let truncated = end_index < lines.len();
-
     Ok(ReadFileOutput {
         kind: String::from("text"),
         truncated,
         guidance: truncated.then(|| TRUNCATED_READ_GUIDANCE.to_string()),
         next_offset: truncated.then_some(end_index),
         file: TextFilePayload {
-            file_path: absolute_path.to_string_lossy().into_owned(),
+            file_path: file_path.to_string_lossy().into_owned(),
             content: selected,
             num_lines: end_index.saturating_sub(start_index),
             start_line: start_index.saturating_add(1),
             total_lines: lines.len(),
-            byte_length: metadata.len(),
-            sha256: format!("{:x}", Sha256::digest(content.as_bytes())),
+            byte_length: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
             ends_with_newline: content.ends_with('\n'),
         },
     })
+}
+
+/// Reads a text file and returns a line-windowed payload.
+pub fn read_file(
+    policy: &WorkspacePathPolicy,
+    path: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    complete: bool,
+) -> io::Result<ReadFileOutput> {
+    let absolute_path = policy.resolve(path)?;
+    let bytes = read_file_bytes(policy, path)?;
+    read_file_from_bytes(&absolute_path, &bytes, offset, limit, complete)
 }
 
 /// Replaces a file's contents and returns patch metadata.
@@ -602,8 +635,8 @@ pub fn edit_file(
 /// Expands a glob pattern and returns matching filenames.
 #[path = "search.rs"]
 mod search;
-pub(crate) use search::{glob_search_page, grep_search_with_windows};
 pub use search::{glob_search, glob_search_with_options, grep_search};
+pub(crate) use search::{glob_search_page, grep_search_with_windows};
 
 fn make_patch(original: &str, updated: &str) -> Vec<StructuredPatchHunk> {
     let mut lines = Vec::new();

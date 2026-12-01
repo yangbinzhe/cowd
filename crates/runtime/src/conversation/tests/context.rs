@@ -3400,7 +3400,7 @@ async fn typed_model_stream_preserves_public_order_without_leaking_private_reaso
     assert_eq!(
         durable
             .iter()
-            .filter(|event| event.kind == "model.item_completed")
+            .filter(|event| event.kind == "model_items")
             .count(),
         3
     );
@@ -3541,7 +3541,7 @@ async fn tool_step_without_provider_summary_emits_one_safe_public_action_summary
     let durable = store.all_events(20).expect("durable events");
     let reasoning = durable
         .iter()
-        .filter(|event| event.kind == "model.item_completed")
+        .filter(|event| event.kind == "model_items")
         .filter(|event| event.payload["kind"] == "public_reasoning")
         .collect::<Vec<_>>();
     let [unique_reasoning_3498] = reasoning.as_slice() else { panic!("expected the original reasoning exactly once") };
@@ -3601,7 +3601,7 @@ async fn failed_model_stream_does_not_persist_partial_item_as_completed() {
         .all_events(20)
         .expect("durable events")
         .iter()
-        .all(|event| event.kind != "model.item_completed"));
+        .all(|event| event.kind != "model_items"));
     let mut model_step_failed = false;
     while let Ok(event) = receiver.try_recv() {
         let event = match event {
@@ -3830,7 +3830,7 @@ async fn provider_interruption_retains_completed_early_read_receipt() {
             .all_events(20)
             .expect("durable completed item")
             .iter()
-            .filter(|event| event.kind == "model.item_completed")
+            .filter(|event| event.kind == "model_items")
             .count(),
         1
     );

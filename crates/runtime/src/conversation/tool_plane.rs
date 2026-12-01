@@ -22,8 +22,7 @@ use std::sync::Mutex;
 /// published tasks. Neither change has a code path to the turn end, so the 300s
 /// value is restored as the control: run53 must tell whether the longer sheet was
 /// the trigger before it is reintroduced.
-pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(300);
+pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The review tools build the independence proof synchronously, and that build
 /// is real work over a long Session (run49/run50: `evidence_built` at 228-240s;
@@ -33,8 +32,7 @@ pub(crate) const TOOL_EXECUTION_DEADLINE: std::time::Duration =
 /// build: `assembled` at 363953ms and the verdict shadowed at 365s, with the
 /// apply landing right at the 540s abandon boundary - so 540s is still short.
 /// Their sheet is wider while the generic tools keep the 300s bound.
-pub(crate) const REVIEW_TOOL_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(900);
+pub(crate) const REVIEW_TOOL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(900);
 
 /// Per-tool sheet: review verdicts get `REVIEW_TOOL_DEADLINE`, every other tool
 /// keeps `TOOL_EXECUTION_DEADLINE`.
@@ -81,20 +79,32 @@ pub(crate) fn persist_governed_tool_plan_event(
     }];
     if let Some(context) = context {
         refs.extend([
-            RuntimeEventRef { kind: "execution".into(), id: context.execution_id.clone() },
-            RuntimeEventRef { kind: "session".into(), id: context.session_id.clone() },
-            RuntimeEventRef { kind: "turn".into(), id: context.turn_id.clone() },
+            RuntimeEventRef {
+                kind: "execution".into(),
+                id: context.execution_id.clone(),
+            },
+            RuntimeEventRef {
+                kind: "session".into(),
+                id: context.session_id.clone(),
+            },
+            RuntimeEventRef {
+                kind: "turn".into(),
+                id: context.turn_id.clone(),
+            },
         ]);
     }
-    store.append(RuntimeEventInput {
-        stream_id: format!("session:{session_id}"),
-        scope: RuntimeEventScope::Tool,
-        kind: "tool.execution_plan.created".into(),
-        status: Some("planned".into()),
-        actor: Some("conversation_runtime".into()),
-        refs,
-        payload: serde_json::to_value(plan).map_err(|error| RuntimeError::new(error.to_string()))?,
-    }).map_err(RuntimeError::new)?;
+    store
+        .append(RuntimeEventInput {
+            stream_id: format!("session:{session_id}"),
+            scope: RuntimeEventScope::Tool,
+            kind: "tool.execution_plan.created".into(),
+            status: Some("planned".into()),
+            actor: Some("conversation_runtime".into()),
+            refs,
+            payload: serde_json::to_value(plan)
+                .map_err(|error| RuntimeError::new(error.to_string()))?,
+        })
+        .map_err(RuntimeError::new)?;
     Ok(())
 }
 
@@ -504,7 +514,9 @@ fn original_ticket_start_event(
     serde_json::from_value(payload).map_err(|error| RuntimeError::new(error.to_string()))
 }
 
-pub(crate) use crate::conversation::turn_engine::{OriginalSingleCheckedInputs, OriginalSingleProducerCapture};
+pub(crate) use crate::conversation::turn_engine::{
+    OriginalSingleCheckedInputs, OriginalSingleProducerCapture,
+};
 
 /// Sealed original root ticket and admitted call. Fields are private to this
 /// owner module, so coordinate DTOs cannot construct this proof.
@@ -521,7 +533,9 @@ pub(crate) use crate::conversation::turn_engine::{OriginalSingleCheckedInputs, O
 /// reported as unsettled.
 fn delegated_child_outcome_error(error: &ToolError) -> ToolError {
     if error.is_unknown() {
-        error.clone().with_unresolved_context("original child receipt remains unsettled", None)
+        error
+            .clone()
+            .with_unresolved_context("original child receipt remains unsettled", None)
     } else {
         error.clone()
     }
@@ -549,51 +563,112 @@ pub(crate) struct VerifiedRootActionOwner {
 
 impl std::fmt::Debug for VerifiedRootActionOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VerifiedRootActionOwner").field("ticket", &self.ticket).finish_non_exhaustive()
+        f.debug_struct("VerifiedRootActionOwner")
+            .field("ticket", &self.ticket)
+            .finish_non_exhaustive()
     }
 }
 
 impl VerifiedRootActionOwner {
-    pub(crate) fn shared_policy_owner(&self) -> Option<&Arc<crate::conversation::SharedPolicyOwner>> {
+    pub(crate) fn shared_policy_owner(
+        &self,
+    ) -> Option<&Arc<crate::conversation::SharedPolicyOwner>> {
         self.shared_policy_owner.as_ref()
     }
-    pub(crate) fn original_ticket(&self) -> &crate::execution_core::NodeExecutionTicket { &self.ticket }
-    pub(crate) fn single_producer_events(&self) -> &[crate::DurableRuntimeEvent] { &self.single_producer_events }
+    pub(crate) fn original_ticket(&self) -> &crate::execution_core::NodeExecutionTicket {
+        &self.ticket
+    }
+    pub(crate) fn single_producer_events(&self) -> &[crate::DurableRuntimeEvent] {
+        &self.single_producer_events
+    }
     /// Original owner remains live only inside VerifiedActionInvocation's
     /// call-scoped lifetime. A supplies its Program/goal/review sources and
     /// calls apply_single_locked from the synchronous closure.
     pub(crate) fn with_single_checked<T>(
-        &self, services: &crate::RuntimeServices, additional_streams: &[String],
+        &self,
+        services: &crate::RuntimeServices,
+        additional_streams: &[String],
         append: impl FnOnce(&OriginalSingleCheckedInputs<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let owner = self.shared_policy_owner.as_deref().ok_or("original single-call policy owner missing")?;
-        let control = self.single_control.as_ref().ok_or("original single-call control missing")?;
-        let context = self.single_permission_context.as_ref().ok_or("original single-call permission context missing")?;
-        let decision = self.single_original_decision.as_ref().ok_or("original single-call decision missing")?;
-        owner.with_single_checked(services, &self.ticket, &self.request, &self.single_producer_events,
-            context, decision, self.read_ref_target.as_ref(), Arc::clone(control), additional_streams, append)
+        let owner = self
+            .shared_policy_owner
+            .as_deref()
+            .ok_or("original single-call policy owner missing")?;
+        let control = self
+            .single_control
+            .as_ref()
+            .ok_or("original single-call control missing")?;
+        let context = self
+            .single_permission_context
+            .as_ref()
+            .ok_or("original single-call permission context missing")?;
+        let decision = self
+            .single_original_decision
+            .as_ref()
+            .ok_or("original single-call decision missing")?;
+        owner.with_single_checked(
+            services,
+            &self.ticket,
+            &self.request,
+            &self.single_producer_events,
+            context,
+            decision,
+            self.read_ref_target.as_ref(),
+            Arc::clone(control),
+            additional_streams,
+            append,
+        )
     }
 
-
-    pub(crate) fn original_request(&self) -> &crate::RuntimeToolExecutionRequest { &self.request }
-    pub(crate) fn read_ref_target(&self) -> Option<&crate::conversation::turn_engine::OriginalReadRefTarget> {
+    pub(crate) fn original_request(&self) -> &crate::RuntimeToolExecutionRequest {
+        &self.request
+    }
+    pub(crate) fn read_ref_target(
+        &self,
+    ) -> Option<&crate::conversation::turn_engine::OriginalReadRefTarget> {
         self.read_ref_target.as_ref()
     }
     pub(crate) fn physical(&self) -> harness_contract::agent_action::OriginalAgentExecution {
-        harness_contract::agent_action::OriginalAgentExecution { graph_id: self.ticket.graph_id.clone(), node_id: self.ticket.node_id.clone(), attempt: self.ticket.attempt }
+        harness_contract::agent_action::OriginalAgentExecution {
+            graph_id: self.ticket.graph_id.clone(),
+            node_id: self.ticket.node_id.clone(),
+            attempt: self.ticket.attempt,
+        }
     }
-    pub(crate) fn validate_actor(&self, actor: &harness_contract::agent_action::AgentActorBinding) -> Result<(), &'static str> {
+    pub(crate) fn validate_actor(
+        &self,
+        actor: &harness_contract::agent_action::AgentActorBinding,
+    ) -> Result<(), &'static str> {
         if actor.kind != harness_contract::agent_action::AgentActorKind::Root
-            || actor.session_id != self.activity.session_id || actor.turn_id != self.activity.turn_id
+            || actor.session_id != self.activity.session_id
+            || actor.turn_id != self.activity.turn_id
             || actor.root_execution_id.as_deref() != Some(self.ticket.graph_id.as_str())
-            || actor.original_execution.as_ref() != Some(&self.physical()) {
+            || actor.original_execution.as_ref() != Some(&self.physical())
+        {
             return Err("root actor differs from original physical owner");
         }
         Ok(())
     }
-    pub(crate) fn call_identity(&self) -> (String, String, String, String, String, String, serde_json::Value) {
-        (self.activity.session_id.clone(), self.activity.turn_id.clone(), self.step_id.clone(),
-         self.call_id.clone(), self.effect_key.clone(), self.outer_tool.clone(), self.outer_input.clone())
+    pub(crate) fn call_identity(
+        &self,
+    ) -> (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        serde_json::Value,
+    ) {
+        (
+            self.activity.session_id.clone(),
+            self.activity.turn_id.clone(),
+            self.step_id.clone(),
+            self.call_id.clone(),
+            self.effect_key.clone(),
+            self.outer_tool.clone(),
+            self.outer_input.clone(),
+        )
     }
 }
 
@@ -628,14 +703,23 @@ pub(crate) async fn lock_root_effect_scope(
     executor_owns_admission: bool,
 ) -> Result<LockedRootEffectScope, ToolError> {
     let pinned = if let Some(binding) = request.step_binding.as_ref() {
-        binding.resolve(current.clone()).map_err(|error| ToolError::new(error.to_string()))?.lease().clone()
+        binding
+            .resolve(current.clone())
+            .map_err(|error| ToolError::new(error.to_string()))?
+            .lease()
+            .clone()
     } else {
-        request.tool_progress.original_governed_hook().map_err(ToolError::new)?
+        request
+            .tool_progress
+            .original_governed_hook()
+            .map_err(ToolError::new)?
             .ok_or_else(|| ToolError::new("original unbound call owner missing"))?
-            .original_authorized_lease(request).map_err(ToolError::new)?
+            .original_authorized_lease(request)
+            .map_err(ToolError::new)?
     };
-    let resolver = crate::path_identity::WorkspacePathIdentityResolver::discover(pinned.workspace_root())
-        .map_err(|error| ToolError::new(error.to_string()))?;
+    let resolver =
+        crate::path_identity::WorkspacePathIdentityResolver::discover(pinned.workspace_root())
+            .map_err(|error| ToolError::new(error.to_string()))?;
     let (requests, identities) =
         crate::bound_tool_batch::bound_effect_lock_requests(&resolver, descriptor)?;
     let lease = if executor_owns_admission || requests.is_empty() {
@@ -693,8 +777,11 @@ fn replay_tool_output(
     outcome: crate::RuntimeToolExecutionOutcome,
 ) -> Result<harness_contract::context::ToolOutputDraft, ToolError> {
     if outcome.status == crate::RuntimeToolExecutionStatus::Unknown {
-        return Err(ToolError::unknown(outcome.error.unwrap_or_else(||
-            "original tool outcome is unknown".into())));
+        return Err(ToolError::unknown(
+            outcome
+                .error
+                .unwrap_or_else(|| "original tool outcome is unknown".into()),
+        ));
     }
     if outcome.status == crate::RuntimeToolExecutionStatus::Executed {
         if let Some(artifact_ref) =
@@ -741,11 +828,22 @@ struct TicketToolContext<'context, 'runtime, C, T> {
     services: Option<&'context crate::RuntimeServices>,
     commit_service: Option<&'context crate::execution_core::graph::ExecutionCommitService>,
     scope_facts: Mutex<HashMap<String, crate::host::EvaluationScopeRefusal>>,
-    packet_scope_facts: Mutex<HashMap<String, (std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>, crate::RuntimeToolExecutionRequest)>>,
-    bounded_acquisition_facts: Mutex<HashMap<String, std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>>>,
+    packet_scope_facts: Mutex<
+        HashMap<
+            String,
+            (
+                std::sync::Arc<crate::agent_in_process_worker::OriginalPacketScopeDenial>,
+                crate::RuntimeToolExecutionRequest,
+            ),
+        >,
+    >,
+    bounded_acquisition_facts: Mutex<
+        HashMap<String, std::sync::Arc<crate::bound_tool_batch::OriginalBoundedAcquisitionFailure>>,
+    >,
     policy_refusals: Mutex<HashMap<String, TicketPolicyRefusal>>,
     unknown_effects: Mutex<HashMap<String, ToolError>>,
-    member_progress: Mutex<HashMap<String, Arc<Mutex<Option<Arc<crate::RuntimeToolExecutionRequest>>>>>>,
+    member_progress:
+        Mutex<HashMap<String, Arc<Mutex<Option<Arc<crate::RuntimeToolExecutionRequest>>>>>>,
     admission_plan: &'context crate::GovernedToolPlan,
     decision: &'context crate::execution_core::RuntimeExecutionDecision,
     preflight_refusals: &'context Mutex<Vec<(String, String)>>,
@@ -786,8 +884,18 @@ struct PreparedGovernedToolCall {
 }
 
 #[cfg(any(test, feature = "test-fixtures"))]
-fn r622_ticket_stage(ticket: Option<&crate::execution_core::NodeExecutionTicket>, call: &str, index: usize, phase: &'static str, stage: &'static str, category: &'static str, stage_known: bool) {
-    if index >= 32 || std::env::var_os("COWD_R622_TRACE").is_none() { return; }
+fn r622_ticket_stage(
+    ticket: Option<&crate::execution_core::NodeExecutionTicket>,
+    call: &str,
+    index: usize,
+    phase: &'static str,
+    stage: &'static str,
+    category: &'static str,
+    stage_known: bool,
+) {
+    if index >= 32 || std::env::var_os("COWD_R622_TRACE").is_none() {
+        return;
+    }
     crate::execution_core::graph::k05_trace_emit(format!(
         "r622_toolbatch phase=ticket_error graph={:?} node={:?} attempt={:?} call={:?} owner_phase={} stage={} category={} stage_known={}",
         ticket.map(|t| t.graph_id.chars().take(64).collect::<String>()),
@@ -827,61 +935,129 @@ pub(crate) struct OriginalGovernedHook {
     invocation: harness_contract::tool::GovernedToolInvocation,
 }
 impl OriginalGovernedHook {
-    pub(crate) fn matches(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        request: &crate::RuntimeToolExecutionRequest, model_input: &serde_json::Value) -> bool {
-        &self.ticket == ticket && request.step_binding == self.step
-            && request.governed_plan_id == self.plan_id && request.governed_plan_revision == self.plan_revision
+    pub(crate) fn matches(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        request: &crate::RuntimeToolExecutionRequest,
+        model_input: &serde_json::Value,
+    ) -> bool {
+        &self.ticket == ticket
+            && request.step_binding == self.step
+            && request.governed_plan_id == self.plan_id
+            && request.governed_plan_revision == self.plan_revision
             && request.session_id.as_deref() == Some(self.session_id.as_str())
-            && request.parent_execution == self.parent && request.parent_execution_attempt == self.attempt
+            && request.parent_execution == self.parent
+            && request.parent_execution_attempt == self.attempt
             && &self.model_input == model_input
-            && harness_contract::step::parse_strict_json(&request.input).ok().as_ref() == Some(&self.effective_input)
+            && harness_contract::step::parse_strict_json(&request.input)
+                .ok()
+                .as_ref()
+                == Some(&self.effective_input)
             && request.compiled_invocation.as_ref() == Some(&self.invocation)
     }
 
-    pub(crate) fn original_pinned_lease(&self) -> Option<&tools::ToolHostLease> { self.pinned.lease().map(Arc::as_ref) }
-    pub(crate) fn original_native_executor(&self) -> Option<Arc<dyn crate::ToolExecutor>> {
-        self.pinned.lease().is_none().then(|| self.pinned.executor()).flatten()
+    pub(crate) fn original_pinned_lease(&self) -> Option<&tools::ToolHostLease> {
+        self.pinned.lease().map(Arc::as_ref)
     }
-    pub(crate) fn original_ticket(&self) -> &crate::execution_core::NodeExecutionTicket { &self.ticket }
-    pub(crate) fn original_plan_id(&self) -> &str { &self.plan_id }
-    pub(crate) fn original_plan_revision(&self) -> u64 { self.plan_revision }
-    pub(crate) fn original_session_id(&self) -> &str { &self.session_id }
-    pub(crate) fn original_parent(&self) -> Option<&harness_contract::execution_graph::ExecutionParentBinding> { self.parent.as_ref() }
-    pub(crate) fn original_attempt(&self) -> Option<u32> { self.attempt }
-    pub(crate) fn original_prepared_lease(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        request: &crate::RuntimeToolExecutionRequest) -> Result<tools::ToolHostLease, String> {
+    pub(crate) fn original_native_executor(&self) -> Option<Arc<dyn crate::ToolExecutor>> {
+        self.pinned
+            .lease()
+            .is_none()
+            .then(|| self.pinned.executor())
+            .flatten()
+    }
+    pub(crate) fn original_ticket(&self) -> &crate::execution_core::NodeExecutionTicket {
+        &self.ticket
+    }
+    pub(crate) fn original_plan_id(&self) -> &str {
+        &self.plan_id
+    }
+    pub(crate) fn original_plan_revision(&self) -> u64 {
+        self.plan_revision
+    }
+    pub(crate) fn original_session_id(&self) -> &str {
+        &self.session_id
+    }
+    pub(crate) fn original_parent(
+        &self,
+    ) -> Option<&harness_contract::execution_graph::ExecutionParentBinding> {
+        self.parent.as_ref()
+    }
+    pub(crate) fn original_attempt(&self) -> Option<u32> {
+        self.attempt
+    }
+    pub(crate) fn original_prepared_lease(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> Result<tools::ToolHostLease, String> {
         if request.step_binding.is_some() || !self.matches(ticket, request, &self.model_input) {
             return Err("original unbound preparation differs".into());
         }
-        self.original_pinned_lease().cloned().ok_or_else(|| "original call has no pinned catalogue".to_string())
+        self.original_pinned_lease()
+            .cloned()
+            .ok_or_else(|| "original call has no pinned catalogue".to_string())
     }
-    pub(crate) fn matches_native_preparation(&self, ticket: &crate::execution_core::NodeExecutionTicket,
-        request: &crate::RuntimeToolExecutionRequest) -> bool {
-        self.original_native_executor().is_some() && request.step_binding.is_none()
+    pub(crate) fn matches_native_preparation(
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> bool {
+        self.original_native_executor().is_some()
+            && request.step_binding.is_none()
             && self.matches(ticket, request, &self.model_input)
     }
-    pub(crate) fn original_authorization(&self) -> Option<&harness_contract::tool::ToolExecutionAuthorization> { self.authorization.get() }
-    pub(crate) fn original_authorized_lease(&self, request: &crate::RuntimeToolExecutionRequest) -> Result<tools::ToolHostLease, String> {
-        let authorization = self.authorization.get().ok_or("original unbound authorization missing")?;
+    pub(crate) fn original_authorization(
+        &self,
+    ) -> Option<&harness_contract::tool::ToolExecutionAuthorization> {
+        self.authorization.get()
+    }
+    pub(crate) fn original_authorized_lease(
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> Result<tools::ToolHostLease, String> {
+        let authorization = self
+            .authorization
+            .get()
+            .ok_or("original unbound authorization missing")?;
         if !self.matches(&self.ticket, request, &self.model_input)
-            || Some(authorization) != request.authorization.as_ref() {
+            || Some(authorization) != request.authorization.as_ref()
+        {
             return Err("original unbound call authorization differs".into());
         }
-        self.original_pinned_lease().cloned().ok_or_else(|| "original call has no pinned catalogue".to_string())
+        self.original_pinned_lease()
+            .cloned()
+            .ok_or_else(|| "original call has no pinned catalogue".to_string())
     }
-    pub(crate) fn original_authorized_native(&self, request: &crate::RuntimeToolExecutionRequest) -> Result<Arc<dyn crate::ToolExecutor>, String> {
-        let authorization = self.authorization.get().ok_or("original native authorization missing")?;
-        if !self.matches(&self.ticket, request, &self.model_input) || Some(authorization) != request.authorization.as_ref() {
+    pub(crate) fn original_authorized_native(
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> Result<Arc<dyn crate::ToolExecutor>, String> {
+        let authorization = self
+            .authorization
+            .get()
+            .ok_or("original native authorization missing")?;
+        if !self.matches(&self.ticket, request, &self.model_input)
+            || Some(authorization) != request.authorization.as_ref()
+        {
             return Err("original native call authorization differs".into());
         }
-        self.original_native_executor().ok_or_else(|| "original call is not native".into())
+        self.original_native_executor()
+            .ok_or_else(|| "original call is not native".into())
     }
-    pub(crate) fn bind_original_authorization(&self, request: &crate::RuntimeToolExecutionRequest) -> Result<(), String> {
-        let authorization = request.authorization.as_ref().ok_or("original authorization missing")?;
+    pub(crate) fn bind_original_authorization(
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> Result<(), String> {
+        let authorization = request
+            .authorization
+            .as_ref()
+            .ok_or("original authorization missing")?;
         if !self.matches(&self.ticket, request, &self.model_input)
             || authorization.policy_revision != request.policy_revision
             || authorization.tool_id != request.tool_name
-            || authorization.descriptor_hash != self.invocation.effect.descriptor_hash {
+            || authorization.descriptor_hash != self.invocation.effect.descriptor_hash
+        {
             return Err("original authorization differs from same-call owner".into());
         }
         match self.authorization.set(authorization.clone()) {
@@ -892,7 +1068,10 @@ impl OriginalGovernedHook {
     }
 
     /// Retain the actual same-call execution owner through receipt creation.
-    pub(crate) fn nonstep_receipt_facts(&self, request: &crate::RuntimeToolExecutionRequest) -> Result<serde_json::Value, String> {
+    pub(crate) fn nonstep_receipt_facts(
+        &self,
+        request: &crate::RuntimeToolExecutionRequest,
+    ) -> Result<serde_json::Value, String> {
         if self.step.is_some() || request.step_binding.is_some() {
             return Err("original unbound owner required".into());
         }
@@ -988,8 +1167,12 @@ pub(crate) fn checkpoint_call_identity(
 ) -> Result<String, serde_json::Error> {
     serde_json::to_string(&(
         ticket.map(|ticket| (&ticket.graph_id, &ticket.node_id, ticket.attempt)),
-        owner, plan_id, plan_revision,
-        task.step_binding.as_ref().map(|binding| binding.effect_idempotency_key()),
+        owner,
+        plan_id,
+        plan_revision,
+        task.step_binding
+            .as_ref()
+            .map(|binding| binding.effect_idempotency_key()),
         &task.tool_call_id,
     ))
 }
@@ -1008,7 +1191,15 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
         &self,
         task: &crate::GovernedToolPlanTask,
     ) -> Option<(GovernedToolTaskTerminal<Self::Output>, Self::Receipt)> {
-        self.inner.precompleted(task).map(|(terminal, output)| (terminal, TicketToolReceipt { output, refusal: None }))
+        self.inner.precompleted(task).map(|(terminal, output)| {
+            (
+                terminal,
+                TicketToolReceipt {
+                    output,
+                    refusal: None,
+                },
+            )
+        })
     }
     fn is_cancelled(&self) -> bool {
         self.inner.is_cancelled()
@@ -1029,147 +1220,292 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
         boxed_tool_future(|| async move {
             let mut _r622_stage = "owner";
             let result = async {
-            if self.ticket.is_none() || self.scope_state.is_none()
-                || self.services.is_none() || self.commit_service.is_none()
-            {
-                return GovernedToolAdmission::Failed(
-                    "tool batch requires its original ticket, turn scope and commit owner".into(),
-                );
-            }
-            let Some((call_id, name, input)) = self.inner.pending_tool_uses.get(task.original_call_index) else {
-                return GovernedToolAdmission::Refused("original call missing".into());
-            };
-            let mut originals = self.calls.iter().filter(|call| &call.id == call_id);
-            let original = originals.next();
-            if call_id != &task.tool_call_id || name != &task.invocation.intent.tool_name
-                || !original.is_some_and(|call| &call.name == name && &call.input == input
-                    && call.binding == task.step_binding
-                    && harness_contract::step::parse_strict_json(&call.input).ok().as_ref() == Some(&task.normalized_input))
-                || originals.next().is_some()
-            {
-                return GovernedToolAdmission::Refused("original call identity mismatch".into());
-            }
-            _r622_stage = "resource_admission";
-            let resource = match self.inner.try_admit(task).await {
-                GovernedToolAdmission::Granted(resource) => resource,
-                GovernedToolAdmission::Deferred => return GovernedToolAdmission::Deferred,
-                GovernedToolAdmission::Refused(reason) => return GovernedToolAdmission::Refused(reason),
-                GovernedToolAdmission::Failed(error) => return GovernedToolAdmission::Failed(error),
-            };
-            let mut hook = None;
-            let mut prepared_effect = None;
-            let mut original_request = None;
-            if let (Some(ticket), Some(state), Some(services)) = (self.ticket, self.scope_state, self.services) {
-                _r622_stage = "hook";
-                let prepared_hook = match self.inner.runtime.prepare_governed_hook_inner(task, input, true) {
-                    Ok(hook) => hook,
-                    Err(error) => return GovernedToolAdmission::Failed(error.to_string()),
+                if self.ticket.is_none()
+                    || self.scope_state.is_none()
+                    || self.services.is_none()
+                    || self.commit_service.is_none()
+                {
+                    return GovernedToolAdmission::Failed(
+                        "tool batch requires its original ticket, turn scope and commit owner"
+                            .into(),
+                    );
+                }
+                let Some((call_id, name, input)) =
+                    self.inner.pending_tool_uses.get(task.original_call_index)
+                else {
+                    return GovernedToolAdmission::Refused("original call missing".into());
                 };
-                let runtime = self.inner.runtime;
-                let policy = runtime.permission_policy.execution_policy_control().snapshot();
-                _r622_stage = "parent";
-                let parent = match runtime.governed_effect_parent(task, &prepared_hook.effective_input) {
-                    Ok(parent) => parent,
-                    Err(error) => return GovernedToolAdmission::Failed(error.to_string()),
+                let mut originals = self.calls.iter().filter(|call| &call.id == call_id);
+                let original = originals.next();
+                if call_id != &task.tool_call_id
+                    || name != &task.invocation.intent.tool_name
+                    || !original.is_some_and(|call| {
+                        &call.name == name
+                            && &call.input == input
+                            && call.binding == task.step_binding
+                            && harness_contract::step::parse_strict_json(&call.input)
+                                .ok()
+                                .as_ref()
+                                == Some(&task.normalized_input)
+                    })
+                    || originals.next().is_some()
+                {
+                    return GovernedToolAdmission::Refused(
+                        "original call identity mismatch".into(),
+                    );
+                }
+                _r622_stage = "resource_admission";
+                let resource = match self.inner.try_admit(task).await {
+                    GovernedToolAdmission::Granted(resource) => resource,
+                    GovernedToolAdmission::Deferred => return GovernedToolAdmission::Deferred,
+                    GovernedToolAdmission::Refused(reason) => {
+                        return GovernedToolAdmission::Refused(reason)
+                    }
+                    GovernedToolAdmission::Failed(error) => {
+                        return GovernedToolAdmission::Failed(error)
+                    }
                 };
-                _r622_stage = "request";
-                let mut request = match runtime.governed_tool_request(task, self.inner.plan_id, self.inner.plan_revision,
-                    self.inner.iterations, &prepared_hook.effective_input, None, policy.sandbox_posture, policy.revision, parent.as_ref()) {
-                    Ok(request) => request,
-                    Err(error) => {
-                        if let Some(original) = error.original_packet_scope_error().and_then(|error| error.original_packet_scope_denial()).cloned() {
-                            let mut refused_request = original.request().clone();
-                            if let Err(error) = runtime.bind_original_governed_hook(ticket, task, input, &prepared_hook, &mut refused_request,
-                                self.inner.plan_id, self.inner.plan_revision) {
-                                return GovernedToolAdmission::Failed(error.to_string());
+                let mut hook = None;
+                let mut prepared_effect = None;
+                let mut original_request = None;
+                if let (Some(ticket), Some(state), Some(services)) =
+                    (self.ticket, self.scope_state, self.services)
+                {
+                    _r622_stage = "hook";
+                    let prepared_hook = match self
+                        .inner
+                        .runtime
+                        .prepare_governed_hook_inner(task, input, true)
+                    {
+                        Ok(hook) => hook,
+                        Err(error) => return GovernedToolAdmission::Failed(error.to_string()),
+                    };
+                    let runtime = self.inner.runtime;
+                    let policy = runtime
+                        .permission_policy
+                        .execution_policy_control()
+                        .snapshot();
+                    _r622_stage = "parent";
+                    let parent = match runtime
+                        .governed_effect_parent(task, &prepared_hook.effective_input)
+                    {
+                        Ok(parent) => parent,
+                        Err(error) => return GovernedToolAdmission::Failed(error.to_string()),
+                    };
+                    _r622_stage = "request";
+                    let mut request = match runtime.governed_tool_request(
+                        task,
+                        self.inner.plan_id,
+                        self.inner.plan_revision,
+                        self.inner.iterations,
+                        &prepared_hook.effective_input,
+                        None,
+                        policy.sandbox_posture,
+                        policy.revision,
+                        parent.as_ref(),
+                    ) {
+                        Ok(request) => request,
+                        Err(error) => {
+                            if let Some(original) = error
+                                .original_packet_scope_error()
+                                .and_then(|error| error.original_packet_scope_denial())
+                                .cloned()
+                            {
+                                let mut refused_request = original.request().clone();
+                                if let Err(error) = runtime.bind_original_governed_hook(
+                                    ticket,
+                                    task,
+                                    input,
+                                    &prepared_hook,
+                                    &mut refused_request,
+                                    self.inner.plan_id,
+                                    self.inner.plan_revision,
+                                ) {
+                                    return GovernedToolAdmission::Failed(error.to_string());
+                                }
+                                let reason = original.violation().to_string();
+                                self.packet_scope_facts
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(call_id.clone(), (original, refused_request));
+                                return GovernedToolAdmission::Refused(reason);
                             }
-                            let reason = original.violation().to_string();
-                            self.packet_scope_facts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .insert(call_id.clone(), (original, refused_request));
+                            if let Some(unknown) = error.tool_effect_unknown() {
+                                self.unknown_effects
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(task.tool_call_id.clone(), unknown.clone());
+                            }
+                            return GovernedToolAdmission::Failed(error.to_string());
+                        }
+                    };
+                    _r622_stage = "hook_binding";
+                    if let Err(error) = runtime.bind_original_governed_hook(
+                        ticket,
+                        task,
+                        input,
+                        &prepared_hook,
+                        &mut request,
+                        self.inner.plan_id,
+                        self.inner.plan_revision,
+                    ) {
+                        return GovernedToolAdmission::Failed(error.to_string());
+                    }
+                    // Bind the actual plan decision before the original policy
+                    // producer emits its assessment and call_authorized event.
+                    // The later dispatch writes this very same decision again.
+                    if task.tool_name
+                        == harness_contract::agent_action::OBJECTIVE_COMPLETE_REQUEST_TOOL_ID
+                        && runtime.root_effect_context().is_some()
+                    {
+                        request.execution_decision = Some(self.decision.clone());
+                    }
+                    _r622_stage = "effect_evidence";
+                    let effect = match runtime.prepare_call_effect_evidence(ticket, &request) {
+                        Ok(effect) => effect,
+                        Err(error) => {
+                            return GovernedToolAdmission::Failed(format!(
+                                "original pinned effect unavailable: {error}"
+                            ))
+                        }
+                    };
+                    _r622_stage = "scope_assessment";
+                    let evaluated = {
+                        let state = state.lock().await;
+                        if !state.has_evaluation_scope() {
+                            Ok(None)
+                        } else {
+                            state.evaluate_scope_refusal(ticket, &request, services, &effect)
+                        }
+                    };
+                    match evaluated {
+                        Ok(Some(fact)) => {
+                            let reason = fact.model_feedback();
+                            self.scope_facts
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(call_id.clone(), fact);
                             return GovernedToolAdmission::Refused(reason);
                         }
-                        if let Some(unknown) = error.tool_effect_unknown() {
-                            self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .insert(task.tool_call_id.clone(), unknown.clone());
+                        Ok(None) => {
+                            hook = Some(prepared_hook);
+                            prepared_effect = Some(effect);
+                            original_request = Some(request);
                         }
-                        return GovernedToolAdmission::Failed(error.to_string());
-                    },
-                };
-                _r622_stage = "hook_binding";
-                if let Err(error) = runtime.bind_original_governed_hook(ticket, task, input, &prepared_hook, &mut request,
-                    self.inner.plan_id, self.inner.plan_revision) {
-                    return GovernedToolAdmission::Failed(error.to_string());
-                }
-                // Bind the actual plan decision before the original policy
-                // producer emits its assessment and call_authorized event.
-                // The later dispatch writes this very same decision again.
-                if task.tool_name == harness_contract::agent_action::OBJECTIVE_COMPLETE_REQUEST_TOOL_ID
-                    && runtime.root_effect_context().is_some() {
-                    request.execution_decision = Some(self.decision.clone());
-                }
-                _r622_stage = "effect_evidence";
-                let effect = match runtime.prepare_call_effect_evidence(ticket, &request) {
-                    Ok(effect) => effect,
-                    Err(error) => return GovernedToolAdmission::Failed(format!("original pinned effect unavailable: {error}")),
-                };
-                _r622_stage = "scope_assessment";
-                let evaluated = {
-                    let state = state.lock().await;
-                    if !state.has_evaluation_scope() { Ok(None) }
-                    else { state.evaluate_scope_refusal(ticket, &request, services, &effect) }
-                };
-                match evaluated {
-                    Ok(Some(fact)) => {
-                        let reason = fact.model_feedback();
-                        self.scope_facts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(call_id.clone(), fact);
-                        return GovernedToolAdmission::Refused(reason);
+                        Err(error) => {
+                            return GovernedToolAdmission::Failed(format!(
+                                "scope assessment failed: {error}"
+                            ))
+                        }
                     }
-                    Ok(None) => {
-                        hook = Some(prepared_hook);
-                        prepared_effect = Some(effect);
-                        original_request = Some(request);
-                    },
-                    Err(error) => return GovernedToolAdmission::Failed(format!("scope assessment failed: {error}")),
+                } else if let Some(scope) = self.evaluation_scope_rejections.get(call_id) {
+                    return GovernedToolAdmission::Refused(format!(
+                        "evaluation_scope_exceeded: {scope}"
+                    ));
                 }
-            } else if let Some(scope) = self.evaluation_scope_rejections.get(call_id) {
-                return GovernedToolAdmission::Refused(format!("evaluation_scope_exceeded: {scope}"));
-            }
-            _r622_stage = "policy_preparation";
-            let mut prepared = if self.ticket.is_some() {
-                match self.inner.runtime.prepare_governed_tool_call(task, self.inner.plan_id,
-                    self.inner.plan_revision, input, self.inner.prompter, self.inner.iterations, self.ticket, hook, prepared_effect, original_request).await {
-                    Ok(prepared) => Some(prepared),
-                    Err(error) => {
-                        #[cfg(any(test, feature = "test-fixtures"))]
-                        r622_ticket_stage(self.ticket, &task.tool_call_id, task.original_call_index, "admit", "policy_preparation_typed", if error.tool_effect_unknown().is_some() { "unknown" } else { "unclassified" }, true);
-                        return GovernedToolAdmission::Failed(format!("tool preparation or policy evaluation failed: {error}"));
-                    },
-                }
-            } else { None };
-            _r622_stage = "policy_binding";
-            if let Some(prepared_call) = prepared.as_mut() {
-                if let Some(capture) = &prepared_call.single_capture { capture.bind_original_decision(self.decision); }
-                if let ToolAuthorizationDecision::Gap { assessment, assessment_event, .. } = &mut prepared_call.authorization_decision {
-                    if assessment.path == harness_contract::policy::AuthorizationPath::HardDeny {
-                        let reason = assessment.gap.as_ref().map_or("policy hard denial", |gap| gap.reason.as_str()).to_string();
-                        let Some(event) = assessment_event.take() else {
-                            return GovernedToolAdmission::Failed("policy hard denial lacks original committed assessment".into());
-                        };
-                        let Some(request) = prepared_call.bound_request.take() else {
-                            return GovernedToolAdmission::Failed("policy hard denial lacks original request".into());
-                        };
-                        let Some(prepared_call) = prepared.take() else { unreachable!() };
-                        self.policy_refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(call_id.clone(), TicketPolicyRefusal { request, assessment: event, prepared: prepared_call });
-                        return GovernedToolAdmission::Refused(reason);
+                _r622_stage = "policy_preparation";
+                let mut prepared = if self.ticket.is_some() {
+                    match self
+                        .inner
+                        .runtime
+                        .prepare_governed_tool_call(
+                            task,
+                            self.inner.plan_id,
+                            self.inner.plan_revision,
+                            input,
+                            self.inner.prompter,
+                            self.inner.iterations,
+                            self.ticket,
+                            hook,
+                            prepared_effect,
+                            original_request,
+                        )
+                        .await
+                    {
+                        Ok(prepared) => Some(prepared),
+                        Err(error) => {
+                            #[cfg(any(test, feature = "test-fixtures"))]
+                            r622_ticket_stage(
+                                self.ticket,
+                                &task.tool_call_id,
+                                task.original_call_index,
+                                "admit",
+                                "policy_preparation_typed",
+                                if error.tool_effect_unknown().is_some() {
+                                    "unknown"
+                                } else {
+                                    "unclassified"
+                                },
+                                true,
+                            );
+                            return GovernedToolAdmission::Failed(format!(
+                                "tool preparation or policy evaluation failed: {error}"
+                            ));
+                        }
+                    }
+                } else {
+                    None
+                };
+                _r622_stage = "policy_binding";
+                if let Some(prepared_call) = prepared.as_mut() {
+                    if let Some(capture) = &prepared_call.single_capture {
+                        capture.bind_original_decision(self.decision);
+                    }
+                    if let ToolAuthorizationDecision::Gap {
+                        assessment,
+                        assessment_event,
+                        ..
+                    } = &mut prepared_call.authorization_decision
+                    {
+                        if assessment.path == harness_contract::policy::AuthorizationPath::HardDeny
+                        {
+                            let reason = assessment
+                                .gap
+                                .as_ref()
+                                .map_or("policy hard denial", |gap| gap.reason.as_str())
+                                .to_string();
+                            let Some(event) = assessment_event.take() else {
+                                return GovernedToolAdmission::Failed(
+                                    "policy hard denial lacks original committed assessment".into(),
+                                );
+                            };
+                            let Some(request) = prepared_call.bound_request.take() else {
+                                return GovernedToolAdmission::Failed(
+                                    "policy hard denial lacks original request".into(),
+                                );
+                            };
+                            let Some(prepared_call) = prepared.take() else {
+                                unreachable!()
+                            };
+                            self.policy_refusals
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(
+                                    call_id.clone(),
+                                    TicketPolicyRefusal {
+                                        request,
+                                        assessment: event,
+                                        prepared: prepared_call,
+                                    },
+                                );
+                            return GovernedToolAdmission::Refused(reason);
+                        }
                     }
                 }
+                GovernedToolAdmission::Granted(TicketToolAdmission { resource, prepared })
             }
-            GovernedToolAdmission::Granted(TicketToolAdmission { resource, prepared })
-            }.await;
+            .await;
             #[cfg(any(test, feature = "test-fixtures"))]
             if matches!(&result, GovernedToolAdmission::Failed(_)) {
-                r622_ticket_stage(self.ticket, &task.tool_call_id, task.original_call_index, "admit", _r622_stage, "unclassified", true);
+                r622_ticket_stage(
+                    self.ticket,
+                    &task.tool_call_id,
+                    task.original_call_index,
+                    "admit",
+                    _r622_stage,
+                    "unclassified",
+                    true,
+                );
             }
             result
         })
@@ -1181,79 +1517,134 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
     ) -> GovernedToolFuture<'future, Result<Self::Output, String>> {
         boxed_tool_future(|| async move {
             let mut _r622_stage = "prepared";
-            let result = async {
-            // Run the original gate in the scheduled worker, so a checkpoint
-            // waiting for capacity cannot prevent other workers being polled.
-            // Refused calls never reach this point; an unknown or failed gate
-            // remains a failure, never an authenticated refusal.
-            let prepared = admission.prepared.take()
-                .ok_or_else(|| "tool batch original prepared request is missing".to_string())?;
-            let original_request_slot = if prepared.bound_request.as_ref()
-                .is_some_and(|request| request.tool_name == "tool_orchestrate" || request.tool_name == "agent_action_batch"
-                    || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str())
-                    || (self.inner.runtime.executor_owns_governed_effect(&request.tool_name, &task.effect)
-                        && crate::agentic::action_invocation::is_directory_read(&request.tool_name, &request.input))) {
-                let slot = Arc::new(Mutex::new(None));
-                self.member_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(task.tool_call_id.clone(), Arc::clone(&slot));
-                Some(slot)
-            } else { None };
-            let can_execute = matches!(&prepared.authorization_decision, ToolAuthorizationDecision::Authorized(_));
-            _r622_stage = "strategy_gate";
-            if can_execute {
-                self.inner.runtime.satisfy_original_call_strategy_gate(task, self.admission_plan,
-                    self.decision, self.inner.prompter, self.ticket, self.owner).await?;
-            }
-            _r622_stage = "original_input";
-            let input = self
-                .inner
-                .pending_tool_uses
-                .get(task.original_call_index)
-                .ok_or_else(|| "tool ticket references missing original call".to_string())?
-                .2
-                .as_str();
-            let work = self.inner
-                .runtime
-                .execute_single_tool_at(
-                    task,
-                    self.inner.plan_id,
-                    self.inner.plan_revision,
-                    input,
-                    self.inner.prompter,
-                    self.inner.iterations,
-                    &mut admission.resource,
-                    self.owner,
-                    self.ticket,
-                    Some(self.decision),
-                    Some(self.preflight_refusals),
-                    Some(prepared),
-                    self.scope_state,
-                );
-            _r622_stage = "original_tool_call";
-            let execution = if let Some(slot) = original_request_slot {
-                crate::tool_host::ORIGINAL_EFFECT_REQUEST.scope(slot, work).await
-            } else { work.await };
-            execution
-                .map(|message| self.inner.runtime.collect_tool_result_message(message).1)
-                .map_err(|error| {
-                    #[cfg(any(test, feature = "test-fixtures"))]
-                    r622_ticket_stage(self.ticket, &task.tool_call_id, task.original_call_index, "execute", _r622_stage,
-                        if error.tool_effect_unknown().is_some() { "unknown" } else { "other" }, false);
-                    if let Some(unknown) = error.tool_effect_unknown() {
-                        self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(task.tool_call_id.clone(), unknown.clone());
+            let result =
+                async {
+                    // Run the original gate in the scheduled worker, so a checkpoint
+                    // waiting for capacity cannot prevent other workers being polled.
+                    // Refused calls never reach this point; an unknown or failed gate
+                    // remains a failure, never an authenticated refusal.
+                    let prepared = admission.prepared.take().ok_or_else(|| {
+                        "tool batch original prepared request is missing".to_string()
+                    })?;
+                    let original_request_slot =
+                        if prepared.bound_request.as_ref().is_some_and(|request| {
+                            request.tool_name == "tool_orchestrate"
+                                || request.tool_name == "agent_action_batch"
+                                || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                                    .contains(&request.tool_name.as_str())
+                                || (self.inner.runtime.executor_owns_governed_effect(
+                                    &request.tool_name,
+                                    &task.effect,
+                                ) && crate::agentic::action_invocation::is_directory_read(
+                                    &request.tool_name,
+                                    &request.input,
+                                ))
+                        }) {
+                            let slot = Arc::new(Mutex::new(None));
+                            self.member_progress
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(task.tool_call_id.clone(), Arc::clone(&slot));
+                            Some(slot)
+                        } else {
+                            None
+                        };
+                    let can_execute = matches!(
+                        &prepared.authorization_decision,
+                        ToolAuthorizationDecision::Authorized(_)
+                    );
+                    _r622_stage = "strategy_gate";
+                    if can_execute {
+                        self.inner
+                            .runtime
+                            .satisfy_original_call_strategy_gate(
+                                task,
+                                self.admission_plan,
+                                self.decision,
+                                self.inner.prompter,
+                                self.ticket,
+                                self.owner,
+                            )
+                            .await?;
                     }
-                    if let Some(fact) = error.original_bounded_acquisition_error()
-                        .and_then(ToolError::original_bounded_acquisition_failure) {
-                        self.bounded_acquisition_facts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .insert(task.tool_call_id.clone(), std::sync::Arc::clone(fact));
-                    }
-                    error.to_string()
-                })
-            }.await;
+                    _r622_stage = "original_input";
+                    let input = self
+                        .inner
+                        .pending_tool_uses
+                        .get(task.original_call_index)
+                        .ok_or_else(|| "tool ticket references missing original call".to_string())?
+                        .2
+                        .as_str();
+                    let work = self.inner.runtime.execute_single_tool_at(
+                        task,
+                        self.inner.plan_id,
+                        self.inner.plan_revision,
+                        input,
+                        self.inner.prompter,
+                        self.inner.iterations,
+                        &mut admission.resource,
+                        self.owner,
+                        self.ticket,
+                        Some(self.decision),
+                        Some(self.preflight_refusals),
+                        Some(prepared),
+                        self.scope_state,
+                    );
+                    _r622_stage = "original_tool_call";
+                    let execution = if let Some(slot) = original_request_slot {
+                        crate::tool_host::ORIGINAL_EFFECT_REQUEST
+                            .scope(slot, work)
+                            .await
+                    } else {
+                        work.await
+                    };
+                    execution
+                        .map(|message| self.inner.runtime.collect_tool_result_message(message).1)
+                        .map_err(|error| {
+                            #[cfg(any(test, feature = "test-fixtures"))]
+                            r622_ticket_stage(
+                                self.ticket,
+                                &task.tool_call_id,
+                                task.original_call_index,
+                                "execute",
+                                _r622_stage,
+                                if error.tool_effect_unknown().is_some() {
+                                    "unknown"
+                                } else {
+                                    "other"
+                                },
+                                false,
+                            );
+                            if let Some(unknown) = error.tool_effect_unknown() {
+                                self.unknown_effects
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(task.tool_call_id.clone(), unknown.clone());
+                            }
+                            if let Some(fact) = error
+                                .original_bounded_acquisition_error()
+                                .and_then(ToolError::original_bounded_acquisition_failure)
+                            {
+                                self.bounded_acquisition_facts
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(task.tool_call_id.clone(), std::sync::Arc::clone(fact));
+                            }
+                            error.to_string()
+                        })
+                }
+                .await;
             #[cfg(any(test, feature = "test-fixtures"))]
             if result.is_err() && _r622_stage != "original_tool_call" {
-                r622_ticket_stage(self.ticket, &task.tool_call_id, task.original_call_index, "execute", _r622_stage, "unclassified", true);
+                r622_ticket_stage(
+                    self.ticket,
+                    &task.tool_call_id,
+                    task.original_call_index,
+                    "execute",
+                    _r622_stage,
+                    "unclassified",
+                    true,
+                );
             }
             result
         })
@@ -1267,91 +1658,205 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
         terminal: &'future GovernedToolTaskTerminal<Self::Output>,
     ) -> GovernedToolFuture<'future, Result<Self::Receipt, String>> {
         boxed_tool_future(|| async move {
-            if self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&task.tool_call_id) {
+            if self
+                .unknown_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&task.tool_call_id)
+            {
                 return Err("original tool effect remains unknown".into());
             }
             let policy_refusal = if matches!(terminal, GovernedToolTaskTerminal::Refused { .. }) {
-                self.policy_refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&task.tool_call_id)
-            } else { None };
+                self.policy_refusals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&task.tool_call_id)
+            } else {
+                None
+            };
             if let Some(policy) = policy_refusal {
-                let ticket = self.ticket.ok_or_else(|| "policy refusal original ticket unavailable".to_string())?;
-                let commits = self.commit_service.ok_or_else(|| "policy refusal original commit owner unavailable".to_string())?;
-                let proof = commits.commit_call_refusal(
-                    crate::execution_core::graph::CallRefusalOwner::Node(ticket), &policy.request, &policy.assessment,
-                ).map_err(|error| error.to_string())?;
-                let services = self.services.ok_or_else(|| "policy refusal original services unavailable".to_string())?;
-                let observation = services.tool_batch_executor().binding_observation(ticket)
-                    .ok_or_else(|| "committed refusal original ToolBatch observation unavailable".to_string())?;
+                let ticket = self
+                    .ticket
+                    .ok_or_else(|| "policy refusal original ticket unavailable".to_string())?;
+                let commits = self.commit_service.ok_or_else(|| {
+                    "policy refusal original commit owner unavailable".to_string()
+                })?;
+                let proof = commits
+                    .commit_call_refusal(
+                        crate::execution_core::graph::CallRefusalOwner::Node(ticket),
+                        &policy.request,
+                        &policy.assessment,
+                    )
+                    .map_err(|error| error.to_string())?;
+                let services = self
+                    .services
+                    .ok_or_else(|| "policy refusal original services unavailable".to_string())?;
+                let observation = services
+                    .tool_batch_executor()
+                    .binding_observation(ticket)
+                    .ok_or_else(|| {
+                        "committed refusal original ToolBatch observation unavailable".to_string()
+                    })?;
                 observation.refuse_committed(&proof)?;
                 let mut resource = None;
-                let message = self.inner.runtime.execute_single_tool_at(task, self.inner.plan_id,
-                    self.inner.plan_revision, &policy.request.input, self.inner.prompter, self.inner.iterations,
-                    &mut resource, self.owner, self.ticket, Some(self.decision), None, Some(policy.prepared), self.scope_state).await.map_err(|error| error.to_string())?;
+                let message = self
+                    .inner
+                    .runtime
+                    .execute_single_tool_at(
+                        task,
+                        self.inner.plan_id,
+                        self.inner.plan_revision,
+                        &policy.request.input,
+                        self.inner.prompter,
+                        self.inner.iterations,
+                        &mut resource,
+                        self.owner,
+                        self.ticket,
+                        Some(self.decision),
+                        None,
+                        Some(policy.prepared),
+                        self.scope_state,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?;
                 if let Some(reason) = terminal.undispatched_reason() {
-                    self.preflight_refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                    self.preflight_refusals
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push((task.tool_call_id.clone(), reason));
                 }
-                return Ok(TicketToolReceipt { output: self.inner.runtime.collect_tool_result_message(message).1, refusal: Some(proof) });
+                return Ok(TicketToolReceipt {
+                    output: self.inner.runtime.collect_tool_result_message(message).1,
+                    refusal: Some(proof),
+                });
             }
-            let bounded_fact = self.bounded_acquisition_facts.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner).get(&task.tool_call_id).cloned();
+            let bounded_fact = self
+                .bounded_acquisition_facts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&task.tool_call_id)
+                .cloned();
             if let Some(fact) = bounded_fact {
                 let missing_owner = |reason: &str| {
                     let error = ToolError::unknown(reason)
                         .with_original_bounded_acquisition_failure(std::sync::Arc::clone(&fact));
-                    let pending = self.ticket.and_then(|ticket| error.original_bounded_acquisition_pending(ticket, None));
-                    self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(task.tool_call_id.clone(), error.with_unresolved_context("same-call acquisition", pending));
+                    let pending = self.ticket.and_then(|ticket| {
+                        error.original_bounded_acquisition_pending(ticket, None)
+                    });
+                    self.unknown_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            task.tool_call_id.clone(),
+                            error.with_unresolved_context("same-call acquisition", pending),
+                        );
                     reason.to_owned()
                 };
-                let ticket = self.ticket.ok_or_else(|| missing_owner("bounded acquisition original ticket unavailable"))?;
-                let commits = self.commit_service.ok_or_else(|| missing_owner("bounded acquisition commit owner unavailable"))?;
-                let services = self.services.ok_or_else(|| missing_owner("bounded acquisition services unavailable"))?;
-                let observation = services.tool_batch_executor().binding_observation(ticket)
-                    .ok_or_else(|| missing_owner("bounded acquisition original observation unavailable"))?;
-                let mark_unknown = |receipt: Option<crate::execution_core::graph::CommittedCallRefusal>| {
+                let ticket = self.ticket.ok_or_else(|| {
+                    missing_owner("bounded acquisition original ticket unavailable")
+                })?;
+                let commits = self
+                    .commit_service
+                    .ok_or_else(|| missing_owner("bounded acquisition commit owner unavailable"))?;
+                let services = self
+                    .services
+                    .ok_or_else(|| missing_owner("bounded acquisition services unavailable"))?;
+                let observation = services
+                    .tool_batch_executor()
+                    .binding_observation(ticket)
+                    .ok_or_else(|| {
+                        missing_owner("bounded acquisition original observation unavailable")
+                    })?;
+                let mark_unknown = |receipt: Option<
+                    crate::execution_core::graph::CommittedCallRefusal,
+                >| {
                     observation.uncertain(fact.request());
-                    let _ = observation.hold_bounded_acquisition(std::sync::Arc::clone(&fact), receipt.clone());
-                    let error = ToolError::unknown("original bounded acquisition transaction or delivery unresolved")
-                        .with_original_bounded_acquisition_failure(std::sync::Arc::clone(&fact));
+                    let _ = observation
+                        .hold_bounded_acquisition(std::sync::Arc::clone(&fact), receipt.clone());
+                    let error = ToolError::unknown(
+                        "original bounded acquisition transaction or delivery unresolved",
+                    )
+                    .with_original_bounded_acquisition_failure(std::sync::Arc::clone(&fact));
                     let pending = error.original_bounded_acquisition_pending(ticket, receipt);
-                    self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(task.tool_call_id.clone(), error.with_unresolved_context("same-call acquisition", pending));
+                    self.unknown_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            task.tool_call_id.clone(),
+                            error.with_unresolved_context("same-call acquisition", pending),
+                        );
                 };
                 let stop = crate::bound_tool_batch::current_tool_stop();
-                let proof = match commits.commit_bounded_acquisition_failure(services, ticket, &fact, stop.as_ref(), None, &observation) {
+                let proof = match commits.commit_bounded_acquisition_failure(
+                    services,
+                    ticket,
+                    &fact,
+                    stop.as_ref(),
+                    None,
+                    &observation,
+                ) {
                     Ok(proof) => proof,
-                    Err(_) => { mark_unknown(None); return Err("original bounded acquisition transaction unresolved".into()); }
+                    Err(_) => {
+                        mark_unknown(None);
+                        return Err("original bounded acquisition transaction unresolved".into());
+                    }
                 };
-                if observation.refuse_bounded_committed(std::sync::Arc::clone(&fact), &proof, None).is_err() {
+                if observation
+                    .refuse_bounded_committed(std::sync::Arc::clone(&fact), &proof, None)
+                    .is_err()
+                {
                     mark_unknown(Some(proof));
                     return Err("original bounded acquisition observation unresolved".into());
                 }
                 let output = match self.inner.commit_terminal(task, terminal).await {
                     Ok(output) => output,
-                    Err(_) => { mark_unknown(Some(proof)); return Err("original bounded acquisition delivery unresolved".into()); }
+                    Err(_) => {
+                        mark_unknown(Some(proof));
+                        return Err("original bounded acquisition delivery unresolved".into());
+                    }
                 };
-                return Ok(TicketToolReceipt { output, refusal: Some(proof) });
+                return Ok(TicketToolReceipt {
+                    output,
+                    refusal: Some(proof),
+                });
             }
             let packet_fact = if matches!(terminal, GovernedToolTaskTerminal::Refused { .. }) {
-                self.packet_scope_facts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&task.tool_call_id).cloned()
-            } else { None };
+                self.packet_scope_facts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&task.tool_call_id)
+                    .cloned()
+            } else {
+                None
+            };
             if let Some((fact, request)) = packet_fact {
-                let ticket = self.ticket.ok_or_else(|| "packet refusal original ticket unavailable".to_string())?;
-                let commits = self.commit_service.ok_or_else(|| "packet refusal original commit owner unavailable".to_string())?;
-                let services = self.services.ok_or_else(|| "packet refusal original services unavailable".to_string())?;
-                let observation = services.tool_batch_executor().binding_observation(ticket)
+                let ticket = self
+                    .ticket
+                    .ok_or_else(|| "packet refusal original ticket unavailable".to_string())?;
+                let commits = self.commit_service.ok_or_else(|| {
+                    "packet refusal original commit owner unavailable".to_string()
+                })?;
+                let services = self
+                    .services
+                    .ok_or_else(|| "packet refusal original services unavailable".to_string())?;
+                let observation = services
+                    .tool_batch_executor()
+                    .binding_observation(ticket)
                     .ok_or_else(|| "packet refusal original observation unavailable".to_string())?;
-                let proof = match commits.commit_agent_packet_scope_refusal(ticket, &request, &fact) {
+                let proof = match commits.commit_agent_packet_scope_refusal(ticket, &request, &fact)
+                {
                     Ok(proof) => proof,
                     Err(error) => {
                         observation.uncertain(&request);
                         let _ = observation.hold_packet_scope(&request);
-                        let unknown = ToolError::unknown(format!("original packet refusal transaction unresolved: {error}"))
-                            .with_original_packet_scope_denial(std::sync::Arc::clone(&fact))
-                            .with_original_packet_scope_request(std::sync::Arc::new(request.clone()));
-                        self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                        let unknown = ToolError::unknown(format!(
+                            "original packet refusal transaction unresolved: {error}"
+                        ))
+                        .with_original_packet_scope_denial(std::sync::Arc::clone(&fact))
+                        .with_original_packet_scope_request(std::sync::Arc::new(request.clone()));
+                        self.unknown_effects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .insert(task.tool_call_id.clone(), unknown);
                         return Err("original packet refusal transaction unresolved".into());
                     }
@@ -1359,16 +1864,22 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
                 if let Err(error) = observation.refuse_committed(&proof) {
                     observation.uncertain(&request);
                     let _ = observation.hold_packet_scope(&request);
-                    let unknown = ToolError::unknown(format!("original committed packet refusal observation unresolved: {error}"))
-                        .with_original_packet_scope_denial(std::sync::Arc::clone(&fact))
-                            .with_original_packet_scope_request(std::sync::Arc::new(request.clone()))
-                        .with_original_packet_scope_receipt(proof.clone());
-                    self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                    let unknown = ToolError::unknown(format!(
+                        "original committed packet refusal observation unresolved: {error}"
+                    ))
+                    .with_original_packet_scope_denial(std::sync::Arc::clone(&fact))
+                    .with_original_packet_scope_request(std::sync::Arc::new(request.clone()))
+                    .with_original_packet_scope_receipt(proof.clone());
+                    self.unknown_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(task.tool_call_id.clone(), unknown);
                     return Err("original committed packet refusal observation unresolved".into());
                 }
                 if let Some(reason) = terminal.undispatched_reason() {
-                    self.preflight_refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                    self.preflight_refusals
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .push((task.tool_call_id.clone(), reason));
                 }
                 let output = match self.inner.commit_terminal(task, terminal).await {
@@ -1376,48 +1887,91 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
                     Err(error) => {
                         observation.uncertain(&request);
                         let _ = observation.hold_packet_scope(&request);
-                        let unknown = ToolError::unknown(format!("original committed packet refusal delivery unresolved: {error}"))
-                            .with_original_packet_scope_denial(std::sync::Arc::clone(&fact))
-                            .with_original_packet_scope_request(std::sync::Arc::new(request.clone()))
-                            .with_original_packet_scope_receipt(proof.clone());
-                        self.unknown_effects.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                        let unknown = ToolError::unknown(format!(
+                            "original committed packet refusal delivery unresolved: {error}"
+                        ))
+                        .with_original_packet_scope_denial(std::sync::Arc::clone(&fact))
+                        .with_original_packet_scope_request(std::sync::Arc::new(request.clone()))
+                        .with_original_packet_scope_receipt(proof.clone());
+                        self.unknown_effects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .insert(task.tool_call_id.clone(), unknown);
                         return Err("original committed packet refusal delivery unresolved".into());
                     }
                 };
-                return Ok(TicketToolReceipt { output, refusal: Some(proof) });
+                return Ok(TicketToolReceipt {
+                    output,
+                    refusal: Some(proof),
+                });
             }
             let scope_fact = if matches!(terminal, GovernedToolTaskTerminal::Refused { .. }) {
-                self.scope_facts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&task.tool_call_id)
-            } else { None };
+                self.scope_facts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&task.tool_call_id)
+            } else {
+                None
+            };
             let refusal = if let Some(fact) = scope_fact {
-                let ticket = self.ticket.ok_or_else(|| "scope refusal original ticket unavailable".to_string())?;
-                let services = self.services.ok_or_else(|| "scope refusal original services unavailable".to_string())?;
-                let commits = self.commit_service.ok_or_else(|| "scope refusal original commit owner unavailable".to_string())?;
-                let proof = commits.commit_evaluation_scope_refusal(&fact).map_err(|error| error.to_string())?;
-                let observation = services.tool_batch_executor().binding_observation(ticket)
-                    .ok_or_else(|| "committed refusal original ToolBatch observation unavailable".to_string())?;
+                let ticket = self
+                    .ticket
+                    .ok_or_else(|| "scope refusal original ticket unavailable".to_string())?;
+                let services = self
+                    .services
+                    .ok_or_else(|| "scope refusal original services unavailable".to_string())?;
+                let commits = self
+                    .commit_service
+                    .ok_or_else(|| "scope refusal original commit owner unavailable".to_string())?;
+                let proof = commits
+                    .commit_evaluation_scope_refusal(&fact)
+                    .map_err(|error| error.to_string())?;
+                let observation = services
+                    .tool_batch_executor()
+                    .binding_observation(ticket)
+                    .ok_or_else(|| {
+                        "committed refusal original ToolBatch observation unavailable".to_string()
+                    })?;
                 observation.refuse_committed(&proof)?;
                 Some(proof)
             } else if matches!(terminal, GovernedToolTaskTerminal::Refused { .. })
-                && self.evaluation_scope_rejections.contains_key(&task.tool_call_id) {
+                && self
+                    .evaluation_scope_rejections
+                    .contains_key(&task.tool_call_id)
+            {
                 return Err("scope refusal original turn owner fact unavailable".into());
-            } else { None };
+            } else {
+                None
+            };
             if let Some(reason) = terminal.undispatched_reason() {
-                self.preflight_refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                self.preflight_refusals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push((task.tool_call_id.clone(), reason));
             }
             let output = self.inner.commit_terminal(task, terminal).await?;
             Ok(TicketToolReceipt { output, refusal })
         })
     }
-    fn refusal_receipt_is_durable(&self, task: &crate::GovernedToolPlanTask, receipt: &Self::Receipt) -> bool {
-        receipt.refusal.as_ref().zip(self.ticket).is_some_and(|(proof, ticket)| {
-            proof.call_id() == task.tool_call_id && proof.owner_graph_id() == ticket.graph_id
-                && proof.owner_node_id() == ticket.node_id && proof.owner_attempt() == ticket.attempt
-                && task.step_binding.as_ref().is_some_and(|binding| proof.step_id() == binding.snapshot.identity.step_id
-                    && proof.effect_key() == binding.effect_idempotency_key())
-        })
+    fn refusal_receipt_is_durable(
+        &self,
+        task: &crate::GovernedToolPlanTask,
+        receipt: &Self::Receipt,
+    ) -> bool {
+        receipt
+            .refusal
+            .as_ref()
+            .zip(self.ticket)
+            .is_some_and(|(proof, ticket)| {
+                proof.call_id() == task.tool_call_id
+                    && proof.owner_graph_id() == ticket.graph_id
+                    && proof.owner_node_id() == ticket.node_id
+                    && proof.owner_attempt() == ticket.attempt
+                    && task.step_binding.as_ref().is_some_and(|binding| {
+                        proof.step_id() == binding.snapshot.identity.step_id
+                            && proof.effect_key() == binding.effect_idempotency_key()
+                    })
+            })
     }
     fn on_task_started(&self, task: &crate::GovernedToolPlanTask) {
         self.inner.on_task_started(task);
@@ -1428,10 +1982,10 @@ impl<C: ApiClient + Sync, T: ToolExecutor> GovernedToolExecutionContext
         terminal: &GovernedToolTaskTerminal<Self::Output>,
         receipt: Option<&Self::Receipt>,
     ) {
-        self.inner.on_task_terminal(task, terminal, receipt.map(|receipt| &receipt.output));
+        self.inner
+            .on_task_terminal(task, terminal, receipt.map(|receipt| &receipt.output));
     }
 }
-
 
 /// Read-only proof of the unique call in the original root ToolBatch ticket.
 /// It grants no Host dispatch or new action submission. Its constructor is
@@ -1450,49 +2004,83 @@ pub(crate) struct OriginalRootReplayWitness<'a> {
     original_envelope: harness_contract::agent_action::AgentActionEnvelope,
 }
 impl OriginalRootReplayWitness<'_> {
-    pub(crate) fn ticket(&self) -> &crate::execution_core::NodeExecutionTicket { &self.ticket }
-    pub(crate) fn call_id(&self) -> &str { &self.call_id }
-    pub(crate) fn effect_key(&self) -> &str { &self.effect_key }
-    pub(crate) fn tool(&self) -> &str { &self.tool }
-    pub(crate) fn input(&self) -> &serde_json::Value { &self.input }
-    pub(crate) fn original_action_event(&self) -> &crate::DurableRuntimeEvent { &self.original_action_event }
+    pub(crate) fn ticket(&self) -> &crate::execution_core::NodeExecutionTicket {
+        &self.ticket
+    }
+    pub(crate) fn call_id(&self) -> &str {
+        &self.call_id
+    }
+    pub(crate) fn effect_key(&self) -> &str {
+        &self.effect_key
+    }
+    pub(crate) fn tool(&self) -> &str {
+        &self.tool
+    }
+    pub(crate) fn input(&self) -> &serde_json::Value {
+        &self.input
+    }
+    pub(crate) fn original_action_event(&self) -> &crate::DurableRuntimeEvent {
+        &self.original_action_event
+    }
     /// The receipt already authenticated by the original replay owner.
-    pub(crate) fn original_action_receipt(&self) -> &crate::AppendTransactionReceipt { &self.original_action_receipt }
+    pub(crate) fn original_action_receipt(&self) -> &crate::AppendTransactionReceipt {
+        &self.original_action_receipt
+    }
     /// The committed envelope belongs to the authenticated action transaction;
     /// the replay path does not synthesize an actor from a current request.
-    pub(crate) fn original_envelope(&self) -> &harness_contract::agent_action::AgentActionEnvelope { &self.original_envelope }
+    pub(crate) fn original_envelope(&self) -> &harness_contract::agent_action::AgentActionEnvelope {
+        &self.original_envelope
+    }
     /// The serialized request stored in the authenticated original transaction,
     /// never a current caller-supplied request or a new authorization.
-    pub(crate) fn original_request(&self) -> &crate::RuntimeToolExecutionRequest { &self.original_request }
+    pub(crate) fn original_request(&self) -> &crate::RuntimeToolExecutionRequest {
+        &self.original_request
+    }
     /// Bind replay to the original physical actor, exact call and parsed
     /// action. This does not authenticate a transaction receipt or result.
     pub(crate) fn validate_envelope(
-        &self, envelope: &harness_contract::agent_action::AgentActionEnvelope,
-        tool: &str, input: &serde_json::Value,
+        &self,
+        envelope: &harness_contract::agent_action::AgentActionEnvelope,
+        tool: &str,
+        input: &serde_json::Value,
     ) -> Result<(), &'static str> {
         let actor = &envelope.actor;
         let physical = harness_contract::agent_action::OriginalAgentExecution {
-            graph_id: self.ticket.graph_id.clone(), node_id: self.ticket.node_id.clone(), attempt: self.ticket.attempt,
+            graph_id: self.ticket.graph_id.clone(),
+            node_id: self.ticket.node_id.clone(),
+            attempt: self.ticket.attempt,
         };
         if actor.kind != harness_contract::agent_action::AgentActorKind::Root
-            || actor.session_id != self.activity.session_id || actor.turn_id != self.activity.turn_id
+            || actor.session_id != self.activity.session_id
+            || actor.turn_id != self.activity.turn_id
             || actor.root_execution_id.as_deref() != Some(self.ticket.graph_id.as_str())
             || actor.original_execution.as_ref() != Some(&physical)
-            || envelope.action_id != self.effect_key || tool != self.tool || input != &self.input {
+            || envelope.action_id != self.effect_key
+            || tool != self.tool
+            || input != &self.input
+        {
             return Err("replay is not the original root call");
         }
         let mut parsed = input.clone();
-        let object = parsed.as_object_mut().ok_or("original action input is not an object")?;
+        let object = parsed
+            .as_object_mut()
+            .ok_or("original action input is not an object")?;
         let expected_revision = match object.remove("expected_revision") {
             None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::Number(number)) => Some(number.as_u64().ok_or("invalid expected revision")?),
+            Some(serde_json::Value::Number(number)) => {
+                Some(number.as_u64().ok_or("invalid expected revision")?)
+            }
             Some(_) => return Err("invalid expected revision"),
         };
-        if tool == "state_inspect" && (object.contains_key("entry_ref") || object.contains_key("scope_ref")) {
-            object.remove("page_cursor"); object.remove("query");
+        if tool == "state_inspect"
+            && (object.contains_key("entry_ref") || object.contains_key("scope_ref"))
+        {
+            object.remove("page_cursor");
+            object.remove("query");
         }
-        let action: harness_contract::agent_action::AgentAction = serde_json::from_value(
-            serde_json::json!({"kind":tool,"input":parsed})).map_err(|_| "invalid original action")?;
+        let action: harness_contract::agent_action::AgentAction =
+            serde_json::from_value(serde_json::json!({"kind":tool,"input":parsed}))
+                .map_err(|_| "invalid original action")?;
         if envelope.action != action || envelope.expected_revision != expected_revision {
             return Err("replay envelope differs from original call");
         }
@@ -1518,70 +2106,145 @@ impl OwnedRootActionIssuer {
     /// Authenticate from the real owner, durable ticket start and exactly one
     /// persisted original call. No authorization or live policy is consulted.
     pub(crate) fn original_replay_witness<'a>(
-        &'a self, ticket: &crate::execution_core::NodeExecutionTicket, call_id: &str,
+        &'a self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        call_id: &str,
     ) -> Result<Option<OriginalRootReplayWitness<'a>>, ToolError> {
-        let (activity, attempt) = self.historical_replay_owner_for_ticket(ticket).map_err(|e| ToolError::unknown(e.to_string()))?;
-        if attempt != ticket.attempt || call_id.is_empty() { return Err(ToolError::unknown("original replay ticket mismatch")); }
-        let (calls, _) = crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
-            self.artifact_store.as_ref().and_then(|store| {
-                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
-            })
-        })
-        .map_err(|e| ToolError::unknown(e.to_string()))?;
-        let mut matches = calls.iter().filter(|call| call.id == call_id);
-        let call = matches.next().ok_or_else(|| ToolError::unknown("original replay call absent"))?;
-        let directory_read = if call.name == "read_ref" {
-            let input = harness_contract::step::parse_strict_json(&call.input).map_err(|error| ToolError::unknown(error.to_string()))?;
-            crate::agentic::action_invocation::read_ref_directory_input(&input).map_err(ToolError::unknown)?.is_some()
-        } else { false };
-        if matches.next().is_some() || (!directory_read && !harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&call.name.as_str())) {
-            return Err(ToolError::unknown("original replay call ambiguous or not a single action"));
+        let (activity, attempt) = self
+            .historical_replay_owner_for_ticket(ticket)
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
+        if attempt != ticket.attempt || call_id.is_empty() {
+            return Err(ToolError::unknown("original replay ticket mismatch"));
         }
-        let binding = call.binding.as_ref().ok_or_else(|| ToolError::unknown("original replay Step missing"))?;
-        let lease = self.tool_lease.clone().ok_or_else(|| ToolError::unknown("original replay catalog missing"))?;
-        let step = binding.resolve(Some(lease)).map_err(|e| ToolError::unknown(e.to_string()))?;
-        let store = self.runtime_event_store.as_ref().ok_or_else(|| ToolError::unknown("original replay store unavailable"))?;
-        let objective_id = harness_contract::agent_action::root_objective_id(&activity.session_id, &activity.turn_id);
+        let (calls, _) =
+            crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+                self.artifact_store.as_ref().and_then(|store| {
+                    crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+                })
+            })
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
+        let mut matches = calls.iter().filter(|call| call.id == call_id);
+        let call = matches
+            .next()
+            .ok_or_else(|| ToolError::unknown("original replay call absent"))?;
+        let directory_read = if call.name == "read_ref" {
+            let input = harness_contract::step::parse_strict_json(&call.input)
+                .map_err(|error| ToolError::unknown(error.to_string()))?;
+            crate::agentic::action_invocation::read_ref_directory_input(&input)
+                .map_err(ToolError::unknown)?
+                .is_some()
+        } else {
+            false
+        };
+        if matches.next().is_some()
+            || (!directory_read
+                && !harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                    .contains(&call.name.as_str()))
+        {
+            return Err(ToolError::unknown(
+                "original replay call ambiguous or not a single action",
+            ));
+        }
+        let binding = call
+            .binding
+            .as_ref()
+            .ok_or_else(|| ToolError::unknown("original replay Step missing"))?;
+        let lease = self
+            .tool_lease
+            .clone()
+            .ok_or_else(|| ToolError::unknown("original replay catalog missing"))?;
+        let step = binding
+            .resolve(Some(lease))
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
+        let store = self
+            .runtime_event_store
+            .as_ref()
+            .ok_or_else(|| ToolError::unknown("original replay store unavailable"))?;
+        let objective_id = harness_contract::agent_action::root_objective_id(
+            &activity.session_id,
+            &activity.turn_id,
+        );
         let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
         let stream = format!("agentic-program:{program_id}");
         let effect_key = binding.effect_idempotency_key();
         let key = format!("agent-action:{effect_key}");
-        let applied = store.event_by_idempotency_key(&stream, &key).map_err(|e| ToolError::unknown(e.to_string()))?;
+        let applied = store
+            .event_by_idempotency_key(&stream, &key)
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
         let rejected_key = format!("completion-rejected:{effect_key}");
-        let rejected = store.event_by_idempotency_key(&stream, &rejected_key).map_err(|e| ToolError::unknown(e.to_string()))?;
+        let rejected = store
+            .event_by_idempotency_key(&stream, &rejected_key)
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
         let (event, expected_key, expected_kind, expected_status) = match (applied, rejected) {
             (None, None) => return Ok(None), // Unobserved is not rollback or admission.
             (Some(event), None) => (event, key.as_str(), "agentic.action_applied", "applied"),
-            (None, Some(event)) => (event, rejected_key.as_str(), "agentic.completion_rejected", "rejected"),
-            (Some(_), Some(_)) => return Err(ToolError::unknown("original replay has conflicting terminal events")),
+            (None, Some(event)) => (
+                event,
+                rejected_key.as_str(),
+                "agentic.completion_rejected",
+                "rejected",
+            ),
+            (Some(_), Some(_)) => {
+                return Err(ToolError::unknown(
+                    "original replay has conflicting terminal events",
+                ))
+            }
         };
-        let receipt = store.original_transaction_receipt(&event.transaction_id).map_err(|e| ToolError::unknown(e.to_string()))?
+        let receipt = store
+            .original_transaction_receipt(&event.transaction_id)
+            .map_err(|e| ToolError::unknown(e.to_string()))?
             .ok_or_else(|| ToolError::unknown("original replay transaction receipt unavailable"))?;
         let facts = &event.payload["original_single_call"];
-        let original_input = facts["request"]["input"].as_str().ok_or_else(|| ToolError::unknown("original replay effective input missing"))?;
-        let effective_value = harness_contract::step::parse_strict_json(original_input).map_err(|e| ToolError::unknown(e.to_string()))?;
-        let ticket_value = harness_contract::step::parse_strict_json(&call.input).map_err(|e| ToolError::unknown(e.to_string()))?;
+        let original_input = facts["request"]["input"]
+            .as_str()
+            .ok_or_else(|| ToolError::unknown("original replay effective input missing"))?;
+        let effective_value = harness_contract::step::parse_strict_json(original_input)
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
+        let ticket_value = harness_contract::step::parse_strict_json(&call.input)
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
         if effective_value != ticket_value {
-            return Err(ToolError::unknown("original hook rewrite has no authenticated same-call proof"));
+            return Err(ToolError::unknown(
+                "original hook rewrite has no authenticated same-call proof",
+            ));
         }
-        if event.stream_id != stream || event.kind != expected_kind
-            || event.scope != RuntimeEventScope::Program || event.status.as_deref() != Some(expected_status)
-            || event.idempotency_key.as_deref() != Some(expected_key) || event.schema_version != 1
-            || receipt.transaction_id != event.transaction_id || receipt.commit_cursor != event.commit_cursor
+        if event.stream_id != stream
+            || event.kind != expected_kind
+            || event.scope != RuntimeEventScope::Program
+            || event.status.as_deref() != Some(expected_status)
+            || event.idempotency_key.as_deref() != Some(expected_key)
+            || event.schema_version != 1
+            || receipt.transaction_id != event.transaction_id
+            || receipt.commit_cursor != event.commit_cursor
             || receipt.event_ids.get(event.transaction_index as usize) != Some(&event.event_id)
-            || facts["ticket"] != serde_json::to_value(ticket).map_err(|e| ToolError::unknown(e.to_string()))?
+            || facts["ticket"]
+                != serde_json::to_value(ticket).map_err(|e| ToolError::unknown(e.to_string()))?
             || facts["request"]["tool_use_id"].as_str() != Some(call.id.as_str())
             || facts["request"]["tool_name"].as_str() != Some(call.name.as_str())
             || facts["request"]["idempotency_key"].as_str() != Some(effect_key.as_str())
-            || facts["request"]["step_binding"] != serde_json::to_value(binding).map_err(|e| ToolError::unknown(e.to_string()))?
-            || facts["request"]["authorization"]["request_id"].as_str().is_none_or(str::is_empty)
-            || facts["request"]["authorization"]["authorization_lease"]["lease_id"].as_str().is_none_or(str::is_empty)
-            || facts["authorization_events"].as_array().is_none_or(Vec::is_empty) {
-            return Err(ToolError::unknown("original replay transaction lacks matching single-call facts"));
+            || facts["request"]["step_binding"]
+                != serde_json::to_value(binding).map_err(|e| ToolError::unknown(e.to_string()))?
+            || facts["request"]["authorization"]["request_id"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            || facts["request"]["authorization"]["authorization_lease"]["lease_id"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            || facts["authorization_events"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+        {
+            return Err(ToolError::unknown(
+                "original replay transaction lacks matching single-call facts",
+            ));
         }
         let mut admitted_request = facts["request"].clone();
-        admitted_request.as_object_mut().ok_or_else(|| ToolError::unknown("original replay request invalid"))?.remove("authorization");
-        let references = facts["authorization_events"].as_array().ok_or_else(|| ToolError::unknown("original replay evidence missing"))?;
+        admitted_request
+            .as_object_mut()
+            .ok_or_else(|| ToolError::unknown("original replay request invalid"))?
+            .remove("authorization");
+        let references = facts["authorization_events"]
+            .as_array()
+            .ok_or_else(|| ToolError::unknown("original replay evidence missing"))?;
         let mut assessed = 0usize;
         let mut consumed = 0usize;
         let mut assessment_binding = None;
@@ -1589,57 +2252,116 @@ impl OwnedRootActionIssuer {
         let mut consume_coord = None;
         let mut call_authorizations = Vec::new();
         for reference in references {
-            let source = reference["stream_id"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| ToolError::unknown("original replay evidence stream missing"))?;
-            let sequence = reference["sequence"].as_u64().filter(|n| *n > 0).ok_or_else(|| ToolError::unknown("original replay evidence sequence missing"))?;
-            let records = store.list_stream_before(source, sequence, 1, 1024 * 1024).map_err(|e| ToolError::unknown(e.to_string()))?;
-            let evidence = records.first().filter(|e| e.sequence == sequence
-                && reference["event_id"].as_str() == Some(e.event_id.as_str())
-                && reference["transaction_id"].as_str() == Some(e.transaction_id.as_str())
-                && reference["transaction_index"].as_u64() == Some(u64::from(e.transaction_index))
-                && reference["commit_cursor"].as_u64() == Some(e.commit_cursor))
+            let source = reference["stream_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ToolError::unknown("original replay evidence stream missing"))?;
+            let sequence = reference["sequence"]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| ToolError::unknown("original replay evidence sequence missing"))?;
+            let records = store
+                .list_stream_before(source, sequence, 1, 1024 * 1024)
+                .map_err(|e| ToolError::unknown(e.to_string()))?;
+            let evidence = records
+                .first()
+                .filter(|e| {
+                    e.sequence == sequence
+                        && reference["event_id"].as_str() == Some(e.event_id.as_str())
+                        && reference["transaction_id"].as_str() == Some(e.transaction_id.as_str())
+                        && reference["transaction_index"].as_u64()
+                            == Some(u64::from(e.transaction_index))
+                        && reference["commit_cursor"].as_u64() == Some(e.commit_cursor)
+                })
                 .ok_or_else(|| ToolError::unknown("original replay evidence mismatch"))?;
-            let fence = store.transaction_stream_revision_exact(&event.transaction_id, source)
+            let fence = store
+                .transaction_stream_revision_exact(&event.transaction_id, source)
                 .map_err(|e| ToolError::unknown(e.to_string()))?
-                .ok_or_else(|| ToolError::unknown("original replay action source fence unavailable"))?;
-            if fence.expected_revision < sequence || fence.expected_revision != fence.committed_revision {
-                return Err(ToolError::unknown("original replay action source fence mismatch"));
+                .ok_or_else(|| {
+                    ToolError::unknown("original replay action source fence unavailable")
+                })?;
+            if fence.expected_revision < sequence
+                || fence.expected_revision != fence.committed_revision
+            {
+                return Err(ToolError::unknown(
+                    "original replay action source fence mismatch",
+                ));
             }
-            let source_receipt = store.original_transaction_receipt(&evidence.transaction_id).map_err(|e| ToolError::unknown(e.to_string()))?
-                .ok_or_else(|| ToolError::unknown("original replay evidence receipt unavailable"))?;
-            if source_receipt.transaction_id != evidence.transaction_id || source_receipt.commit_cursor != evidence.commit_cursor
-                || source_receipt.event_ids.get(evidence.transaction_index as usize) != Some(&evidence.event_id)
-                || evidence.commit_cursor > event.commit_cursor { return Err(ToolError::unknown("original replay evidence receipt mismatch")); }
-            if evidence.kind == "authorization.capability_assessed" && evidence.actor.as_deref() == Some("conversation_runtime")
+            let source_receipt = store
+                .original_transaction_receipt(&evidence.transaction_id)
+                .map_err(|e| ToolError::unknown(e.to_string()))?
+                .ok_or_else(|| {
+                    ToolError::unknown("original replay evidence receipt unavailable")
+                })?;
+            if source_receipt.transaction_id != evidence.transaction_id
+                || source_receipt.commit_cursor != evidence.commit_cursor
+                || source_receipt
+                    .event_ids
+                    .get(evidence.transaction_index as usize)
+                    != Some(&evidence.event_id)
+                || evidence.commit_cursor > event.commit_cursor
+            {
+                return Err(ToolError::unknown(
+                    "original replay evidence receipt mismatch",
+                ));
+            }
+            if evidence.kind == "authorization.capability_assessed"
+                && evidence.actor.as_deref() == Some("conversation_runtime")
                 && evidence.payload["_call_refusal_binding"]["owner"]["ticket"] == facts["ticket"]
-                && evidence.payload["_call_refusal_binding"]["call_id"].as_str() == Some(call.id.as_str())
-                && evidence.payload["_call_refusal_binding"]["effect_key"].as_str() == Some(effect_key.as_str())
+                && evidence.payload["_call_refusal_binding"]["call_id"].as_str()
+                    == Some(call.id.as_str())
+                && evidence.payload["_call_refusal_binding"]["effect_key"].as_str()
+                    == Some(effect_key.as_str())
                 && evidence.payload["_call_refusal_binding"]["request"] == admitted_request
-                && evidence.payload["_call_refusal_binding"]["request"]["step_binding"] == facts["request"]["step_binding"]
-                && evidence.payload["_call_refusal_binding"]["tool_name"].as_str() == Some(call.name.as_str())
-                && evidence.payload["lease"] == facts["request"]["authorization"]["authorization_lease"] {
-                assessed += 1; assessment_binding = Some(evidence.payload["_call_refusal_binding"].clone());
+                && evidence.payload["_call_refusal_binding"]["request"]["step_binding"]
+                    == facts["request"]["step_binding"]
+                && evidence.payload["_call_refusal_binding"]["tool_name"].as_str()
+                    == Some(call.name.as_str())
+                && evidence.payload["lease"]
+                    == facts["request"]["authorization"]["authorization_lease"]
+            {
+                assessed += 1;
+                assessment_binding = Some(evidence.payload["_call_refusal_binding"].clone());
                 assessment_coord = Some(reference.clone());
             }
-            if evidence.kind == "authorization.lease_transition" && evidence.actor.as_deref() == Some("conversation_runtime")
-                && evidence.status.as_deref() == Some("consumed") {
-                let transition: harness_contract::policy::AuthorizationLeaseTransition = serde_json::from_value(evidence.payload.clone())
-                    .map_err(|e| ToolError::unknown(e.to_string()))?;
-                let authorization: harness_contract::tool::ToolExecutionAuthorization = serde_json::from_value(facts["request"]["authorization"].clone())
-                    .map_err(|e| ToolError::unknown(e.to_string()))?;
+            if evidence.kind == "authorization.lease_transition"
+                && evidence.actor.as_deref() == Some("conversation_runtime")
+                && evidence.status.as_deref() == Some("consumed")
+            {
+                let transition: harness_contract::policy::AuthorizationLeaseTransition =
+                    serde_json::from_value(evidence.payload.clone())
+                        .map_err(|e| ToolError::unknown(e.to_string()))?;
+                let authorization: harness_contract::tool::ToolExecutionAuthorization =
+                    serde_json::from_value(facts["request"]["authorization"].clone())
+                        .map_err(|e| ToolError::unknown(e.to_string()))?;
                 let issued_snapshot_matches = || -> Result<bool, ToolError> {
                     // Issuance hands the original pre-consumption snapshot to the
                     // call. Authenticate that original issuer and its receipt;
                     // do not manufacture a snapshot from a later transition.
-                    let issued = store.list_stream_before(source, 1, 1, 1024 * 1024)
+                    let issued = store
+                        .list_stream_before(source, 1, 1, 1024 * 1024)
                         .map_err(|e| ToolError::unknown(e.to_string()))?;
-                    let Some(issued) = issued.first() else { return Ok(false); };
+                    let Some(issued) = issued.first() else {
+                        return Ok(false);
+                    };
                     if crate::authorization_negotiator::validate_historical_authorization_issuer(
-                        issued, &authorization, evidence.commit_cursor,
-                    ).is_err() { return Ok(false); }
-                    let original: harness_contract::policy::AuthorizationLeaseTransition = serde_json::from_value(issued.payload.clone())
-                        .map_err(|e| ToolError::unknown(e.to_string()))?;
-                    let Some(receipt) = store.original_transaction_receipt(&issued.transaction_id)
-                        .map_err(|e| ToolError::unknown(e.to_string()))? else { return Ok(false); };
+                        issued,
+                        &authorization,
+                        evidence.commit_cursor,
+                    )
+                    .is_err()
+                    {
+                        return Ok(false);
+                    }
+                    let original: harness_contract::policy::AuthorizationLeaseTransition =
+                        serde_json::from_value(issued.payload.clone())
+                            .map_err(|e| ToolError::unknown(e.to_string()))?;
+                    let Some(receipt) = store
+                        .original_transaction_receipt(&issued.transaction_id)
+                        .map_err(|e| ToolError::unknown(e.to_string()))?
+                    else {
+                        return Ok(false);
+                    };
                     Ok(original.lease == authorization.authorization_lease
                         && issued.sequence < evidence.sequence
                         && receipt.transaction_id == issued.transaction_id
@@ -1665,53 +2387,104 @@ impl OwnedRootActionIssuer {
                     consumed += 1; consume_coord = Some(reference.clone());
                 }
             }
-            if evidence.kind == "authorization.call_authorized" && evidence.scope == RuntimeEventScope::Tool
-                && evidence.actor.as_deref() == Some("conversation_runtime") && evidence.status.as_deref() == Some("authorized")
-                && evidence.stream_id == format!("session:{}", activity.session_id) && evidence.schema_version == 1 {
+            if evidence.kind == "authorization.call_authorized"
+                && evidence.scope == RuntimeEventScope::Tool
+                && evidence.actor.as_deref() == Some("conversation_runtime")
+                && evidence.status.as_deref() == Some("authorized")
+                && evidence.stream_id == format!("session:{}", activity.session_id)
+                && evidence.schema_version == 1
+            {
                 call_authorizations.push(evidence.payload.clone());
             }
         }
-        if assessed != 1 || consumed != 1 { return Err(ToolError::unknown("original replay assessment or lease identity ambiguous")); }
+        if assessed != 1 || consumed != 1 {
+            return Err(ToolError::unknown(
+                "original replay assessment or lease identity ambiguous",
+            ));
+        }
         if call.name == harness_contract::agent_action::OBJECTIVE_COMPLETE_REQUEST_TOOL_ID {
-            let matches = call_authorizations.iter().filter(|payload| payload["version"].as_u64() == Some(1)
-                && Some(&payload["binding"]) == assessment_binding.as_ref()
-                && payload["authorization"] == facts["request"]["authorization"]
-                && Some(&payload["assessment"]) == assessment_coord.as_ref()
-                && Some(&payload["consume"]) == consume_coord.as_ref()).count();
-            if matches != 1 { return Err(ToolError::unknown("original completion authorization event unavailable or ambiguous")); }
+            let matches = call_authorizations
+                .iter()
+                .filter(|payload| {
+                    payload["version"].as_u64() == Some(1)
+                        && Some(&payload["binding"]) == assessment_binding.as_ref()
+                        && payload["authorization"] == facts["request"]["authorization"]
+                        && Some(&payload["assessment"]) == assessment_coord.as_ref()
+                        && Some(&payload["consume"]) == consume_coord.as_ref()
+                })
+                .count();
+            if matches != 1 {
+                return Err(ToolError::unknown(
+                    "original completion authorization event unavailable or ambiguous",
+                ));
+            }
         }
         // Historical replay validates immutable Step structure without using
         // today's time or inventing a time at which the call was admitted.
         let snapshot = step.snapshot();
         if snapshot.contract_version != harness_contract::step::STEP_CONTRACT_VERSION
             || binding.origin.origin_step_id != snapshot.identity.step_id
-            || binding.origin.call_id != call.id || binding.origin.catalog_digest != snapshot.catalog_digest
+            || binding.origin.call_id != call.id
+            || binding.origin.catalog_digest != snapshot.catalog_digest
             || !matches!(&binding.origin.source, harness_contract::step::CallSource::Provider { attempt_id }
                 if attempt_id == &snapshot.provider_attempt.attempt_id)
-            || !snapshot.tools.iter().any(|tool| tool.tool_id == call.name
-                && tool.availability != harness_contract::step::CatalogAvailability::Unavailable) {
-            return Err(ToolError::unknown("original replay Step structure mismatch"));
+            || !snapshot.tools.iter().any(|tool| {
+                tool.tool_id == call.name
+                    && tool.availability != harness_contract::step::CatalogAvailability::Unavailable
+            })
+        {
+            return Err(ToolError::unknown(
+                "original replay Step structure mismatch",
+            ));
         }
         let input = effective_value;
-        step.lease().validate_input(&call.name, &input).map_err(|e| ToolError::unknown(e.to_string()))?;
+        step.lease()
+            .validate_input(&call.name, &input)
+            .map_err(|e| ToolError::unknown(e.to_string()))?;
         let identity = &step.snapshot().identity;
-        if identity.step_id.is_empty() || identity.session_id != activity.session_id || identity.turn_id != activity.turn_id
-            || identity.execution_id.as_deref() != Some(ticket.graph_id.as_str()) || identity.run_ref.is_some()
-            || identity.attempt.is_some_and(|value| value != ticket.attempt)
-            || !matches!(&binding.origin.source, harness_contract::step::CallSource::Provider { .. }) {
+        if identity.step_id.is_empty()
+            || identity.session_id != activity.session_id
+            || identity.turn_id != activity.turn_id
+            || identity.execution_id.as_deref() != Some(ticket.graph_id.as_str())
+            || identity.run_ref.is_some()
+            || identity
+                .attempt
+                .is_some_and(|value| value != ticket.attempt)
+            || !matches!(
+                &binding.origin.source,
+                harness_contract::step::CallSource::Provider { .. }
+            )
+        {
             return Err(ToolError::unknown("original replay Step owner mismatch"));
         }
-        let original_request: crate::RuntimeToolExecutionRequest = serde_json::from_value(facts["request"].clone())
-            .map_err(|e| ToolError::unknown(e.to_string()))?;
-        let original_envelope: harness_contract::agent_action::AgentActionEnvelope = serde_json::from_value(event.payload["envelope"].clone())
-            .map_err(|e| ToolError::unknown(e.to_string()))?;
-        if original_envelope.actor.program_id != program_id || event.actor.as_deref() != Some(original_envelope.actor.actor_id.as_str()) {
-            return Err(ToolError::unknown("original replay envelope owner mismatch"));
+        let original_request: crate::RuntimeToolExecutionRequest =
+            serde_json::from_value(facts["request"].clone())
+                .map_err(|e| ToolError::unknown(e.to_string()))?;
+        let original_envelope: harness_contract::agent_action::AgentActionEnvelope =
+            serde_json::from_value(event.payload["envelope"].clone())
+                .map_err(|e| ToolError::unknown(e.to_string()))?;
+        if original_envelope.actor.program_id != program_id
+            || event.actor.as_deref() != Some(original_envelope.actor.actor_id.as_str())
+        {
+            return Err(ToolError::unknown(
+                "original replay envelope owner mismatch",
+            ));
         }
-        let witness = OriginalRootReplayWitness { _owner: self, ticket: ticket.clone(), activity,
-            call_id: call.id.clone(), effect_key, tool: call.name.clone(), input, original_action_event: event,
-            original_action_receipt: receipt, original_request, original_envelope };
-        witness.validate_envelope(&witness.original_envelope, &witness.tool, &witness.input)
+        let witness = OriginalRootReplayWitness {
+            _owner: self,
+            ticket: ticket.clone(),
+            activity,
+            call_id: call.id.clone(),
+            effect_key,
+            tool: call.name.clone(),
+            input,
+            original_action_event: event,
+            original_action_receipt: receipt,
+            original_request,
+            original_envelope,
+        };
+        witness
+            .validate_envelope(&witness.original_envelope, &witness.tool, &witness.input)
             .map_err(ToolError::unknown)?;
         Ok(Some(witness))
     }
@@ -1719,67 +2492,135 @@ impl OwnedRootActionIssuer {
     /// becomes terminal. Only the original turn context and atomic durable
     /// start activity may supply the owner; no request coordinates mint it.
     fn historical_replay_owner_for_ticket(
-        &self, ticket: &crate::execution_core::NodeExecutionTicket,
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
     ) -> Result<(harness_contract::projection::RuntimeActivityBinding, u32), RuntimeError> {
-        let root = self.root_effect_context().ok_or_else(|| RuntimeError::new("original replay turn context unavailable"))?;
-        let store = self.runtime_event_store.as_ref().ok_or_else(|| RuntimeError::new("original replay event store unavailable"))?;
+        let root = self
+            .root_effect_context()
+            .ok_or_else(|| RuntimeError::new("original replay turn context unavailable"))?;
+        let store = self
+            .runtime_event_store
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original replay event store unavailable"))?;
         let graph = crate::execution_core::graph::validate_node_ticket_start(store, ticket, None)
             .map_err(|e| RuntimeError::new(e.to_string()))?;
-        let previous = graph.revision.checked_sub(1).ok_or_else(|| RuntimeError::new("original replay start revision invalid"))?;
-        let starts = store.list_stream_after(&ticket.graph_id, previous, graph.revision, 1, 4 * 1024 * 1024)
+        let previous = graph
+            .revision
+            .checked_sub(1)
+            .ok_or_else(|| RuntimeError::new("original replay start revision invalid"))?;
+        let starts = store
+            .list_stream_after(
+                &ticket.graph_id,
+                previous,
+                graph.revision,
+                1,
+                4 * 1024 * 1024,
+            )
             .map_err(RuntimeError::new)?;
-        let start = starts.first().filter(|event| event.sequence == graph.revision)
+        let start = starts
+            .first()
+            .filter(|event| event.sequence == graph.revision)
             .ok_or_else(|| RuntimeError::new("original replay graph start missing"))?;
         let node_stream = format!("{}:node:{}", ticket.graph_id, ticket.node_id);
-        let head = store.stream_revision(&node_stream).map_err(|e| RuntimeError::new(e.to_string()))?;
+        let head = store
+            .stream_revision(&node_stream)
+            .map_err(|e| RuntimeError::new(e.to_string()))?;
         let mut after = 0u64;
         let mut matched = None;
         let mut scanned = 0usize;
         while after < head {
-            let page = store.list_stream_after(&node_stream, after, head, 100, 4 * 1024 * 1024).map_err(RuntimeError::new)?;
-            if page.is_empty() { return Err(RuntimeError::new("original replay node history gap")); }
+            let page = store
+                .list_stream_after(&node_stream, after, head, 100, 4 * 1024 * 1024)
+                .map_err(RuntimeError::new)?;
+            if page.is_empty() {
+                return Err(RuntimeError::new("original replay node history gap"));
+            }
             for event in page {
-                if event.sequence != after.checked_add(1).ok_or_else(|| RuntimeError::new("original replay node sequence overflow"))? {
-                    return Err(RuntimeError::new("original replay node history discontinuity"));
+                if event.sequence
+                    != after.checked_add(1).ok_or_else(|| {
+                        RuntimeError::new("original replay node sequence overflow")
+                    })?
+                {
+                    return Err(RuntimeError::new(
+                        "original replay node history discontinuity",
+                    ));
                 }
                 after = event.sequence;
                 scanned += 1;
-                if scanned > 4096 { return Err(RuntimeError::new("original replay node history budget exceeded")); }
-                if event.transaction_id == start.transaction_id && event.commit_cursor == start.commit_cursor
-                    && event.kind == "execution_node.transitioned" && event.actor.as_deref() == Some("execution_commit_service")
-                    && event.scope == RuntimeEventScope::ExecutionNode && event.status.as_deref() == Some("running")
-                    && event.payload["to"] == "running" && event.payload["graph_revision"].as_u64() == Some(graph.revision) {
-                    if event.activity_binding().is_none() { return Err(RuntimeError::new("original replay node activity missing")); }
-                    if matched.replace(event).is_some() { return Err(RuntimeError::new("original replay node activity ambiguous")); }
+                if scanned > 4096 {
+                    return Err(RuntimeError::new(
+                        "original replay node history budget exceeded",
+                    ));
+                }
+                if event.transaction_id == start.transaction_id
+                    && event.commit_cursor == start.commit_cursor
+                    && event.kind == "execution_node.transitioned"
+                    && event.actor.as_deref() == Some("execution_commit_service")
+                    && event.scope == RuntimeEventScope::ExecutionNode
+                    && event.status.as_deref() == Some("running")
+                    && event.payload["to"] == "running"
+                    && event.payload["graph_revision"].as_u64() == Some(graph.revision)
+                {
+                    if event.activity_binding().is_none() {
+                        return Err(RuntimeError::new("original replay node activity missing"));
+                    }
+                    if matched.replace(event).is_some() {
+                        return Err(RuntimeError::new("original replay node activity ambiguous"));
+                    }
                 }
             }
         }
-        let original = matched.ok_or_else(|| RuntimeError::new("original replay atomic node activity unavailable"))?;
-        let receipt = store.original_transaction_receipt(&start.transaction_id).map_err(|e| RuntimeError::new(e.to_string()))?
+        let original = matched
+            .ok_or_else(|| RuntimeError::new("original replay atomic node activity unavailable"))?;
+        let receipt = store
+            .original_transaction_receipt(&start.transaction_id)
+            .map_err(|e| RuntimeError::new(e.to_string()))?
             .ok_or_else(|| RuntimeError::new("original replay start receipt unavailable"))?;
-        if receipt.transaction_id != start.transaction_id || receipt.commit_cursor != start.commit_cursor
+        if receipt.transaction_id != start.transaction_id
+            || receipt.commit_cursor != start.commit_cursor
             || receipt.event_ids.get(start.transaction_index as usize) != Some(&start.event_id)
-            || receipt.event_ids.get(original.transaction_index as usize) != Some(&original.event_id) {
+            || receipt.event_ids.get(original.transaction_index as usize)
+                != Some(&original.event_id)
+        {
             return Err(RuntimeError::new("original replay start receipt mismatch"));
         }
-        let owner = original.activity_binding().ok_or_else(|| RuntimeError::new("original replay node owner missing"))?;
+        let owner = original
+            .activity_binding()
+            .ok_or_else(|| RuntimeError::new("original replay node owner missing"))?;
         let (owner, attempt) = authenticated_root_effect_owner(&root, owner, &graph)?;
         if attempt != ticket.attempt || owner.node_id.as_deref() != Some(ticket.node_id.as_str()) {
-            return Err(RuntimeError::new("original replay activity differs from ticket"));
+            return Err(RuntimeError::new(
+                "original replay activity differs from ticket",
+            ));
         }
         Ok((owner, attempt))
     }
 
     fn root_effect_context(&self) -> Option<crate::CowdExecutionContext> {
         let bus = self.cowd_bus.as_ref()?;
-        if bus.current_activity_binding().is_some_and(|binding| binding.agent_run_id.is_some()) { return None; }
+        if bus
+            .current_activity_binding()
+            .is_some_and(|binding| binding.agent_run_id.is_some())
+        {
+            return None;
+        }
         bus.current_execution_context()
     }
     pub(crate) async fn verify_live(&self) -> Result<(), ToolError> {
-        if self.cancellation.is_cancelled() { return Err(ToolError::new("original turn cancelled")); }
-        let fence = self.fence.as_ref().ok_or_else(|| ToolError::new("original Session fence unavailable"))?;
-        fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(ToolError::new)?;
-        if self.cancellation.is_cancelled() { return Err(ToolError::new("original turn cancelled")); }
+        if self.cancellation.is_cancelled() {
+            return Err(ToolError::new("original turn cancelled"));
+        }
+        let fence = self
+            .fence
+            .as_ref()
+            .ok_or_else(|| ToolError::new("original Session fence unavailable"))?;
+        fence
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await
+            .map_err(ToolError::new)?;
+        if self.cancellation.is_cancelled() {
+            return Err(ToolError::new("original turn cancelled"));
+        }
         Ok(())
     }
     fn root_effect_owner_for_ticket(
@@ -1896,108 +2737,239 @@ impl OwnedRootActionIssuer {
         capture: &crate::conversation::turn_engine::OriginalSingleProducerCapture,
         invoke: F,
     ) -> Result<Out, ToolError>
-    where F: FnOnce(crate::agentic::action_invocation::VerifiedActionInvocation) -> Fut,
-          Fut: std::future::Future<Output = Out> {
-        if !matches!(admission, crate::execution_core::graph::ToolEffectState::Fresh | crate::execution_core::graph::ToolEffectState::NotRequired) {
+    where
+        F: FnOnce(crate::agentic::action_invocation::VerifiedActionInvocation) -> Fut,
+        Fut: std::future::Future<Output = Out>,
+    {
+        if !matches!(
+            admission,
+            crate::execution_core::graph::ToolEffectState::Fresh
+                | crate::execution_core::graph::ToolEffectState::NotRequired
+        ) {
             return Err(ToolError::new("root action has no fresh admitted effect"));
         }
-        let (activity, attempt) = self.root_effect_owner_for_ticket(ticket)
+        let (activity, attempt) = self
+            .root_effect_owner_for_ticket(ticket)
             .map_err(|error| ToolError::new(error.to_string()))?;
-        if ticket.graph_id.is_empty() || ticket.node_id.is_empty() || ticket.idempotency_key.is_empty()
-            || attempt != ticket.attempt || request.session_id.as_deref() != Some(activity.session_id.as_str())
-            || activity.turn_id.is_empty() || request.tool_use_id.is_empty() || request.idempotency_key.is_empty()
-            || request.policy_revision == 0 {
-            return Err(ToolError::new("root action original ticket or call identity missing"));
+        if ticket.graph_id.is_empty()
+            || ticket.node_id.is_empty()
+            || ticket.idempotency_key.is_empty()
+            || attempt != ticket.attempt
+            || request.session_id.as_deref() != Some(activity.session_id.as_str())
+            || activity.turn_id.is_empty()
+            || request.tool_use_id.is_empty()
+            || request.idempotency_key.is_empty()
+            || request.policy_revision == 0
+        {
+            return Err(ToolError::new(
+                "root action original ticket or call identity missing",
+            ));
         }
         if let Some(parent) = request.parent_execution.as_ref() {
-            if parent.execution_id != ticket.graph_id || parent.node_id != ticket.node_id
-                || request.parent_execution_attempt != Some(ticket.attempt) {
-                return Err(ToolError::new("root action request parent differs from original ticket"));
+            if parent.execution_id != ticket.graph_id
+                || parent.node_id != ticket.node_id
+                || request.parent_execution_attempt != Some(ticket.attempt)
+            {
+                return Err(ToolError::new(
+                    "root action request parent differs from original ticket",
+                ));
             }
         } else if request.parent_execution_attempt.is_some() {
             return Err(ToolError::new("root action attempt has no parent"));
         }
         let read_ref_target = capture.read_ref_target().map_err(ToolError::unknown)?;
         if request.tool_name != "agent_action_batch"
-            && !(request.tool_name == "read_ref" && read_ref_target.as_ref().is_some_and(|target|
-                target.ticket == *ticket && target.effect.effect_kind == harness_contract::tool::ToolEffectKind::Read
-                    && !target.effect.uses_network && !target.effect.spawns_process && !target.effect.scopes.is_empty()
-                    && target.effect.scopes.iter().all(|scope| scope.resource == harness_contract::policy::PermissionResource::Tool
-                        && scope.operation == harness_contract::policy::PermissionOperation::Read)))
-            && !harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str()) {
+            && !(request.tool_name == "read_ref"
+                && read_ref_target.as_ref().is_some_and(|target| {
+                    target.ticket == *ticket
+                        && target.effect.effect_kind == harness_contract::tool::ToolEffectKind::Read
+                        && !target.effect.uses_network
+                        && !target.effect.spawns_process
+                        && !target.effect.scopes.is_empty()
+                        && target.effect.scopes.iter().all(|scope| {
+                            scope.resource == harness_contract::policy::PermissionResource::Tool
+                                && scope.operation
+                                    == harness_contract::policy::PermissionOperation::Read
+                        })
+                }))
+            && !harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                .contains(&request.tool_name.as_str())
+        {
             return Err(ToolError::new("root action tool not recognized"));
         }
-        let decision = request.execution_decision.as_ref().ok_or_else(|| ToolError::new("unknown: original root decision unavailable"))?;
+        let decision = request
+            .execution_decision
+            .as_ref()
+            .ok_or_else(|| ToolError::new("unknown: original root decision unavailable"))?;
         if decision.session_ref.as_deref() != Some(activity.session_id.as_str())
             || decision.turn_ref.as_deref() != Some(activity.turn_id.as_str())
             || decision.execution_graph_ref.as_deref() != Some(ticket.graph_id.as_str())
-            || decision.lease.lease_id.is_empty() {
-            return Err(ToolError::new("unknown: original root decision owner mismatch"));
+            || decision.lease.lease_id.is_empty()
+        {
+            return Err(ToolError::new(
+                "unknown: original root decision owner mismatch",
+            ));
         }
-        let binding = request.step_binding.as_ref().ok_or_else(|| ToolError::new("root action Step missing"))?;
+        let binding = request
+            .step_binding
+            .as_ref()
+            .ok_or_else(|| ToolError::new("root action Step missing"))?;
         if binding.effect_idempotency_key() != request.idempotency_key {
             return Err(ToolError::new("root action effect key mismatch"));
         }
-        let lease = self.tool_lease.clone().ok_or_else(|| ToolError::new("root action lease missing"))?;
-        let step = binding.resolve(Some(lease)).map_err(|error| ToolError::new(error.to_string()))?;
-        let input = step.validate_call(&binding.origin, &activity.session_id, &request.tool_use_id,
-            &request.tool_name, &request.input, chrono::Utc::now().timestamp_millis())
+        let lease = self
+            .tool_lease
+            .clone()
+            .ok_or_else(|| ToolError::new("root action lease missing"))?;
+        let step = binding
+            .resolve(Some(lease))
+            .map_err(|error| ToolError::new(error.to_string()))?;
+        let input = step
+            .validate_call(
+                &binding.origin,
+                &activity.session_id,
+                &request.tool_use_id,
+                &request.tool_name,
+                &request.input,
+                chrono::Utc::now().timestamp_millis(),
+            )
             .map_err(|error| ToolError::new(error.to_string()))?;
         let identity = &step.snapshot().identity;
-        if identity.step_id.is_empty() || identity.session_id != activity.session_id || identity.turn_id != activity.turn_id
-            || identity.execution_id.as_deref() != Some(ticket.graph_id.as_str()) || identity.run_ref.is_some()
-            || identity.attempt.is_some_and(|value| value != ticket.attempt)
-            || !matches!(&binding.origin.source, harness_contract::step::CallSource::Provider { .. }) {
+        if identity.step_id.is_empty()
+            || identity.session_id != activity.session_id
+            || identity.turn_id != activity.turn_id
+            || identity.execution_id.as_deref() != Some(ticket.graph_id.as_str())
+            || identity.run_ref.is_some()
+            || identity
+                .attempt
+                .is_some_and(|value| value != ticket.attempt)
+            || !matches!(
+                &binding.origin.source,
+                harness_contract::step::CallSource::Provider { .. }
+            )
+        {
             return Err(ToolError::new("root action Step owner mismatch"));
         }
-        let recomputed = crate::bound_tool_batch::admitted_effect_scope(request, descriptor, Some(step.lease().clone()), &locked.resolver)?;
-        if recomputed != locked.scope { return Err(ToolError::new("root action admitted effect scope mismatch")); }
-        let auth = request.authorization.as_ref().ok_or_else(|| ToolError::new("unknown: original signed root authorization missing"))?;
-        let policy = self.permission_policy.execution_policy_control().snapshot();
-        let principal = if self.memory_agent_id != "primary" { format!("agent:{}", self.memory_agent_id) } else { format!("session:{}", self.session_id.as_str()) };
-        let compiled = request.compiled_invocation.as_ref().ok_or_else(|| ToolError::new("unknown: original compiled root call missing"))?;
-        if self.session_id.as_str() != activity.session_id || policy.revision != request.policy_revision
-            || auth.policy_revision != policy.revision || policy.sandbox_posture != request.sandbox_posture
-            || step.snapshot().related_revisions.get("policy") != Some(&request.policy_revision.to_string())
-            || !self.permission_policy.active_mode().permits(descriptor.required_permission)
-            || !self.permission_policy.active_mode().permits(auth.authorization_lease.ceiling)
-            || auth.authorization_lease.principal_id != principal
-            || compiled.effect != *descriptor || compiled.intent.normalized_input != input
-            || compiled.intent.tool_name != request.tool_name || compiled.invocation_id != request.tool_use_id
-            || compiled.origin.as_ref() != Some(&binding.origin) {
-            return Err(ToolError::new("unknown: original root authorization/policy owner mismatch"));
+        let recomputed = crate::bound_tool_batch::admitted_effect_scope(
+            request,
+            descriptor,
+            Some(step.lease().clone()),
+            &locked.resolver,
+        )?;
+        if recomputed != locked.scope {
+            return Err(ToolError::new("root action admitted effect scope mismatch"));
         }
-        step.lease().validate_authorization(auth, &request.tool_name, &input).map_err(|error| ToolError::new(error.to_string()))?;
+        let auth = request
+            .authorization
+            .as_ref()
+            .ok_or_else(|| ToolError::new("unknown: original signed root authorization missing"))?;
+        let policy = self.permission_policy.execution_policy_control().snapshot();
+        let principal = if self.memory_agent_id != "primary" {
+            format!("agent:{}", self.memory_agent_id)
+        } else {
+            format!("session:{}", self.session_id.as_str())
+        };
+        let compiled = request
+            .compiled_invocation
+            .as_ref()
+            .ok_or_else(|| ToolError::new("unknown: original compiled root call missing"))?;
+        if self.session_id.as_str() != activity.session_id
+            || policy.revision != request.policy_revision
+            || auth.policy_revision != policy.revision
+            || policy.sandbox_posture != request.sandbox_posture
+            || step.snapshot().related_revisions.get("policy")
+                != Some(&request.policy_revision.to_string())
+            || !self
+                .permission_policy
+                .active_mode()
+                .permits(descriptor.required_permission)
+            || !self
+                .permission_policy
+                .active_mode()
+                .permits(auth.authorization_lease.ceiling)
+            || auth.authorization_lease.principal_id != principal
+            || compiled.effect != *descriptor
+            || compiled.intent.normalized_input != input
+            || compiled.intent.tool_name != request.tool_name
+            || compiled.invocation_id != request.tool_use_id
+            || compiled.origin.as_ref() != Some(&binding.origin)
+        {
+            return Err(ToolError::new(
+                "unknown: original root authorization/policy owner mismatch",
+            ));
+        }
+        step.lease()
+            .validate_authorization(auth, &request.tool_name, &input)
+            .map_err(|error| ToolError::new(error.to_string()))?;
         let producer_events = capture.events();
-        let producer_owner = capture.owner().ok_or_else(|| ToolError::unknown("original single-call producer owner missing"))?;
-        let auth = request.authorization.as_ref().ok_or_else(|| ToolError::new("original action authorization missing"))?;
-        let assessments: Vec<_> = producer_events.iter().filter(|event| event.kind == "authorization.capability_assessed"
-            && event.payload["_call_refusal_binding"]["call_id"].as_str() == Some(request.tool_use_id.as_str())
-            && event.payload["lease"]["lease_id"].as_str() == Some(auth.authorization_lease.lease_id.as_str())).collect();
-        let consumptions: Vec<_> = producer_events.iter().filter(|event| event.kind == "authorization.lease_transition"
-            && event.payload["lease"]["lease_id"].as_str() == Some(auth.authorization_lease.lease_id.as_str())
-            && event.payload["idempotency_key"].as_str() == Some(auth.request_id.as_str())
-            && event.status.as_deref() == Some("consumed")).collect();
+        let producer_owner = capture
+            .owner()
+            .ok_or_else(|| ToolError::unknown("original single-call producer owner missing"))?;
+        let auth = request
+            .authorization
+            .as_ref()
+            .ok_or_else(|| ToolError::new("original action authorization missing"))?;
+        let assessments: Vec<_> = producer_events
+            .iter()
+            .filter(|event| {
+                event.kind == "authorization.capability_assessed"
+                    && event.payload["_call_refusal_binding"]["call_id"].as_str()
+                        == Some(request.tool_use_id.as_str())
+                    && event.payload["lease"]["lease_id"].as_str()
+                        == Some(auth.authorization_lease.lease_id.as_str())
+            })
+            .collect();
+        let consumptions: Vec<_> = producer_events
+            .iter()
+            .filter(|event| {
+                event.kind == "authorization.lease_transition"
+                    && event.payload["lease"]["lease_id"].as_str()
+                        == Some(auth.authorization_lease.lease_id.as_str())
+                    && event.payload["idempotency_key"].as_str() == Some(auth.request_id.as_str())
+                    && event.status.as_deref() == Some("consumed")
+            })
+            .collect();
         if assessments.len() != 1 || consumptions.len() != 1 {
-            return Err(ToolError::unknown("original single-call assessment or lease-consumption event unavailable"));
+            return Err(ToolError::unknown(
+                "original single-call assessment or lease-consumption event unavailable",
+            ));
         }
         if request.tool_name == harness_contract::agent_action::OBJECTIVE_COMPLETE_REQUEST_TOOL_ID {
-            let coord = |event: &crate::DurableRuntimeEvent| serde_json::json!({
-                "stream_id":event.stream_id, "sequence":event.sequence, "event_id":event.event_id,
-                "transaction_id":event.transaction_id, "transaction_index":event.transaction_index, "commit_cursor":event.commit_cursor,
-            });
-            let matching = producer_events.iter().filter(|event| event.kind == "authorization.call_authorized"
-                && event.scope == RuntimeEventScope::Tool && event.actor.as_deref() == Some("conversation_runtime")
-                && event.status.as_deref() == Some("authorized") && event.stream_id == format!("session:{}", activity.session_id)
-                && event.payload["version"].as_u64() == Some(1)
-                && event.payload["binding"] == assessments[0].payload["_call_refusal_binding"]
-                && event.payload["authorization"] == serde_json::to_value(auth).unwrap_or(serde_json::Value::Null)
-                && event.payload["assessment"] == coord(assessments[0])
-                && event.payload["consume"] == coord(consumptions[0])).count();
-            if matching != 1 { return Err(ToolError::unknown("original completion call authorization event unavailable")); }
+            let coord = |event: &crate::DurableRuntimeEvent| {
+                serde_json::json!({
+                    "stream_id":event.stream_id, "sequence":event.sequence, "event_id":event.event_id,
+                    "transaction_id":event.transaction_id, "transaction_index":event.transaction_index, "commit_cursor":event.commit_cursor,
+                })
+            };
+            let matching = producer_events
+                .iter()
+                .filter(|event| {
+                    event.kind == "authorization.call_authorized"
+                        && event.scope == RuntimeEventScope::Tool
+                        && event.actor.as_deref() == Some("conversation_runtime")
+                        && event.status.as_deref() == Some("authorized")
+                        && event.stream_id == format!("session:{}", activity.session_id)
+                        && event.payload["version"].as_u64() == Some(1)
+                        && event.payload["binding"]
+                            == assessments[0].payload["_call_refusal_binding"]
+                        && event.payload["authorization"]
+                            == serde_json::to_value(auth).unwrap_or(serde_json::Value::Null)
+                        && event.payload["assessment"] == coord(assessments[0])
+                        && event.payload["consume"] == coord(consumptions[0])
+                })
+                .count();
+            if matching != 1 {
+                return Err(ToolError::unknown(
+                    "original completion call authorization event unavailable",
+                ));
+            }
         }
-        let context = capture.permission_context().ok_or_else(|| ToolError::unknown("original single-call permission context missing"))?;
-        let original_decision = capture.original_decision().ok_or_else(|| ToolError::unknown("original single-call decision missing"))?;
+        let context = capture
+            .permission_context()
+            .ok_or_else(|| ToolError::unknown("original single-call permission context missing"))?;
+        let original_decision = capture
+            .original_decision()
+            .ok_or_else(|| ToolError::unknown("original single-call decision missing"))?;
         if request.execution_decision.as_ref() != Some(&original_decision) {
             return Err(ToolError::new("original single-call decision changed"));
         }
@@ -2009,27 +2981,42 @@ impl OwnedRootActionIssuer {
             single_original_decision: Some(original_decision),
             read_ref_target,
             shared_policy_owner: Some(producer_owner),
-            ticket: ticket.clone(), request: request.clone(), activity, scope: recomputed, lease: step.lease().clone(),
-            step_id: identity.step_id.clone(), call_id: request.tool_use_id.clone(),
-            effect_key: request.idempotency_key.clone(), outer_tool: request.tool_name.clone(), outer_input: input,
+            ticket: ticket.clone(),
+            request: request.clone(),
+            activity,
+            scope: recomputed,
+            lease: step.lease().clone(),
+            step_id: identity.step_id.clone(),
+            call_id: request.tool_use_id.clone(),
+            effect_key: request.idempotency_key.clone(),
+            outer_tool: request.tool_name.clone(),
+            outer_input: input,
         };
-        crate::agentic::action_invocation::with_verified_root_owner(proof, invoke).await.map_err(ToolError::new)
+        crate::agentic::action_invocation::with_verified_root_owner(proof, invoke)
+            .await
+            .map_err(ToolError::new)
     }
-
 }
 impl<C, T> ConversationRuntime<C, T>
 where
     C: ApiClient,
     T: ToolExecutor,
 {
-    pub(crate) fn owned_root_action_issuer(&self, shared_policy_owner: Arc<crate::conversation::SharedPolicyOwner>) -> OwnedRootActionIssuer {
+    pub(crate) fn owned_root_action_issuer(
+        &self,
+        shared_policy_owner: Arc<crate::conversation::SharedPolicyOwner>,
+    ) -> OwnedRootActionIssuer {
         OwnedRootActionIssuer {
             shared_policy_owner,
-            cowd_bus: self.cowd_bus.clone(), runtime_event_store: self.runtime_event_store.clone(),
+            cowd_bus: self.cowd_bus.clone(),
+            runtime_event_store: self.runtime_event_store.clone(),
             artifact_store: self.artifact_store.clone(),
-            permission_policy: self.permission_policy.clone(), memory_agent_id: self.memory_agent_id.clone(),
-            session_id: self.session_id().to_owned(), tool_lease: self.tool_executor.pin_step_catalog(),
-            fence: self.session_execution_fence.clone(), cancellation: self.cancellation_token(),
+            permission_policy: self.permission_policy.clone(),
+            memory_agent_id: self.memory_agent_id.clone(),
+            session_id: self.session_id().to_owned(),
+            tool_lease: self.tool_executor.pin_step_catalog(),
+            fence: self.session_execution_fence.clone(),
+            cancellation: self.cancellation_token(),
         }
     }
 
@@ -2251,13 +3238,8 @@ where
     where
         C: Sync,
     {
-        self.execute_tool_batch_step_with_replays(
-            calls,
-            prompter,
-            iteration,
-            &BTreeMap::new(),
-        )
-        .await
+        self.execute_tool_batch_step_with_replays(calls, prompter, iteration, &BTreeMap::new())
+            .await
     }
 
     pub(crate) async fn execute_tool_batch_step_with_replays(
@@ -2338,18 +3320,34 @@ where
                 let issuer = self.owned_root_action_issuer(Arc::new(self.shared_policy_owner()));
                 for call in calls {
                     if replays.contains_key(&call.id)
-                        || !harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&call.name.as_str()) { continue; }
-                    match crate::host::pregrant_original_action_receipt(&issuer, services, ticket, call) {
-                        Ok(crate::host::OriginalActionReceiptState::Complete(replay)) => { original_replays.insert(call.id.clone(), replay); }
-                        Ok(crate::host::OriginalActionReceiptState::Unobserved) => {},
-                        Ok(crate::host::OriginalActionReceiptState::CommittedPartial(partial, original)) => {
+                        || !harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                            .contains(&call.name.as_str())
+                    {
+                        continue;
+                    }
+                    match crate::host::pregrant_original_action_receipt(
+                        &issuer, services, ticket, call,
+                    ) {
+                        Ok(crate::host::OriginalActionReceiptState::Complete(replay)) => {
+                            original_replays.insert(call.id.clone(), replay);
+                        }
+                        Ok(crate::host::OriginalActionReceiptState::Unobserved) => {}
+                        Ok(crate::host::OriginalActionReceiptState::CommittedPartial(
+                            partial,
+                            original,
+                        )) => {
                             let mut messages = Vec::new();
                             for item in calls {
-                                if item.id == call.id { messages.push(partial.clone()); }
-                                else if let Some(replay) = original_replays.get(&item.id) {
-                                    messages.push(crate::host::tool_outcome_message(replay.outcome.clone()));
+                                if item.id == call.id {
+                                    messages.push(partial.clone());
+                                } else if let Some(replay) = original_replays.get(&item.id) {
+                                    messages.push(crate::host::tool_outcome_message(
+                                        replay.outcome.clone(),
+                                    ));
                                 } else if let Some(receipt) = replays.get(&item.id) {
-                                    messages.push(self.prepare_replayed_tool_result(item, receipt).await?);
+                                    messages.push(
+                                        self.prepare_replayed_tool_result(item, receipt).await?,
+                                    );
                                 }
                             }
                             let unresolved = calls.iter().filter(|item| !original_replays.contains_key(&item.id) && !replays.contains_key(&item.id))
@@ -2357,32 +3355,63 @@ where
                                     call_id: item.id.clone(), detail: "original action committed; Host delivery incomplete".into(),
                                     terminal_detail: "original Gateway postprocessing and effect receipt unobserved".into(), commit_error: None,
                                 }).collect();
-                            return Err(RuntimeError::from_tool_effect_unknown(ToolError::unknown("original action delivery incomplete"))
-                                .with_partial_tool_batch(crate::conversation::PartialToolBatch { member_batches: vec![(call.id.clone(), original)], messages, unresolved }));
-                        },
+                            return Err(RuntimeError::from_tool_effect_unknown(
+                                ToolError::unknown("original action delivery incomplete"),
+                            )
+                            .with_partial_tool_batch(
+                                crate::conversation::PartialToolBatch {
+                                    member_batches: vec![(call.id.clone(), original)],
+                                    messages,
+                                    unresolved,
+                                },
+                            ));
+                        }
                         Err(error) => {
                             let mut messages = Vec::new();
                             for item in calls {
                                 if let Some(replay) = original_replays.get(&item.id) {
-                                    messages.push(crate::host::tool_outcome_message(replay.outcome.clone()));
+                                    messages.push(crate::host::tool_outcome_message(
+                                        replay.outcome.clone(),
+                                    ));
                                 } else if let Some(receipt) = replays.get(&item.id) {
-                                    messages.push(self.prepare_replayed_tool_result(item, receipt).await?);
+                                    messages.push(
+                                        self.prepare_replayed_tool_result(item, receipt).await?,
+                                    );
                                 }
                             }
-                            let unresolved = calls.iter().filter(|item| !original_replays.contains_key(&item.id) && !replays.contains_key(&item.id))
+                            let unresolved = calls
+                                .iter()
+                                .filter(|item| {
+                                    !original_replays.contains_key(&item.id)
+                                        && !replays.contains_key(&item.id)
+                                })
                                 .map(|item| crate::conversation::ToolBatchUnresolved::Unknown {
-                                    call_id: item.id.clone(), detail: error.to_string(),
-                                    terminal_detail: "pre-grant original outcome unresolved".into(), commit_error: None,
-                                }).collect();
-                            return Err(RuntimeError::from_tool_effect_unknown(ToolError::unknown(error.to_string()))
-                                .with_partial_tool_batch(crate::conversation::PartialToolBatch { member_batches: Vec::new(), messages, unresolved }));
-                        },
+                                    call_id: item.id.clone(),
+                                    detail: error.to_string(),
+                                    terminal_detail: "pre-grant original outcome unresolved".into(),
+                                    commit_error: None,
+                                })
+                                .collect();
+                            return Err(RuntimeError::from_tool_effect_unknown(
+                                ToolError::unknown(error.to_string()),
+                            )
+                            .with_partial_tool_batch(
+                                crate::conversation::PartialToolBatch {
+                                    member_batches: Vec::new(),
+                                    messages,
+                                    unresolved,
+                                },
+                            ));
+                        }
                     }
                 }
             }
         }
         if self.cancellation_token.is_cancelled()
-            && calls.iter().any(|call| !original_replays.contains_key(&call.id) && !replays.contains_key(&call.id)) {
+            && calls.iter().any(|call| {
+                !original_replays.contains_key(&call.id) && !replays.contains_key(&call.id)
+            })
+        {
             let mut messages = Vec::new();
             for call in calls {
                 if let Some(replay) = original_replays.get(&call.id) {
@@ -2391,15 +3420,29 @@ where
                     messages.push(self.prepare_replayed_tool_result(call, receipt).await?);
                 }
             }
-            let unresolved = calls.iter().filter(|call| !original_replays.contains_key(&call.id) && !replays.contains_key(&call.id))
+            let unresolved = calls
+                .iter()
+                .filter(|call| {
+                    !original_replays.contains_key(&call.id) && !replays.contains_key(&call.id)
+                })
                 .map(|call| crate::conversation::ToolBatchUnresolved::Unknown {
-                    call_id: call.id.clone(), detail: "turn cancelled before new admission".into(),
-                    terminal_detail: "turn cancelled before new admission".into(), commit_error: None,
-                }).collect();
-            return Err(RuntimeError::from_tool_effect_unknown(ToolError::unknown("turn cancelled before new admission"))
-                .with_partial_tool_batch(crate::conversation::PartialToolBatch { member_batches: Vec::new(), messages, unresolved }));
+                    call_id: call.id.clone(),
+                    detail: "turn cancelled before new admission".into(),
+                    terminal_detail: "turn cancelled before new admission".into(),
+                    commit_error: None,
+                })
+                .collect();
+            return Err(RuntimeError::from_tool_effect_unknown(ToolError::unknown(
+                "turn cancelled before new admission",
+            ))
+            .with_partial_tool_batch(crate::conversation::PartialToolBatch {
+                member_batches: Vec::new(),
+                messages,
+                unresolved,
+            }));
         }
-        if replays.keys()
+        if replays
+            .keys()
             .any(|id| evaluation_scope_rejections.contains_key(id))
         {
             return Err(RuntimeError::new(
@@ -2432,7 +3475,10 @@ where
         // on an unreadable input.
         let mut normalized_inputs = std::collections::BTreeMap::new();
         for call in calls {
-            match self.tool_executor.normalize_turn_tool_input(&call.name, &call.input) {
+            match self
+                .tool_executor
+                .normalize_turn_tool_input(&call.name, &call.input)
+            {
                 Ok(input) => {
                     normalized_inputs.insert(call.id.clone(), input);
                 }
@@ -2440,7 +3486,10 @@ where
                     refused_ids.insert(call.id.clone());
                     refused_before_dispatch.push((
                         call.id.clone(),
-                        format!("turn input normalization refused for `{}`: {error}", call.name),
+                        format!(
+                            "turn input normalization refused for `{}`: {error}",
+                            call.name
+                        ),
                     ));
                 }
             }
@@ -2449,14 +3498,18 @@ where
             if replays.contains_key(&call.id) || original_replays.contains_key(&call.id) {
                 continue;
             }
-            let Some(refusal) =
-                self.blocked_repeated_call(&call.name, &call.id,
-                    normalized_inputs.get(&call.id).unwrap_or(&call.input), iteration)
-            else {
+            let Some(refusal) = self.blocked_repeated_call(
+                &call.name,
+                &call.id,
+                normalized_inputs.get(&call.id).unwrap_or(&call.input),
+                iteration,
+            ) else {
                 continue;
             };
-            self.note_refusal_ignored(&call.name,
-                normalized_inputs.get(&call.id).unwrap_or(&call.input));
+            self.note_refusal_ignored(
+                &call.name,
+                normalized_inputs.get(&call.id).unwrap_or(&call.input),
+            );
             refused_before_dispatch.push((
                 call.id.clone(),
                 "repetition breaker refused before compilation".into(),
@@ -2482,7 +3535,10 @@ where
                 ToolBatchStepResult {
                     orchestrated_search_coverage: Some(BTreeSet::new()),
                     member_batches: Vec::new(),
-                    refused_before_dispatch: refused_before_dispatch.into_iter().map(Into::into).collect(),
+                    refused_before_dispatch: refused_before_dispatch
+                        .into_iter()
+                        .map(Into::into)
+                        .collect(),
                     failed: refusal_messages.len(),
                     messages: refusal_messages,
                     max_concurrency_observed: 0,
@@ -2508,11 +3564,16 @@ where
         let pending = calls
             .iter()
             .filter(|call| !refused_ids.contains(&call.id))
-            .map(|call| (call.id.clone(), call.name.clone(),
-                normalized_inputs
-                    .get(&call.id)
-                    .cloned()
-                    .unwrap_or_else(|| call.input.clone())))
+            .map(|call| {
+                (
+                    call.id.clone(),
+                    call.name.clone(),
+                    normalized_inputs
+                        .get(&call.id)
+                        .cloned()
+                        .unwrap_or_else(|| call.input.clone()),
+                )
+            })
             .collect::<Vec<_>>();
         let original_executor: Arc<dyn crate::ToolExecutor> = self.tool_executor.clone();
         let plan_pin = original_executor.pin_step_catalog().map(Arc::new);
@@ -2523,15 +3584,20 @@ where
             if admission_rejections.contains_key(&request.tool_use_id) {
                 continue;
             }
-            match self
-                .tool_executor
-                .prepare_step_invocations(std::slice::from_ref(request), calls, plan_pin.as_ref(), &original_executor)
-            {
-                Ok(invocations) => for item in invocations {
-                    let item = Arc::new(item);
-                    original_pins.insert(item.invocation().invocation_id.clone(), Arc::clone(&item));
-                    prepared.push(item.invocation().clone());
-                },
+            match self.tool_executor.prepare_step_invocations(
+                std::slice::from_ref(request),
+                calls,
+                plan_pin.as_ref(),
+                &original_executor,
+            ) {
+                Ok(invocations) => {
+                    for item in invocations {
+                        let item = Arc::new(item);
+                        original_pins
+                            .insert(item.invocation().invocation_id.clone(), Arc::clone(&item));
+                        prepared.push(item.invocation().clone());
+                    }
+                }
                 Err(error) => {
                     admission_rejections.insert(
                         request.tool_use_id.clone(),
@@ -2577,7 +3643,12 @@ where
                     } else if let Some(receipt) = replays.get(&call.id) {
                         self.prepare_replayed_tool_result(call, receipt).await?
                     } else {
-                        ConversationMessage::tool_result(call.id.clone(), call.name.clone(), reason.clone(), true)
+                        ConversationMessage::tool_result(
+                            call.id.clone(),
+                            call.name.clone(),
+                            reason.clone(),
+                            true,
+                        )
                     };
                     self.session
                         .write()
@@ -2591,9 +3662,12 @@ where
                 }
                 return Ok((
                     ToolBatchStepResult {
-                    orchestrated_search_coverage: Some(BTreeSet::new()),
-                    member_batches: Vec::new(),
-                        refused_before_dispatch: refused_before_dispatch.into_iter().map(Into::into).collect(),
+                        orchestrated_search_coverage: Some(BTreeSet::new()),
+                        member_batches: Vec::new(),
+                        refused_before_dispatch: refused_before_dispatch
+                            .into_iter()
+                            .map(Into::into)
+                            .collect(),
                         failed: messages.len(),
                         messages,
                         max_concurrency_observed: 0,
@@ -2611,7 +3685,9 @@ where
         }
         let mut preflight_messages = Vec::with_capacity(compilation.rejected.len());
         for rejected in &compilation.rejected {
-            if !replays.contains_key(&rejected.tool_call_id) && !original_replays.contains_key(&rejected.tool_call_id) {
+            if !replays.contains_key(&rejected.tool_call_id)
+                && !original_replays.contains_key(&rejected.tool_call_id)
+            {
                 refused_before_dispatch.push((
                     rejected.tool_call_id.clone(),
                     format!(
@@ -2623,13 +3699,20 @@ where
             let message = if let Some(replay) = original_replays.get(&rejected.tool_call_id) {
                 crate::host::tool_outcome_message(replay.outcome.clone())
             } else if let Some(receipt) = replays.get(&rejected.tool_call_id) {
-                let call = calls.iter().find(|call| call.id == rejected.tool_call_id)
+                let call = calls
+                    .iter()
+                    .find(|call| call.id == rejected.tool_call_id)
                     .ok_or_else(|| RuntimeError::new("replayed rejection has no original call"))?;
                 self.prepare_replayed_tool_result(call, receipt).await?
             } else {
                 ConversationMessage::tool_result(
-                    rejected.tool_call_id.clone(), rejected.tool_name.clone(),
-                    format!("governed tool node rejected before execution: {}", rejected.reason), true,
+                    rejected.tool_call_id.clone(),
+                    rejected.tool_name.clone(),
+                    format!(
+                        "governed tool node rejected before execution: {}",
+                        rejected.reason
+                    ),
+                    true,
                 )
             };
             self.session
@@ -2672,7 +3755,10 @@ where
                 ToolBatchStepResult {
                     orchestrated_search_coverage: Some(BTreeSet::new()),
                     member_batches: Vec::new(),
-                    refused_before_dispatch: refused_before_dispatch.into_iter().map(Into::into).collect(),
+                    refused_before_dispatch: refused_before_dispatch
+                        .into_iter()
+                        .map(Into::into)
+                        .collect(),
                     failed,
                     messages,
                     max_concurrency_observed: 0,
@@ -2690,7 +3776,11 @@ where
         for (call_id, tool_name) in &swallowed {
             if let Some(replay) = original_replays.get(call_id) {
                 let message = crate::host::tool_outcome_message(replay.outcome.clone());
-                self.session.write().await.push_message(message.clone()).map_err(|error| RuntimeError::new(error.to_string()))?;
+                self.session
+                    .write()
+                    .await
+                    .push_message(message.clone())
+                    .map_err(|error| RuntimeError::new(error.to_string()))?;
                 let sequence = self.session_head().await.message_count.wrapping_sub(1);
                 self.record_message_event(&message, sequence);
                 self.remember_tool_trace_from_message(&message);
@@ -2698,10 +3788,17 @@ where
                 continue;
             }
             if let Some(receipt) = replays.get(call_id) {
-                let call = calls.iter().find(|call| call.id == *call_id)
-                    .ok_or_else(|| RuntimeError::new("replayed dropped call has no original identity"))?;
+                let call = calls
+                    .iter()
+                    .find(|call| call.id == *call_id)
+                    .ok_or_else(|| {
+                        RuntimeError::new("replayed dropped call has no original identity")
+                    })?;
                 let message = self.prepare_replayed_tool_result(call, receipt).await?;
-                self.session.write().await.push_message(message.clone())
+                self.session
+                    .write()
+                    .await
+                    .push_message(message.clone())
                     .map_err(|error| RuntimeError::new(error.to_string()))?;
                 let sequence = self.session_head().await.message_count.wrapping_sub(1);
                 self.record_message_event(&message, sequence);
@@ -2759,9 +3856,10 @@ where
             preflight_messages.push(message);
         }
         let mut admission_plan = plan.clone();
-        admission_plan
-            .tasks
-            .retain(|task| !replays.contains_key(&task.tool_call_id) && !original_replays.contains_key(&task.tool_call_id));
+        admission_plan.tasks.retain(|task| {
+            !replays.contains_key(&task.tool_call_id)
+                && !original_replays.contains_key(&task.tool_call_id)
+        });
         // The decision that validates this batch is derived from the batch
         // itself: network access, mutation and parallelism are exactly the
         // properties the strategy engine retargets on, and the provider path
@@ -2785,21 +3883,48 @@ where
         let preflight_refusals = Mutex::new(Vec::new());
         if validation.allowed {
             if !replays.is_empty() {
-                if let (Some(ticket), Some(scope_state), Some(services)) = (ticket, scope_state, scope_services) {
+                if let (Some(ticket), Some(scope_state), Some(services)) =
+                    (ticket, scope_state, scope_services)
+                {
                     let state = scope_state.lock().await;
                     if state.has_evaluation_scope() {
                         let policy = self.permission_policy.execution_policy_control().snapshot();
                         for call in calls.iter().filter(|call| replays.contains_key(&call.id)) {
-                            let task = plan.tasks.iter().find(|task| task.tool_call_id == call.id)
-                                .ok_or_else(|| RuntimeError::new("precompleted scope requires its original compiled call"))?;
+                            let task = plan
+                                .tasks
+                                .iter()
+                                .find(|task| task.tool_call_id == call.id)
+                                .ok_or_else(|| {
+                                    RuntimeError::new(
+                                        "precompleted scope requires its original compiled call",
+                                    )
+                                })?;
                             let parent = self.governed_effect_parent(task, &call.input)?;
-                            let request = self.governed_tool_request(task, &plan.plan_id, plan.revision,
-                                iteration, &call.input, None, policy.sandbox_posture, policy.revision, parent.as_ref())?;
+                            let request = self.governed_tool_request(
+                                task,
+                                &plan.plan_id,
+                                plan.revision,
+                                iteration,
+                                &call.input,
+                                None,
+                                policy.sandbox_posture,
+                                policy.revision,
+                                parent.as_ref(),
+                            )?;
                             let effect = self.prepare_call_effect_evidence(ticket, &request)?;
-                            match state.evaluate_scope_refusal(ticket, &request, services, &effect) {
+                            match state.evaluate_scope_refusal(ticket, &request, services, &effect)
+                            {
                                 Ok(None) => {}
-                                Ok(Some(_)) => return Err(RuntimeError::new("precompleted call exceeds its current evaluation scope")),
-                                Err(error) => return Err(RuntimeError::new(format!("precompleted call scope unresolved: {error}"))),
+                                Ok(Some(_)) => {
+                                    return Err(RuntimeError::new(
+                                        "precompleted call exceeds its current evaluation scope",
+                                    ))
+                                }
+                                Err(error) => {
+                                    return Err(RuntimeError::new(format!(
+                                        "precompleted call scope unresolved: {error}"
+                                    )))
+                                }
                             }
                         }
                     }
@@ -2810,7 +3935,8 @@ where
             for call in calls {
                 if let Some(replay) = original_replays.get(&call.id) {
                     let message = crate::host::tool_outcome_message(replay.outcome.clone());
-                    precompleted.insert(call.id.clone(), self.collect_tool_result_message(message).1);
+                    precompleted
+                        .insert(call.id.clone(), self.collect_tool_result_message(message).1);
                     continue;
                 }
                 if let Some(receipt) = replays.get(&call.id) {
@@ -2849,45 +3975,95 @@ where
             };
             let report = GovernedToolExecutor.execute(&plan, &ticket_context).await;
             {
-                let progress = ticket_context.member_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                for call in calls.iter().filter(|call| call.name.eq_ignore_ascii_case("tool_orchestrate")) {
-                    let keys = report.outcomes.iter().find(|outcome| outcome.task_id == call.id).and_then(|outcome| {
-                        if !matches!(&outcome.terminal, GovernedToolTaskTerminal::Succeeded(_))
-                            || outcome.terminal_commit_error.is_some() || outcome.receipt.is_none() { return None; }
-                        let request = progress.get(&outcome.task_id)?.lock().ok()?.clone()?;
-                        let auth = request.authorization.as_ref()?;
-                        let invocation = request.compiled_invocation.as_ref()?;
-                        // Executor-owned paths need their own original durable receipt.
-                        if self.executor_owns_governed_effect(&request.tool_name, &invocation.effect) { return None; }
-                        crate::host::original_orchestrated_search_coverage(&request, auth, invocation)
-                    });
+                let progress = ticket_context
+                    .member_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for call in calls
+                    .iter()
+                    .filter(|call| call.name.eq_ignore_ascii_case("tool_orchestrate"))
+                {
+                    let keys = report
+                        .outcomes
+                        .iter()
+                        .find(|outcome| outcome.task_id == call.id)
+                        .and_then(|outcome| {
+                            if !matches!(&outcome.terminal, GovernedToolTaskTerminal::Succeeded(_))
+                                || outcome.terminal_commit_error.is_some()
+                                || outcome.receipt.is_none()
+                            {
+                                return None;
+                            }
+                            let request = progress.get(&outcome.task_id)?.lock().ok()?.clone()?;
+                            let auth = request.authorization.as_ref()?;
+                            let invocation = request.compiled_invocation.as_ref()?;
+                            // Executor-owned paths need their own original durable receipt.
+                            if self.executor_owns_governed_effect(
+                                &request.tool_name,
+                                &invocation.effect,
+                            ) {
+                                return None;
+                            }
+                            crate::host::original_orchestrated_search_coverage(
+                                &request, auth, invocation,
+                            )
+                        });
                     match (&mut orchestrated_search_coverage, keys) {
                         (Some(current), Some(keys)) => current.extend(keys),
-                        _ => { orchestrated_search_coverage = None; break; }
+                        _ => {
+                            orchestrated_search_coverage = None;
+                            break;
+                        }
                     }
                 }
             }
             {
-                let progress = ticket_context.member_progress.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let progress = ticket_context
+                    .member_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for call in calls {
-                    if let Some(request) = progress.get(&call.id).and_then(|slot|
-                        slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()) {
-                        if request.tool_name == "tool_orchestrate" { continue; }
-                        let carrier = crate::tool_host::OriginalMemberCallCarrier::from_original_request(request);
-                        let cause = ticket_context.unknown_effects.lock()
+                    if let Some(request) = progress.get(&call.id).and_then(|slot| {
+                        slot.lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get(&call.id).and_then(|error| error.pending_agent_batch().cloned());
-                        if !carrier.outcomes().is_empty() || carrier.original_request().tool_progress.has_original_member_stop() || cause.is_some() {
+                            .clone()
+                    }) {
+                        if request.tool_name == "tool_orchestrate" {
+                            continue;
+                        }
+                        let carrier =
+                            crate::tool_host::OriginalMemberCallCarrier::from_original_request(
+                                request,
+                            );
+                        let cause = ticket_context
+                            .unknown_effects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get(&call.id)
+                            .and_then(|error| error.pending_agent_batch().cloned());
+                        if !carrier.outcomes().is_empty()
+                            || carrier
+                                .original_request()
+                                .tool_progress
+                                .has_original_member_stop()
+                            || cause.is_some()
+                        {
                             let original = crate::PendingAgentBatch::new(
-                                crate::PendingAgentBatchValue::OriginalCall(Arc::new(carrier)));
-                            member_batches.push((call.id.clone(), crate::PendingAgentBatch::with_cause(original, cause)));
+                                crate::PendingAgentBatchValue::OriginalCall(Arc::new(carrier)),
+                            );
+                            member_batches.push((
+                                call.id.clone(),
+                                crate::PendingAgentBatch::with_cause(original, cause),
+                            ));
                         }
                     }
                 }
             }
             max_concurrency_observed = report.max_active;
             parallel_batches = usize::from(report.max_active > 1);
-            let unknown_effects = ticket_context.unknown_effects.into_inner()
+            let unknown_effects = ticket_context
+                .unknown_effects
+                .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut unknown_in_order = Vec::new();
             let mut unresolved = Vec::new();
@@ -2903,19 +4079,38 @@ where
                         GovernedToolTaskTerminal::Cancelled { .. } => "cancelled",
                         GovernedToolTaskTerminal::Panicked { .. } => "panicked",
                     };
-                    let predecessor = match &outcome.terminal { GovernedToolTaskTerminal::Blocked { predecessor_id, .. } => Some(predecessor_id.as_str()), _ => None };
-            crate::execution_core::graph::k05_trace_emit(format!("r622_toolbatch phase=terminal_disposition owner=ticket graph={:?} node={:?} attempt={:?} call={:?} disposition={} predecessor={:?} terminal_receipt={} terminal_commit_error={}",
+                    let predecessor = match &outcome.terminal {
+                        GovernedToolTaskTerminal::Blocked { predecessor_id, .. } => {
+                            Some(predecessor_id.as_str())
+                        }
+                        _ => None,
+                    };
+                    crate::execution_core::graph::k05_trace_emit(format!("r622_toolbatch phase=terminal_disposition owner=ticket graph={:?} node={:?} attempt={:?} call={:?} disposition={} predecessor={:?} terminal_receipt={} terminal_commit_error={}",
                         ticket.map(|t| t.graph_id.chars().take(64).collect::<String>()), ticket.map(|t| t.node_id.chars().take(64).collect::<String>()), ticket.map(|t| t.attempt),
                         outcome.task_id.chars().take(64).collect::<String>(), disposition, predecessor.map(|id| id.chars().take(64).collect::<String>()), outcome.receipt.is_some(), outcome.terminal_commit_error.is_some()));
                 }
-                let terminal_detail = crate::governed_tool_executor::terminal_reason(&outcome.terminal);
-                let Some(TicketToolReceipt { output: (message, _), .. }) = outcome.receipt else {
+                let terminal_detail =
+                    crate::governed_tool_executor::terminal_reason(&outcome.terminal);
+                let Some(TicketToolReceipt {
+                    output: (message, _),
+                    ..
+                }) = outcome.receipt
+                else {
                     if let Some(unknown) = unknown_effects.get(&outcome.task_id) {
                         unknown_in_order.push((outcome.task_id.clone(), unknown.clone()));
-                        unresolved.push(crate::conversation::ToolBatchUnresolved::Unknown { call_id: outcome.task_id.clone(), detail: unknown.to_string(), terminal_detail: terminal_detail.clone(), commit_error: outcome.terminal_commit_error.clone() });
+                        unresolved.push(crate::conversation::ToolBatchUnresolved::Unknown {
+                            call_id: outcome.task_id.clone(),
+                            detail: unknown.to_string(),
+                            terminal_detail: terminal_detail.clone(),
+                            commit_error: outcome.terminal_commit_error.clone(),
+                        });
                         continue;
                     }
-                    unresolved.push(crate::conversation::ToolBatchUnresolved::MissingReceipt { call_id: outcome.task_id.clone(), terminal_detail: terminal_detail.clone(), commit_error: outcome.terminal_commit_error.clone() });
+                    unresolved.push(crate::conversation::ToolBatchUnresolved::MissingReceipt {
+                        call_id: outcome.task_id.clone(),
+                        terminal_detail: terminal_detail.clone(),
+                        commit_error: outcome.terminal_commit_error.clone(),
+                    });
                     continue;
                 };
                 self.remember_tool_trace_from_message(&message);
@@ -2934,16 +4129,23 @@ where
                         }
                     }
                 }
-                let members = unknown_in_order.iter().filter_map(|(call, error)|
-                    error.pending_agent_batch().cloned().map(|pending| (call.clone(), pending)))
+                let members = unknown_in_order
+                    .iter()
+                    .filter_map(|(call, error)| {
+                        error
+                            .pending_agent_batch()
+                            .cloned()
+                            .map(|pending| (call.clone(), pending))
+                    })
                     .collect::<Vec<_>>();
-                let pending = (!members.is_empty()).then(|| crate::PendingAgentBatch::new(
-                    crate::PendingAgentBatchValue::Calls(members),
-                ));
+                let pending = (!members.is_empty()).then(|| {
+                    crate::PendingAgentBatch::new(crate::PendingAgentBatchValue::Calls(members))
+                });
                 let mut errors = unknown_in_order.into_iter();
                 let (first_call, first) = errors.next().expect("unknown list is nonempty");
                 let mut unknown = first.with_unresolved_context(
-                    format!("original unresolved call {first_call}"), pending,
+                    format!("original unresolved call {first_call}"),
+                    pending,
                 );
                 for (call, error) in errors {
                     unknown = unknown.with_unresolved_cause(&format!("call {call}"), error, None);
@@ -2951,17 +4153,32 @@ where
                 // Successful siblings already passed the original consumer;
                 // verify its durable facts before the parent drops its buffer.
                 if let Err(error) = self.verify_completed_sibling_prefix(calls, &messages, None) {
-                    return Err(RuntimeError::from_tool_effect_unknown(unknown.with_unresolved_cause(
-                        "completed sibling retention", ToolError::new(error.to_string()), None,
-                    )).with_partial_tool_batch(crate::conversation::PartialToolBatch { member_batches, messages, unresolved }));
+                    return Err(RuntimeError::from_tool_effect_unknown(
+                        unknown.with_unresolved_cause(
+                            "completed sibling retention",
+                            ToolError::new(error.to_string()),
+                            None,
+                        ),
+                    )
+                    .with_partial_tool_batch(
+                        crate::conversation::PartialToolBatch {
+                            member_batches,
+                            messages,
+                            unresolved,
+                        },
+                    ));
                 }
-                return Err(RuntimeError::from_tool_effect_unknown(unknown).with_partial_tool_batch(
-                    crate::conversation::PartialToolBatch { member_batches, messages, unresolved },
-                ));
+                return Err(RuntimeError::from_tool_effect_unknown(unknown)
+                    .with_partial_tool_batch(crate::conversation::PartialToolBatch {
+                        member_batches,
+                        messages,
+                        unresolved,
+                    }));
             }
             if !unresolved.is_empty() {
-                let details = serde_json::to_string(&unresolved)
-                    .map_err(|error| RuntimeError::new(format!("encode missing durable receipts failed: {error}")))?;
+                let details = serde_json::to_string(&unresolved).map_err(|error| {
+                    RuntimeError::new(format!("encode missing durable receipts failed: {error}"))
+                })?;
                 return Err(RuntimeError::new(format!(
                     "governed tool tasks reached terminal state without durable result receipts: {details}"
                 )));
@@ -2981,7 +4198,12 @@ where
                 } else if let Some(receipt) = replays.get(&call.id) {
                     self.prepare_replayed_tool_result(call, receipt).await?
                 } else {
-                    ConversationMessage::tool_result(call.id.clone(), call.name.clone(), reason.clone(), true)
+                    ConversationMessage::tool_result(
+                        call.id.clone(),
+                        call.name.clone(),
+                        reason.clone(),
+                        true,
+                    )
                 };
                 self.session
                     .write()
@@ -3004,7 +4226,10 @@ where
             ToolBatchStepResult {
                 orchestrated_search_coverage,
                 member_batches,
-                refused_before_dispatch: refused_before_dispatch.into_iter().map(Into::into).collect(),
+                refused_before_dispatch: refused_before_dispatch
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
                 messages,
                 failed,
                 max_concurrency_observed,
@@ -3034,9 +4259,7 @@ where
         max_tool_concurrency_observed: usize,
         parallel_tool_batches: usize,
         terminal_completion: harness_contract::goal::GoalCompletion,
-        obligation_ledger: Option<
-            crate::execution_core::business_conclusion::ObligationLedgerFact,
-        >,
+        obligation_ledger: Option<crate::execution_core::business_conclusion::ObligationLedgerFact>,
         defer_post_turn_memory_maintenance: bool,
         recovered_telemetry: Option<crate::RunModelTelemetry>,
     ) -> Result<TurnSummary, RuntimeError> {
@@ -3054,9 +4277,11 @@ where
         let decision = self
             .active_turn_strategy()
             .map(|state| state.decision)
-            .ok_or_else(|| RuntimeError::new(
-                "turn finalization requires the Host-admitted turn strategy owner",
-            ))?;
+            .ok_or_else(|| {
+                RuntimeError::new(
+                    "turn finalization requires the Host-admitted turn strategy owner",
+                )
+            })?;
         let mut kernel = RuntimeAiKernel::begin_turn_with_execution_decision(
             self.session_id().to_string(),
             user_input.to_string(),
@@ -3246,7 +4471,14 @@ where
         validation: &mut GovernedToolPolicyValidationReport,
         prompter: &crate::permissions::SharedPrompter,
     ) {
-        self.satisfy_tool_strategy_gates_for_call(execution_decision, admission_plan, validation, prompter, None).await;
+        self.satisfy_tool_strategy_gates_for_call(
+            execution_decision,
+            admission_plan,
+            validation,
+            prompter,
+            None,
+        )
+        .await;
     }
 
     pub(crate) async fn satisfy_original_call_strategy_gate(
@@ -3259,21 +4491,43 @@ where
         owner: Option<&(harness_contract::projection::RuntimeActivityBinding, u32)>,
     ) -> Result<(), String> {
         let mut call_plan = admission_plan.clone();
-        call_plan.tasks.retain(|candidate| candidate.tool_call_id == task.tool_call_id);
+        call_plan
+            .tasks
+            .retain(|candidate| candidate.tool_call_id == task.tool_call_id);
         if call_plan.tasks.len() != 1 {
             return Err("checkpoint original call missing or ambiguous".into());
         }
         let mut validation = call_plan.validate_against_execution_decision(decision);
         if validation.allowed && validation.requires_checkpoint {
-            let identity = checkpoint_call_identity(ticket, owner, &admission_plan.plan_id,
-                admission_plan.revision, task)
-                .map_err(|error| format!("checkpoint original call identity: {error}"))?;
-            self.satisfy_tool_strategy_gates_for_call(decision, &call_plan, &mut validation,
-                prompter, Some(&identity)).await;
-            self.record_tool_strategy_validation(&validation, self.session_head().await.message_count);
+            let identity = checkpoint_call_identity(
+                ticket,
+                owner,
+                &admission_plan.plan_id,
+                admission_plan.revision,
+                task,
+            )
+            .map_err(|error| format!("checkpoint original call identity: {error}"))?;
+            self.satisfy_tool_strategy_gates_for_call(
+                decision,
+                &call_plan,
+                &mut validation,
+                prompter,
+                Some(&identity),
+            )
+            .await;
+            self.record_tool_strategy_validation(
+                &validation,
+                self.session_head().await.message_count,
+            );
         }
-        if validation.allowed { Ok(()) }
-        else { Err(format!("tool checkpoint or strategy gate failed: {}", validation.findings.join(", "))) }
+        if validation.allowed {
+            Ok(())
+        } else {
+            Err(format!(
+                "tool checkpoint or strategy gate failed: {}",
+                validation.findings.join(", ")
+            ))
+        }
     }
 
     async fn satisfy_tool_strategy_gates_for_call(
@@ -3294,10 +4548,9 @@ where
         // Evaluation output is already an isolated `.cowd/evaluation/<hash>`
         // lease. A workspace checkpoint cannot add protection there, and the
         // agent's scoped lease has no checkpoint authorization signature.
-        if let Ok(paths) = checkpoint_paths_for_admission(
-            admission_plan,
-            self.tool_executor.pin_step_catalog(),
-        ) {
+        if let Ok(paths) =
+            checkpoint_paths_for_admission(admission_plan, self.tool_executor.pin_step_catalog())
+        {
             if !paths.is_empty()
                 && paths.iter().all(|path| {
                     crate::tool_host::is_bounded_evaluation_output_path(std::path::Path::new(path))
@@ -3329,7 +4582,13 @@ where
         };
         let checkpoint_identity = original_call_id.map_or_else(
             || execution_decision.lease.lease_id.clone(),
-            |call_id| format!("{}:{}:{call_id}", execution_decision.lease.lease_id.len(), execution_decision.lease.lease_id),
+            |call_id| {
+                format!(
+                    "{}:{}:{call_id}",
+                    execution_decision.lease.lease_id.len(),
+                    execution_decision.lease.lease_id
+                )
+            },
         );
         let checkpoint_input = serde_json::json!({
             "action": "create",
@@ -3485,73 +4744,156 @@ where
     {
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
-            eprintln!("r622_toolbatch phase=root_effect_enter call={} root={} owner={}", request.tool_use_id, root.is_some(), owner.is_some());
+            eprintln!(
+                "r622_toolbatch phase=root_effect_enter call={} root={} owner={}",
+                request.tool_use_id,
+                root.is_some(),
+                owner.is_some()
+            );
         }
-        if let Some(outcome) = commit
-            .completed_tool_effect(request, descriptor)
-            .map_err(|error| ToolError::unknown(format!("original effect history unavailable: {error}")))?
+        if let Some(outcome) =
+            commit
+                .completed_tool_effect(request, descriptor)
+                .map_err(|error| {
+                    ToolError::unknown(format!("original effect history unavailable: {error}"))
+                })?
         {
-            if harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str()) {
-                return Err(ToolError::unknown("original Ticket action receipt requires pre-grant replay authentication"));
+            if harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                .contains(&request.tool_name.as_str())
+            {
+                return Err(ToolError::unknown(
+                    "original Ticket action receipt requires pre-grant replay authentication",
+                ));
             }
             return replay_tool_output(crate::bound_tool_batch::retained_replay_outcome(outcome));
         }
         if request.step_binding.is_none() {
-            let original = request.tool_progress.original_governed_hook().map_err(ToolError::new)?
+            let original = request
+                .tool_progress
+                .original_governed_hook()
+                .map_err(ToolError::new)?
                 .ok_or_else(|| ToolError::new("original unbound call owner missing"))?;
             if original.original_pinned_lease().is_none() {
-                let native = original.original_authorized_native(request).map_err(ToolError::unknown)?;
+                let native = original
+                    .original_authorized_native(request)
+                    .map_err(ToolError::unknown)?;
                 let executor: Arc<dyn crate::ToolExecutor> = self.tool_executor.clone();
                 if !Arc::ptr_eq(&native, &executor) {
                     return Err(ToolError::new("original native executor changed"));
                 }
                 if descriptor.spawns_process {
-                    return Err(ToolError::new("native executor has no original physical closure for this effect"));
+                    return Err(ToolError::new(
+                        "native executor has no original physical closure for this effect",
+                    ));
                 }
-                let resolver = crate::path_identity::WorkspacePathIdentityResolver::discover(&self.governed_workspace_root().map_err(|error| ToolError::new(error.to_string()))?)
-                    .map_err(|error| ToolError::new(error.to_string()))?;
-                let (requests, identities) = crate::bound_tool_batch::bound_effect_lock_requests(&resolver, descriptor)?;
+                let resolver = crate::path_identity::WorkspacePathIdentityResolver::discover(
+                    &self
+                        .governed_workspace_root()
+                        .map_err(|error| ToolError::new(error.to_string()))?,
+                )
+                .map_err(|error| ToolError::new(error.to_string()))?;
+                let (requests, identities) =
+                    crate::bound_tool_batch::bound_effect_lock_requests(&resolver, descriptor)?;
                 let mut physical = Vec::with_capacity(identities.len());
                 for (_, identity) in &identities {
-                    physical.push(resolver.physical_file_identity_at_admission(identity).map_err(|error| ToolError::new(error.to_string()))?);
+                    physical.push(
+                        resolver
+                            .physical_file_identity_at_admission(identity)
+                            .map_err(|error| ToolError::new(error.to_string()))?,
+                    );
                 }
-                let _locks = self.tool_execution_plane.scope_locks().acquire(requests, None).await
+                let _locks = self
+                    .tool_execution_plane
+                    .scope_locks()
+                    .acquire(requests, None)
+                    .await
                     .map_err(|error| ToolError::new(error.to_string()))?;
                 for ((_, identity), expected) in identities.iter().zip(physical) {
-                    if resolver.physical_file_identity_at_admission(identity).map_err(|error| ToolError::new(error.to_string()))? != expected {
+                    if resolver
+                        .physical_file_identity_at_admission(identity)
+                        .map_err(|error| ToolError::new(error.to_string()))?
+                        != expected
+                    {
                         return Err(ToolError::new("native original path identity changed"));
                     }
                 }
-                self.verify_session_execution_fence(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(|error| ToolError::new(error.to_string()))?;
-                match commit.begin_tool_effect(request, descriptor).map_err(|error| ToolError::new(error.to_string()))? {
-                    crate::execution_core::graph::ToolEffectState::Completed(outcome) => return replay_tool_output(crate::bound_tool_batch::retained_replay_outcome(outcome)),
-                    crate::execution_core::graph::ToolEffectState::Uncertain => return Err(ToolError::unknown("native effect outcome is unknown")),
-                    crate::execution_core::graph::ToolEffectState::Fresh | crate::execution_core::graph::ToolEffectState::NotRequired => (),
+                self.verify_session_execution_fence(
+                    crate::SessionExecutionFencePhase::ToolExecution,
+                )
+                .await
+                .map_err(|error| ToolError::new(error.to_string()))?;
+                match commit
+                    .begin_tool_effect(request, descriptor)
+                    .map_err(|error| ToolError::new(error.to_string()))?
+                {
+                    crate::execution_core::graph::ToolEffectState::Completed(outcome) => {
+                        return replay_tool_output(
+                            crate::bound_tool_batch::retained_replay_outcome(outcome),
+                        )
+                    }
+                    crate::execution_core::graph::ToolEffectState::Uncertain => {
+                        return Err(ToolError::unknown("native effect outcome is unknown"))
+                    }
+                    crate::execution_core::graph::ToolEffectState::Fresh
+                    | crate::execution_core::graph::ToolEffectState::NotRequired => (),
                 }
                 let execution = execute_with_deadline(execute()).await;
-                if execution.as_ref().err().is_some_and(ToolError::is_unknown) { return execution; }
-                self.verify_session_execution_fence(crate::SessionExecutionFencePhase::ToolCommit).await.map_err(|error| ToolError::new(error.to_string()))?;
+                if execution.as_ref().err().is_some_and(ToolError::is_unknown) {
+                    return execution;
+                }
+                self.verify_session_execution_fence(crate::SessionExecutionFencePhase::ToolCommit)
+                    .await
+                    .map_err(|error| ToolError::new(error.to_string()))?;
                 let outcome = crate::RuntimeToolExecutionOutcome {
-                    pending_agent_batch: None, tool_use_id: request.tool_use_id.clone(), tool_name: request.tool_name.clone(),
-                    status: if execution.is_ok() { crate::RuntimeToolExecutionStatus::Executed } else { crate::RuntimeToolExecutionStatus::Failed },
-                    category: request.category, output: execution.as_ref().ok().map(|value| value.model_text().to_string()),
-                    error: execution.as_ref().err().map(ToString::to_string), evidence_ref: format!("tool-effect:{}", request.idempotency_key),
-                    observed_evidence: execution.as_ref().ok().map(|value| value.observations().to_vec()).unwrap_or_default(),
+                    pending_agent_batch: None,
+                    tool_use_id: request.tool_use_id.clone(),
+                    tool_name: request.tool_name.clone(),
+                    status: if execution.is_ok() {
+                        crate::RuntimeToolExecutionStatus::Executed
+                    } else {
+                        crate::RuntimeToolExecutionStatus::Failed
+                    },
+                    category: request.category,
+                    output: execution
+                        .as_ref()
+                        .ok()
+                        .map(|value| value.model_text().to_string()),
+                    error: execution.as_ref().err().map(ToString::to_string),
+                    evidence_ref: format!("tool-effect:{}", request.idempotency_key),
+                    observed_evidence: execution
+                        .as_ref()
+                        .ok()
+                        .map(|value| value.observations().to_vec())
+                        .unwrap_or_default(),
                 };
                 if descriptor.effect_kind == harness_contract::tool::ToolEffectKind::Read {
-                    commit.commit_readonly_tool_receipts(&[(request.clone(), outcome)]).map_err(|error| ToolError::new(error.to_string()))?;
+                    commit
+                        .commit_readonly_tool_receipts(&[(request.clone(), outcome)])
+                        .map_err(|error| ToolError::new(error.to_string()))?;
                 } else {
-                    commit.commit_tool_effect(request, descriptor, &outcome).map_err(|error| ToolError::new(error.to_string()))?;
+                    commit
+                        .commit_tool_effect(request, descriptor, &outcome)
+                        .map_err(|error| ToolError::new(error.to_string()))?;
                 }
                 return execution;
             }
         }
         if let Some(root) = root {
             #[cfg(test)]
-            if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=root_preflight_enter call={}", request.tool_use_id); }
+            if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+                eprintln!(
+                    "r622_toolbatch phase=root_preflight_enter call={}",
+                    request.tool_use_id
+                );
+            }
             commit.preflight_fresh_root_tool(request, descriptor, root)?;
             #[cfg(test)]
-            if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=root_preflight_done call={}", request.tool_use_id); }
+            if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+                eprintln!(
+                    "r622_toolbatch phase=root_preflight_done call={}",
+                    request.tool_use_id
+                );
+            }
         }
         let retain_refusal = |error: ToolError| {
             // A scope/resource wait can race closure of the original owner.
@@ -3575,18 +4917,42 @@ where
             error
         };
         if tools::tool_orchestrator::effect_is_bounded_read_only_compute(descriptor)
-            || request.tool_name == "execute_code" {
-            let preserve = |stage, error| crate::bound_tool_batch::original_bounded_acquisition_failure(request, commit, stage, error);
-            let lease = self.tool_executor.bounded_process_lease(request)
-                .map_err(|error| preserve(crate::bound_tool_batch::BoundedAcquisitionStage::Lease, error))?;
-            let authority = self.tool_executor.bounded_process_authority(request)
-                .map_err(|error| preserve(crate::bound_tool_batch::BoundedAcquisitionStage::Authority, error))?;
-            let plane = self.tool_executor.bounded_process_plane().ok_or_else(||
-                preserve(crate::bound_tool_batch::BoundedAcquisitionStage::Plane,
-                    ToolError::new("bounded process plane unsupported")))?;
+            || request.tool_name == "execute_code"
+        {
+            let preserve = |stage, error| {
+                crate::bound_tool_batch::original_bounded_acquisition_failure(
+                    request, commit, stage, error,
+                )
+            };
+            let lease = self
+                .tool_executor
+                .bounded_process_lease(request)
+                .map_err(|error| {
+                    preserve(
+                        crate::bound_tool_batch::BoundedAcquisitionStage::Lease,
+                        error,
+                    )
+                })?;
+            let authority = self
+                .tool_executor
+                .bounded_process_authority(request)
+                .map_err(|error| {
+                    preserve(
+                        crate::bound_tool_batch::BoundedAcquisitionStage::Authority,
+                        error,
+                    )
+                })?;
+            let plane = self.tool_executor.bounded_process_plane().ok_or_else(|| {
+                preserve(
+                    crate::bound_tool_batch::BoundedAcquisitionStage::Plane,
+                    ToolError::new("bounded process plane unsupported"),
+                )
+            })?;
             if !Arc::ptr_eq(plane.scope_locks(), self.tool_execution_plane.scope_locks()) {
-                return Err(preserve(crate::bound_tool_batch::BoundedAcquisitionStage::Plane,
-                    ToolError::new("bounded root canonical manager mismatch")));
+                return Err(preserve(
+                    crate::bound_tool_batch::BoundedAcquisitionStage::Plane,
+                    ToolError::new("bounded root canonical manager mismatch"),
+                ));
             }
             let outcome = crate::bound_tool_batch::execute_bounded_process_owned(
                 lease,
@@ -3607,22 +4973,41 @@ where
             commit.preflight_fresh_bound_tool(request, descriptor)?;
         }
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=scope_lock_enter call={}", request.tool_use_id); }
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=scope_lock_enter call={}",
+                request.tool_use_id
+            );
+        }
         let locked = lock_root_effect_scope(
             request,
             descriptor,
-            if request.step_binding.is_some() { self.tool_executor.pin_step_catalog() } else { None },
+            if request.step_binding.is_some() {
+                self.tool_executor.pin_step_catalog()
+            } else {
+                None
+            },
             self.tool_execution_plane.scope_locks(),
             executor_owns_admission,
         )
         .await?;
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=scope_lock_done call={}", request.tool_use_id); }
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=scope_lock_done call={}",
+                request.tool_use_id
+            );
+        }
         self.verify_session_execution_fence(crate::SessionExecutionFencePhase::ToolExecution)
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_intent_enter call={}", request.tool_use_id); }
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=effect_intent_enter call={}",
+                request.tool_use_id
+            );
+        }
         let state = if let Some(root) = root {
             let (owner, attempt) =
                 owner.ok_or_else(|| ToolError::new("root effect has no original caller owner"))?;
@@ -3650,15 +5035,24 @@ where
         }
         .map_err(|error| retain_refusal(ToolError::new(error.to_string())))?;
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_intent_done call={}", request.tool_use_id); }
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=effect_intent_done call={}",
+                request.tool_use_id
+            );
+        }
         match &state {
             crate::execution_core::graph::ToolEffectState::Completed(outcome) => {
-                if harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str()) {
-                    return Err(ToolError::unknown("original Ticket action receipt requires pre-grant replay authentication"));
+                if harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                    .contains(&request.tool_name.as_str())
+                {
+                    return Err(ToolError::unknown(
+                        "original Ticket action receipt requires pre-grant replay authentication",
+                    ));
                 }
                 return replay_tool_output(crate::bound_tool_batch::retained_replay_outcome(
                     outcome.clone(),
-                ))
+                ));
             }
             crate::execution_core::graph::ToolEffectState::Uncertain => {
                 return Err(ToolError::unknown(
@@ -3677,19 +5071,54 @@ where
             .await
             .map_err(|error| ToolError::new(error.to_string()))?;
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_dispatch_enter call={}", request.tool_use_id); }
-        let read_ref_action = request.tool_name == "read_ref" && current_original_single_capture()
-            .is_some_and(|capture| capture.read_ref_target().is_ok_and(|target| target.is_some()));
-        let execution = if root.is_some() && (read_ref_action || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str())) {
-            let ticket = original_ticket.ok_or_else(|| ToolError::new("unknown: original root ticket unavailable"))?;
-            let capture = TICKET_ORIGINAL_SINGLE_CAPTURE.try_with(Arc::clone)
-                .map_err(|_| ToolError::unknown("original Ticket single-call producer unavailable"))?;
-            let policy_owner = capture.owner().ok_or_else(|| ToolError::unknown("original Ticket policy owner unavailable"))?;
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=effect_dispatch_enter call={}",
+                request.tool_use_id
+            );
+        }
+        let read_ref_action = request.tool_name == "read_ref"
+            && current_original_single_capture().is_some_and(|capture| {
+                capture
+                    .read_ref_target()
+                    .is_ok_and(|target| target.is_some())
+            });
+        let execution = if root.is_some()
+            && (read_ref_action
+                || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                    .contains(&request.tool_name.as_str()))
+        {
+            let ticket = original_ticket
+                .ok_or_else(|| ToolError::new("unknown: original root ticket unavailable"))?;
+            let capture = TICKET_ORIGINAL_SINGLE_CAPTURE
+                .try_with(Arc::clone)
+                .map_err(|_| {
+                    ToolError::unknown("original Ticket single-call producer unavailable")
+                })?;
+            let policy_owner = capture
+                .owner()
+                .ok_or_else(|| ToolError::unknown("original Ticket policy owner unavailable"))?;
             let issuer = self.owned_root_action_issuer(policy_owner);
             issuer.verify_live().await?;
-            match issuer.with_verified_root_action(ticket, request, descriptor, &locked, &state, &capture, |capability| async move {
-                self.tool_executor.execute_root_action_with_invocation(request, &capability).await
-            }).await { Ok(result) => result, Err(error) => Err(error) }
+            match issuer
+                .with_verified_root_action(
+                    ticket,
+                    request,
+                    descriptor,
+                    &locked,
+                    &state,
+                    &capture,
+                    |capability| async move {
+                        self.tool_executor
+                            .execute_root_action_with_invocation(request, &capability)
+                            .await
+                    },
+                )
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => Err(error),
+            }
         } else {
             // The delegated reviewer's verdicts take this branch; run73/run74
             // recorded `objective_review` abandoned at exactly 300s here while the
@@ -3697,11 +5126,19 @@ where
             execute_with_deadline_sheet(tool_deadline_for(&request.tool_name), execute()).await
         };
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_dispatch_done call={} ok={}", request.tool_use_id, execution.is_ok()); }
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=effect_dispatch_done call={} ok={}",
+                request.tool_use_id,
+                execution.is_ok()
+            );
+        }
         // Unknown is an unresolved original effect, not a failed terminal.
         // Leave its original admission in flight for the owner to settle.
         if let Err(error) = &execution {
-            if error.is_unknown() { return Err(error.clone()); }
+            if error.is_unknown() {
+                return Err(error.clone());
+            }
         }
         self.verify_session_execution_fence(crate::SessionExecutionFencePhase::ToolCommit)
             .await
@@ -3710,7 +5147,8 @@ where
         // original effect. Consume that receipt; never append a second one.
         if root.is_none()
             && request.parent_execution.is_some()
-            && harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str())
+            && harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                .contains(&request.tool_name.as_str())
         {
             // 033 S3 (settled vs unsettled): a delegated child that finished
             // and was refused for a named reason produced a *settled*
@@ -3725,17 +5163,22 @@ where
             // A Read-family action's child settles a read receipt, never an
             // effect receipt; consuming the right durable pair is what keeps
             // the member's Read action terminal instead of unknown.
-            let receipt = if descriptor.effect_kind == harness_contract::tool::ToolEffectKind::Read {
-                commit.completed_original_delegated_read_action(request, descriptor)
+            let receipt = if descriptor.effect_kind == harness_contract::tool::ToolEffectKind::Read
+            {
+                commit
+                    .completed_original_delegated_read_action(request, descriptor)
                     .map_err(|error| ToolError::unknown(error.to_string()))?
             } else {
-                commit.completed_original_delegated_action(request, descriptor)
+                commit
+                    .completed_original_delegated_action(request, descriptor)
                     .map_err(|error| ToolError::unknown(error.to_string()))?
             };
             if receipt.status != crate::RuntimeToolExecutionStatus::Executed
                 || receipt.output.as_deref() != Some(output.model_text())
             {
-                return Err(ToolError::unknown("original delegated child result differs from receipt"));
+                return Err(ToolError::unknown(
+                    "original delegated child result differs from receipt",
+                ));
             }
             return execution;
         }
@@ -3746,10 +5189,13 @@ where
         let error = execution.as_ref().err().map(ToString::to_string);
         let pending_agent_batch = (!request.tool_progress.original_members().is_empty()
             || request.tool_progress.has_original_member_stop())
-            .then(|| crate::PendingAgentBatch::new(
-                crate::PendingAgentBatchValue::RecordedSink(request.tool_progress.clone()),
-            ));
-        let mut outcome = crate::RuntimeToolExecutionOutcome { pending_agent_batch,
+        .then(|| {
+            crate::PendingAgentBatch::new(crate::PendingAgentBatchValue::RecordedSink(
+                request.tool_progress.clone(),
+            ))
+        });
+        let mut outcome = crate::RuntimeToolExecutionOutcome {
+            pending_agent_batch,
             tool_use_id: request.tool_use_id.clone(),
             tool_name: request.tool_name.clone(),
             status: if execution.is_ok() {
@@ -3795,11 +5241,15 @@ where
         // unproven for it.
         if descriptor.effect_kind == harness_contract::tool::ToolEffectKind::Read {
             if let Some(children) = execution.as_ref().ok().and_then(|draft| match draft {
-                harness_contract::context::ToolOutputDraft::InProcess { evidence, .. } =>
-                    evidence.downcast_ref::<tools::OrchestratedChildren>(),
+                harness_contract::context::ToolOutputDraft::InProcess { evidence, .. } => {
+                    evidence.downcast_ref::<tools::OrchestratedChildren>()
+                }
                 _ => None,
             }) {
-                request.tool_progress.record_orchestrated_children(children).map_err(ToolError::new)?;
+                request
+                    .tool_progress
+                    .record_orchestrated_children(children)
+                    .map_err(ToolError::new)?;
             }
         }
         let committed = if descriptor.effect_kind == harness_contract::tool::ToolEffectKind::Read {
@@ -3837,7 +5287,13 @@ where
             commit.commit_tool_effect(request, descriptor, &outcome)
         };
         #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" { eprintln!("r622_toolbatch phase=effect_terminal_receipt call={} ok={}", request.tool_use_id, committed.is_ok()); }
+        if std::env::var_os("COWD_R622_TRACE").is_some() && request.tool_name == "tool_search" {
+            eprintln!(
+                "r622_toolbatch phase=effect_terminal_receipt call={} ok={}",
+                request.tool_use_id,
+                committed.is_ok()
+            );
+        }
         committed.map_err(|error| {
             ToolError::new(format!(
                 "tool effect completed but durable receipt failed: {error}"
@@ -3845,8 +5301,9 @@ where
         })?;
         drop(locked);
         execution.map(|draft| match draft {
-            harness_contract::context::ToolOutputDraft::InProcess { content, .. } =>
-                harness_contract::context::ToolOutputDraft::bounded_inline(content),
+            harness_contract::context::ToolOutputDraft::InProcess { content, .. } => {
+                harness_contract::context::ToolOutputDraft::bounded_inline(content)
+            }
             draft => draft,
         })
     }
@@ -3895,20 +5352,38 @@ where
         &self,
         task: &crate::governed_tool_plan::GovernedToolPlanTask,
         effective_input: &str,
-    ) -> Result<Option<(harness_contract::execution_graph::ExecutionParentBinding, u32)>, RuntimeError> {
-        let activity = self.cowd_bus.as_ref().and_then(|bus| bus.current_activity_binding());
+    ) -> Result<
+        Option<(
+            harness_contract::execution_graph::ExecutionParentBinding,
+            u32,
+        )>,
+        RuntimeError,
+    > {
+        let activity = self
+            .cowd_bus
+            .as_ref()
+            .and_then(|bus| bus.current_activity_binding());
         let parent = if self.executor_owns_governed_effect(&task.tool_name, &task.effect)
-            && !crate::agentic::action_invocation::is_directory_read(&task.tool_name, effective_input) {
+            && !crate::agentic::action_invocation::is_directory_read(
+                &task.tool_name,
+                effective_input,
+            ) {
             None
         } else {
             checked_delegated_effect_parent(
                 self.tool_executor.durable_tool_effect_parent(),
-                task.step_binding.as_ref().and_then(|binding| binding.snapshot.identity.run_ref.as_deref()),
-                self.execution_identity.as_ref(), activity.as_ref(), self.session_id(),
+                task.step_binding
+                    .as_ref()
+                    .and_then(|binding| binding.snapshot.identity.run_ref.as_deref()),
+                self.execution_identity.as_ref(),
+                activity.as_ref(),
+                self.session_id(),
             )?
         };
         if parent.is_some() && self.root_effect_context().is_some() {
-            return Err(RuntimeError::new("delegated tool effect cannot use root effect context"));
+            return Err(RuntimeError::new(
+                "delegated tool effect cannot use root effect context",
+            ));
         }
         Ok(parent)
     }
@@ -3922,8 +5397,10 @@ where
     }
 
     fn prepare_governed_hook_inner(
-        &self, task: &crate::governed_tool_plan::GovernedToolPlanTask,
-        input: &str, allow_bound_revalidation: bool,
+        &self,
+        task: &crate::governed_tool_plan::GovernedToolPlanTask,
+        input: &str,
+        allow_bound_revalidation: bool,
     ) -> Result<PreparedGovernedHook, RuntimeError> {
         let tool_name = task.tool_name.as_str();
         let (pre_hook_result, effective_input, model_delivery_requirement, mut permission_context) =
@@ -3942,7 +5419,11 @@ where
             let hook_msgs = pre_hook_result.messages().join("; ");
             permission_context = PermissionContext::new(
                 Some(crate::permissions::PermissionOverride::Deny),
-                Some(if hook_msgs.is_empty() { format!("PreToolUse hook failed for tool `{tool_name}`") } else { format!("PreToolUse hook failed for tool `{tool_name}`: {hook_msgs}") }),
+                Some(if hook_msgs.is_empty() {
+                    format!("PreToolUse hook failed for tool `{tool_name}`")
+                } else {
+                    format!("PreToolUse hook failed for tool `{tool_name}`: {hook_msgs}")
+                }),
             );
         } else if pre_hook_result.is_denied() {
             permission_context = PermissionContext::new(
@@ -3951,19 +5432,38 @@ where
             );
         }
         let profile_timeout = Duration::from_secs(task.safety_category.default_timeout_secs());
-        let tool_timeout = self.tool_timeout.map_or(profile_timeout, |timeout| timeout.min(profile_timeout));
-        Ok(PreparedGovernedHook { pre_hook_result, effective_input, model_delivery_requirement, permission_context, tool_timeout })
+        let tool_timeout = self
+            .tool_timeout
+            .map_or(profile_timeout, |timeout| timeout.min(profile_timeout));
+        Ok(PreparedGovernedHook {
+            pre_hook_result,
+            effective_input,
+            model_delivery_requirement,
+            permission_context,
+            tool_timeout,
+        })
     }
 
     pub(crate) fn bind_original_governed_hook(
-        &self, ticket: &crate::execution_core::NodeExecutionTicket,
-        task: &crate::governed_tool_plan::GovernedToolPlanTask, model: &str,
-        hook: &PreparedGovernedHook, request: &mut crate::RuntimeToolExecutionRequest,
-        plan_id: &str, plan_revision: u64,
+        &self,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+        task: &crate::governed_tool_plan::GovernedToolPlanTask,
+        model: &str,
+        hook: &PreparedGovernedHook,
+        request: &mut crate::RuntimeToolExecutionRequest,
+        plan_id: &str,
+        plan_revision: u64,
     ) -> Result<(), RuntimeError> {
-        let pinned = task.original_pin.as_ref().ok_or_else(|| RuntimeError::new("original compiled catalogue unavailable"))?;
-        if plan_id.is_empty() || plan_revision == 0 || request.governed_plan_id != plan_id
-            || request.governed_plan_revision != plan_revision || request.session_id.as_deref() != Some(self.session_id()) {
+        let pinned = task
+            .original_pin
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original compiled catalogue unavailable"))?;
+        if plan_id.is_empty()
+            || plan_revision == 0
+            || request.governed_plan_id != plan_id
+            || request.governed_plan_revision != plan_revision
+            || request.session_id.as_deref() != Some(self.session_id())
+        {
             return Err(RuntimeError::new("original plan or Session differs"));
         }
         if task.step_binding.is_none()
@@ -3979,49 +5479,107 @@ where
             return Err(RuntimeError::new("original pinned invocation differs"));
         }
         let original_executor: Arc<dyn crate::ToolExecutor> = self.tool_executor.clone();
-        if pinned.executor().is_none_or(|owner| !Arc::ptr_eq(&owner, &original_executor)) {
-            return Err(RuntimeError::new("original tool executor differs from plan"));
+        if pinned
+            .executor()
+            .is_none_or(|owner| !Arc::ptr_eq(&owner, &original_executor))
+        {
+            return Err(RuntimeError::new(
+                "original tool executor differs from plan",
+            ));
         }
-        let model_input = harness_contract::step::parse_strict_json(model).map_err(|error| RuntimeError::new(error.to_string()))?;
-        let effective_input = harness_contract::step::parse_strict_json(&hook.effective_input).map_err(|error| RuntimeError::new(error.to_string()))?;
+        let model_input = harness_contract::step::parse_strict_json(model)
+            .map_err(|error| RuntimeError::new(error.to_string()))?;
+        let effective_input = harness_contract::step::parse_strict_json(&hook.effective_input)
+            .map_err(|error| RuntimeError::new(error.to_string()))?;
         if model_input != task.invocation.intent.normalized_input {
-            return Err(RuntimeError::new("original hook model input differs from plan"));
+            return Err(RuntimeError::new(
+                "original hook model input differs from plan",
+            ));
         }
         let mut invocation = if let Some(lease) = pinned.lease() {
             if let Some(binding) = task.step_binding.as_ref() {
                 let step = binding.resolve(Some(lease.as_ref().clone()))?;
                 let now = chrono::Utc::now().timestamp_millis();
-                if step.validate_call(&binding.origin, self.session_id(), &task.tool_call_id, &task.tool_name, model, now)? != model_input
-                    || step.validate_call(&binding.origin, self.session_id(), &task.tool_call_id, &task.tool_name, &hook.effective_input, now)? != effective_input {
+                if step.validate_call(
+                    &binding.origin,
+                    self.session_id(),
+                    &task.tool_call_id,
+                    &task.tool_name,
+                    model,
+                    now,
+                )? != model_input
+                    || step.validate_call(
+                        &binding.origin,
+                        self.session_id(),
+                        &task.tool_call_id,
+                        &task.tool_name,
+                        &hook.effective_input,
+                        now,
+                    )? != effective_input
+                {
                     return Err(RuntimeError::new("original Step input differs"));
                 }
             } else {
-                if task.tool_name == "agent_action_batch" || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&task.tool_name.as_str()) {
+                if task.tool_name == "agent_action_batch"
+                    || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                        .contains(&task.tool_name.as_str())
+                {
                     return Err(RuntimeError::new("original action Step binding missing"));
                 }
-                lease.validate_input(&task.tool_name, &model_input).map_err(|error| RuntimeError::new(error.to_string()))?;
-                lease.validate_input(&task.tool_name, &effective_input).map_err(|error| RuntimeError::new(error.to_string()))?;
+                lease
+                    .validate_input(&task.tool_name, &model_input)
+                    .map_err(|error| RuntimeError::new(error.to_string()))?;
+                lease
+                    .validate_input(&task.tool_name, &effective_input)
+                    .map_err(|error| RuntimeError::new(error.to_string()))?;
             }
-            if lease.describe_effect_resolution(&task.tool_name, &model_input) != lease.describe_effect_resolution(&task.tool_name, &effective_input) {
+            if lease.describe_effect_resolution(&task.tool_name, &model_input)
+                != lease.describe_effect_resolution(&task.tool_name, &effective_input)
+            {
                 return Err(RuntimeError::new("effective_input_requires_replan"));
             }
-            let mut result = lease.prepare_governed_invocation(&task.tool_call_id, &task.tool_name, &effective_input, &[]);
-            result.origin = task.step_binding.as_ref().map(|binding| binding.origin.clone());
+            let mut result = lease.prepare_governed_invocation(
+                &task.tool_call_id,
+                &task.tool_name,
+                &effective_input,
+                &[],
+            );
+            result.origin = task
+                .step_binding
+                .as_ref()
+                .map(|binding| binding.origin.clone());
             result
         } else {
-            if task.step_binding.is_some() || task.tool_name == "agent_action_batch" || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&task.tool_name.as_str()) {
+            if task.step_binding.is_some()
+                || task.tool_name == "agent_action_batch"
+                || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                    .contains(&task.tool_name.as_str())
+            {
                 return Err(RuntimeError::new("original action Step binding missing"));
             }
-            let validated = original_executor.validate_tool_input(&task.tool_name, &hook.effective_input).map_err(|error| RuntimeError::new(error.to_string()))?;
-            if harness_contract::step::parse_strict_json(&validated).map_err(|error| RuntimeError::new(error.to_string()))? != effective_input {
+            let validated = original_executor
+                .validate_tool_input(&task.tool_name, &hook.effective_input)
+                .map_err(|error| RuntimeError::new(error.to_string()))?;
+            if harness_contract::step::parse_strict_json(&validated)
+                .map_err(|error| RuntimeError::new(error.to_string()))?
+                != effective_input
+            {
                 return Err(RuntimeError::new("native hook input requires replan"));
             }
             if effective_input == model_input {
                 pinned.invocation().clone()
             } else {
-                let original_request = crate::tool_dispatch::ToolRequest { tool_use_id: task.tool_call_id.clone(), tool_name: task.tool_name.clone(), input: hook.effective_input.clone(), depends_on: Vec::new() };
-                let mut derived = original_executor.prepare_governed_invocations(std::slice::from_ref(&original_request));
-                if derived.len() != 1 { return Err(RuntimeError::new("native effect owner unavailable")); }
+                let original_request = crate::tool_dispatch::ToolRequest {
+                    tool_use_id: task.tool_call_id.clone(),
+                    tool_name: task.tool_name.clone(),
+                    input: hook.effective_input.clone(),
+                    depends_on: Vec::new(),
+                };
+                let mut derived = original_executor
+                    .prepare_governed_invocations(std::slice::from_ref(&original_request));
+                if derived.len() != 1 {
+                    return Err(RuntimeError::new("native effect owner unavailable"));
+                }
                 derived.remove(0)
             }
         };
@@ -4033,12 +5591,23 @@ where
             return Err(RuntimeError::new("effective_input_requires_replan"));
         }
         request.compiled_invocation = Some(invocation.clone());
-        request.tool_progress.install_original_governed_hook(Arc::new(OriginalGovernedHook {
-            ticket: ticket.clone(), step: task.step_binding.clone(), pinned: Arc::clone(pinned),
-            authorization: std::sync::OnceLock::new(), plan_id: plan_id.to_string(), plan_revision,
-            session_id: self.session_id().to_string(), parent: request.parent_execution.clone(),
-            attempt: request.parent_execution_attempt, model_input, effective_input, invocation,
-        })).map_err(RuntimeError::new)?;
+        request
+            .tool_progress
+            .install_original_governed_hook(Arc::new(OriginalGovernedHook {
+                ticket: ticket.clone(),
+                step: task.step_binding.clone(),
+                pinned: Arc::clone(pinned),
+                authorization: std::sync::OnceLock::new(),
+                plan_id: plan_id.to_string(),
+                plan_revision,
+                session_id: self.session_id().to_string(),
+                parent: request.parent_execution.clone(),
+                attempt: request.parent_execution_attempt,
+                model_input,
+                effective_input,
+                invocation,
+            }))
+            .map_err(RuntimeError::new)?;
         Ok(())
     }
 
@@ -4057,33 +5626,81 @@ where
         prepared_effect: Option<PreparedCallEffect>,
         original_request: Option<crate::RuntimeToolExecutionRequest>,
     ) -> Result<PreparedGovernedToolCall, RuntimeError> {
-        let PreparedGovernedHook { pre_hook_result, effective_input, model_delivery_requirement, permission_context, tool_timeout } =
-            match hook { Some(hook) => hook, None => self.prepare_governed_hook(task, input)? };
-        let authorization_id = format!("{}:{plan_id}:{plan_revision}:{}:{iterations}", self.session_id(), task.tool_call_id);
+        let PreparedGovernedHook {
+            pre_hook_result,
+            effective_input,
+            model_delivery_requirement,
+            permission_context,
+            tool_timeout,
+        } = match hook {
+            Some(hook) => hook,
+            None => self.prepare_governed_hook(task, input)?,
+        };
+        let authorization_id = format!(
+            "{}:{plan_id}:{plan_revision}:{}:{iterations}",
+            self.session_id(),
+            task.tool_call_id
+        );
         let bound_request = if let Some(request) = original_request {
             Some(request)
         } else if ticket.is_some() {
-            return Err(RuntimeError::new("tool batch original prepared request is missing"));
-        } else { None };
-        let single_capture = if ticket.is_some() && (task.tool_name == "read_ref" || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&task.tool_name.as_str())) {
+            return Err(RuntimeError::new(
+                "tool batch original prepared request is missing",
+            ));
+        } else {
+            None
+        };
+        let single_capture = if ticket.is_some()
+            && (task.tool_name == "read_ref"
+                || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                    .contains(&task.tool_name.as_str()))
+        {
             Some(Arc::new(OriginalSingleProducerCapture::default()))
-        } else { None };
+        } else {
+            None
+        };
         let negotiate = async {
             match (ticket, bound_request.as_ref()) {
-                (Some(ticket), Some(request)) if request.step_binding.is_some() => self.negotiate_tool_authorization_for_call(
-                    &task.effect, &effective_input, authorization_id, permission_context, tool_timeout.as_secs(), prompter,
-                    crate::execution_core::graph::CallRefusalOwner::Node(ticket), request, prepared_effect.as_ref(),
-                ).await,
-                _ => self.negotiate_tool_authorization(
-                    &task.effect, &effective_input, authorization_id, permission_context, tool_timeout.as_secs(), prompter,
-                ).await,
+                (Some(ticket), Some(request)) if request.step_binding.is_some() => {
+                    self.negotiate_tool_authorization_for_call(
+                        &task.effect,
+                        &effective_input,
+                        authorization_id,
+                        permission_context,
+                        tool_timeout.as_secs(),
+                        prompter,
+                        crate::execution_core::graph::CallRefusalOwner::Node(ticket),
+                        request,
+                        prepared_effect.as_ref(),
+                    )
+                    .await
+                }
+                _ => {
+                    self.negotiate_tool_authorization(
+                        &task.effect,
+                        &effective_input,
+                        authorization_id,
+                        permission_context,
+                        tool_timeout.as_secs(),
+                        prompter,
+                    )
+                    .await
+                }
             }
         };
         let authorization_decision = match &single_capture {
             Some(capture) => Arc::clone(capture).scope(negotiate).await?,
             None => negotiate.await?,
         };
-        Ok(PreparedGovernedToolCall { single_capture, pre_hook_result, effective_input, model_delivery_requirement, tool_timeout, authorization_decision, bound_request })
+        Ok(PreparedGovernedToolCall {
+            single_capture,
+            pre_hook_result,
+            effective_input,
+            model_delivery_requirement,
+            tool_timeout,
+            authorization_decision,
+            bound_request,
+        })
     }
 
     // Both execution and a pre-dispatch decision must use the same original
@@ -4100,7 +5717,10 @@ where
         authorization: Option<harness_contract::tool::ToolExecutionAuthorization>,
         sandbox_posture: harness_contract::policy::SandboxPosture,
         policy_revision: u64,
-        effect_parent: Option<&(harness_contract::execution_graph::ExecutionParentBinding, u32)>,
+        effect_parent: Option<&(
+            harness_contract::execution_graph::ExecutionParentBinding,
+            u32,
+        )>,
     ) -> Result<crate::RuntimeToolExecutionRequest, RuntimeError> {
         let tool_use_id = task.tool_call_id.as_str();
         let tool_name = task.tool_name.as_str();
@@ -4110,9 +5730,16 @@ where
             governed_plan_id: plan_id.to_string(),
             governed_plan_revision: plan_revision,
             observation_wave_sequence: u64::try_from(iterations).unwrap_or(u64::MAX).max(1),
-            idempotency_key: task.step_binding.as_ref()
+            idempotency_key: task
+                .step_binding
+                .as_ref()
                 .map(crate::step_snapshot::StepCallBinding::effect_idempotency_key)
-                .unwrap_or_else(|| format!("{}:{plan_id}:{plan_revision}:{tool_use_id}:{iterations}", self.session_id())),
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}:{plan_id}:{plan_revision}:{tool_use_id}:{iterations}",
+                        self.session_id()
+                    )
+                }),
             tool_use_id: tool_use_id.to_string(),
             tool_name: tool_name.to_string(),
             input: input.to_string(),
@@ -4135,16 +5762,23 @@ where
                 let id = tool_use_id.to_string();
                 let name = tool_name.to_string();
                 let callback: std::sync::Arc<dyn Fn(&str) + Send + Sync> =
-                    std::sync::Arc::new(move |progress| bus.emit_tool_progress(&id, &name, progress));
+                    std::sync::Arc::new(move |progress| {
+                        bus.emit_tool_progress(&id, &name, progress)
+                    });
                 callback
             })),
         };
         if tools::tool_orchestrator::effect_is_bounded_read_only_compute(&task.effect) {
-            self.tool_executor.bind_bounded_process_request(&mut request)
+            self.tool_executor
+                .bind_bounded_process_request(&mut request)
                 .map_err(|error| {
-                    if error.original_packet_scope_denial().is_some() { RuntimeError::from_original_packet_scope_error(error) }
-                    else if error.is_unknown() { RuntimeError::from_tool_effect_unknown(error) }
-                    else { RuntimeError::new(error.to_string()) }
+                    if error.original_packet_scope_denial().is_some() {
+                        RuntimeError::from_original_packet_scope_error(error)
+                    } else if error.is_unknown() {
+                        RuntimeError::from_tool_effect_unknown(error)
+                    } else {
+                        RuntimeError::new(error.to_string())
+                    }
                 })?;
         }
         Ok(request)
@@ -4179,13 +5813,32 @@ where
                 return Ok(refusal);
             }
             let PreparedGovernedToolCall {
-                pre_hook_result, effective_input, model_delivery_requirement,
-                tool_timeout, authorization_decision, bound_request, single_capture,
+                pre_hook_result,
+                effective_input,
+                model_delivery_requirement,
+                tool_timeout,
+                authorization_decision,
+                bound_request,
+                single_capture,
             } = match prepared {
                 Some(prepared) => prepared,
-                None => boxed_tool_future(|| self.prepare_governed_tool_call(
-                    task, plan_id, plan_revision, input, prompter, iterations, None, None, None, None,
-                )).await?,
+                None => {
+                    boxed_tool_future(|| {
+                        self.prepare_governed_tool_call(
+                            task,
+                            plan_id,
+                            plan_revision,
+                            input,
+                            prompter,
+                            iterations,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    })
+                    .await?
+                }
             };
 
             match authorization_decision {
@@ -4746,13 +6399,20 @@ where
                     } else {
                         ToolFailureKind::PermissionDenied
                     };
-                    self.record_tool_invocation_denied(
+                    let denial_receipt = self.record_tool_invocation_denied(
                         tool_use_id,
                         tool_name,
                         &effective_input,
                         iterations,
                         failure_kind,
                         &reason,
+                    );
+                    crate::repetition_guard::record_failed_call_receipt(
+                        &self.active_repetition_scope(),
+                        tool_name,
+                        &effective_input,
+                        failure_kind,
+                        &format!("tool-invocation:{denial_receipt}"),
                     );
                     let first_recovery = gap.is_some_and(|gap| gap.recoverable);
                     let payload = serde_json::json!({
@@ -4821,14 +6481,21 @@ where
             || receipt.outcome.tool_name != call.name
             || receipt.call.binding != call.binding
             || receipt.call.depends_on != call.depends_on
-            || harness_contract::step::parse_strict_json(&receipt.call.input).ok()
+            || harness_contract::step::parse_strict_json(&receipt.call.input)
+                .ok()
                 .zip(harness_contract::step::parse_strict_json(&call.input).ok())
                 .is_none_or(|(original, current)| original != current)
         {
-            return Err(RuntimeError::new("replayed tool result crosses its original call identity"));
+            return Err(RuntimeError::new(
+                "replayed tool result crosses its original call identity",
+            ));
         }
-        let output = receipt.outcome.output.as_deref()
-            .or(receipt.outcome.error.as_deref()).unwrap_or_default();
+        let output = receipt
+            .outcome
+            .output
+            .as_deref()
+            .or(receipt.outcome.error.as_deref())
+            .unwrap_or_default();
         let invocation = match &receipt.lifecycle {
             crate::conversation::ToolLifecycleReuse::PendingOriginal { record, producer }
                 if producer.validate().is_ok()
@@ -4838,29 +6505,38 @@ where
                     && record.session_id == self.session_id()
                     && record.tool_call_id == call.id
                     && record.tool_name == call.name
-                    && record.input_hash == crate::tool_invocation::stable_hash(&receipt.call.input)
+                    && record.input_hash
+                        == crate::tool_invocation::stable_hash(&receipt.call.input)
                     && record.is_error == Some(receipt.outcome.model_feedback_is_error())
-                    && record.ended_at_ms.is_some() => {
-                        if record.input_hash != crate::tool_invocation::stable_hash(&call.input) {
-                            // Canonically equivalent JSON may differ bytewise;
-                            // retain the result but do not claim this lifecycle.
-                            None
-                        } else {
-                            let mut original = record.clone();
-                            original.original_producer = Some(producer.clone());
-                            Some(original)
-                        }
-                    },
+                    && record.ended_at_ms.is_some() =>
+            {
+                if record.input_hash != crate::tool_invocation::stable_hash(&call.input) {
+                    // Canonically equivalent JSON may differ bytewise;
+                    // retain the result but do not claim this lifecycle.
+                    None
+                } else {
+                    let mut original = record.clone();
+                    original.original_producer = Some(producer.clone());
+                    Some(original)
+                }
+            }
             crate::conversation::ToolLifecycleReuse::PendingOriginal { .. } => {
-                return Err(RuntimeError::new("replayed tool lifecycle conflicts with its original outcome"));
+                return Err(RuntimeError::new(
+                    "replayed tool lifecycle conflicts with its original outcome",
+                ));
             }
             crate::conversation::ToolLifecycleReuse::DurableEffectReplay { .. }
             | crate::conversation::ToolLifecycleReuse::Unknown => None,
         };
         self.prepare_governed_tool_result_with_invocation(
-            &call.id, &call.name, &call.input, output,
-            receipt.outcome.model_feedback_is_error(), invocation,
-        ).await
+            &call.id,
+            &call.name,
+            &call.input,
+            output,
+            receipt.outcome.model_feedback_is_error(),
+            invocation,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -4887,61 +6563,138 @@ where
     /// message/evidence consumer ran. Missing owner or durable facts are not
     /// reconstructed from the message or from the event being checked.
     pub(crate) fn verify_completed_sibling_prefix(
-        &self, calls: &[ModelToolCall], messages: &[ConversationMessage],
+        &self,
+        calls: &[ModelToolCall],
+        messages: &[ConversationMessage],
         invocations: Option<&std::collections::HashMap<String, ToolInvocationRecord>>,
     ) -> Result<(), RuntimeError> {
-        if messages.is_empty() { return Ok(()); }
-        let store = self.runtime_event_store.as_ref().ok_or_else(|| RuntimeError::new("completed sibling event store unavailable"))?;
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let store = self
+            .runtime_event_store
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("completed sibling event store unavailable"))?;
         let observations = self.turn_tool_observations();
         let stream = format!("session:{}", self.session_id());
         let mut seen = std::collections::BTreeSet::new();
         for message in messages {
-            let (call_id, tool_name, output, is_error) = message.blocks.iter().find_map(|block| match block {
-                ContentBlock::ToolResult { tool_use_id, tool_name, output, is_error } =>
-                    Some((tool_use_id.as_str(), tool_name.as_str(), output.as_str(), *is_error)),
-                _ => None,
-            }).ok_or_else(|| RuntimeError::new("completed sibling original tool message missing"))?;
-            if !seen.insert(call_id.to_string()) { return Err(RuntimeError::new("completed sibling call repeated")); }
-            let mut original_calls = calls.iter().filter(|call| call.id == call_id && call.name == tool_name);
-            let call = original_calls.next().ok_or_else(|| RuntimeError::new("completed sibling original call missing"))?;
-            if original_calls.next().is_some() { return Err(RuntimeError::new("completed sibling original call ambiguous")); }
+            let (call_id, tool_name, output, is_error) = message
+                .blocks
+                .iter()
+                .find_map(|block| match block {
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        tool_name,
+                        output,
+                        is_error,
+                    } => Some((
+                        tool_use_id.as_str(),
+                        tool_name.as_str(),
+                        output.as_str(),
+                        *is_error,
+                    )),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    RuntimeError::new("completed sibling original tool message missing")
+                })?;
+            if !seen.insert(call_id.to_string()) {
+                return Err(RuntimeError::new("completed sibling call repeated"));
+            }
+            let mut original_calls = calls
+                .iter()
+                .filter(|call| call.id == call_id && call.name == tool_name);
+            let call = original_calls
+                .next()
+                .ok_or_else(|| RuntimeError::new("completed sibling original call missing"))?;
+            if original_calls.next().is_some() {
+                return Err(RuntimeError::new(
+                    "completed sibling original call ambiguous",
+                ));
+            }
             let input_hash = crate::tool_invocation::stable_hash(&call.input);
             let retained_record = invocations.and_then(|records| records.get(call_id));
             let expected_owner = if let Some(record) = retained_record {
-                if record.tool_call_id != call_id || record.tool_name != tool_name || record.input_hash != input_hash {
-                    return Err(RuntimeError::new("completed sibling original invocation mismatch"));
+                if record.tool_call_id != call_id
+                    || record.tool_name != tool_name
+                    || record.input_hash != input_hash
+                {
+                    return Err(RuntimeError::new(
+                        "completed sibling original invocation mismatch",
+                    ));
                 }
-                record.original_producer.clone().ok_or_else(|| RuntimeError::new("completed sibling original producer missing"))?
+                record.original_producer.clone().ok_or_else(|| {
+                    RuntimeError::new("completed sibling original producer missing")
+                })?
             } else {
                 self.native_tool_activity_owner(call_id, tool_name, &input_hash)?
-                    .or_else(|| self.cowd_bus().and_then(|bus| bus.current_tool_activity_binding(call_id, tool_name)))
-                    .ok_or_else(|| RuntimeError::new("completed sibling original producer unavailable"))?
+                    .or_else(|| {
+                        self.cowd_bus()
+                            .and_then(|bus| bus.current_tool_activity_binding(call_id, tool_name))
+                    })
+                    .ok_or_else(|| {
+                        RuntimeError::new("completed sibling original producer unavailable")
+                    })?
             };
-            let kind = if is_error { "tool.invocation.failed" } else { "tool.invocation.completed" };
+            let kind = if is_error {
+                "tool.invocation.failed"
+            } else {
+                "tool.invocation.completed"
+            };
             let mut verified = 0usize;
-            for observed in observations.iter().filter(|observed| observed.tool_name == tool_name && observed.model_summary == output) {
-                if retained_record.is_some() && observed.invocation_id != call_id { continue; }
-                let invocation_id = retained_record.map_or(observed.invocation_id.as_str(), |record| record.invocation_id.as_str());
+            for observed in observations.iter().filter(|observed| {
+                observed.tool_name == tool_name && observed.model_summary == output
+            }) {
+                if retained_record.is_some() && observed.invocation_id != call_id {
+                    continue;
+                }
+                let invocation_id = retained_record
+                    .map_or(observed.invocation_id.as_str(), |record| {
+                        record.invocation_id.as_str()
+                    });
                 let key = format!("tool-lifecycle:{invocation_id}:{kind}");
-                let Some(event) = store.event_by_idempotency_key(&stream, &key)
-                    .map_err(|error| RuntimeError::new(error.to_string()))? else { continue };
-                let Some(access) = observed.output_envelope.as_ref().and_then(|envelope| envelope.evidence_ref.as_ref()) else { continue };
+                let Some(event) = store
+                    .event_by_idempotency_key(&stream, &key)
+                    .map_err(|error| RuntimeError::new(error.to_string()))?
+                else {
+                    continue;
+                };
+                let Some(access) = observed
+                    .output_envelope
+                    .as_ref()
+                    .and_then(|envelope| envelope.evidence_ref.as_ref())
+                else {
+                    continue;
+                };
                 let raw = &event.payload["runtime_raw_content_v1"];
                 if expected_owner.validate().is_ok()
-                    && event.scope == RuntimeEventScope::Tool && event.schema_version == 1
+                    && event.scope == RuntimeEventScope::Tool
+                    && event.schema_version == 1
                     && event.idempotency_key.as_deref() == Some(key.as_str())
-                    && event.status.as_deref() == Some(if is_error { "failed" } else { "completed" })
-                    && event.kind == kind && event.activity_binding().as_ref() == Some(&expected_owner)
+                    && event.status.as_deref()
+                        == Some(if is_error { "failed" } else { "completed" })
+                    && event.kind == kind
+                    && event.activity_binding().as_ref() == Some(&expected_owner)
                     && event.payload["invocation_id"] == invocation_id
-                    && event.payload["tool_call_id"] == call_id && event.payload["tool_name"] == tool_name
-                    && event.payload["input_hash"] == input_hash && access.is_durable()
+                    && event.payload["tool_call_id"] == call_id
+                    && event.payload["tool_name"] == tool_name
+                    && event.payload["input_hash"] == input_hash
+                    && access.is_durable()
                     && access.visibility_scope == format!("session:{}", self.session_id())
-                    && raw["selector"] == access.retrieval_selector && raw["byte_count"] == access.bytes
-                    && raw["sha256"].as_str().is_some_and(|digest| digest.trim_start_matches("sha256:") == access.sha256.trim_start_matches("sha256:")) {
+                    && raw["selector"] == access.retrieval_selector
+                    && raw["byte_count"] == access.bytes
+                    && raw["sha256"].as_str().is_some_and(|digest| {
+                        digest.trim_start_matches("sha256:")
+                            == access.sha256.trim_start_matches("sha256:")
+                    })
+                {
                     verified += 1;
                 }
             }
-            if verified != 1 { return Err(RuntimeError::new(format!("completed sibling `{call_id}` original durable lifecycle unavailable or ambiguous"))); }
+            if verified != 1 {
+                return Err(RuntimeError::new(format!("completed sibling `{call_id}` original durable lifecycle unavailable or ambiguous")));
+            }
         }
         Ok(())
     }
@@ -4989,6 +6742,10 @@ where
                 Some(&source_evidence_ref),
             )
             .await?;
+        let replayed_failure_kind = invocation
+            .as_ref()
+            .and_then(|record| record.failure_kind)
+            .unwrap_or(crate::tool_invocation::ToolFailureKind::Unknown);
         if let Some(mut terminal) = invocation {
             let sequence = self.session_head_blocking().message_count;
             terminal.session_id = self.session_id().to_string();
@@ -5038,6 +6795,15 @@ where
             &receipt,
             Some(&raw_access),
         ));
+        if is_error {
+            crate::repetition_guard::record_failed_call_receipt(
+                &self.active_repetition_scope(),
+                tool_name,
+                input,
+                replayed_failure_kind,
+                &format!("tool://{}", raw_ref.id()),
+            );
+        }
         let mut summary = receipt.summary;
         if tool_search_activated {
             summary.push_str(
@@ -5197,6 +6963,23 @@ where
         let turn_id = self.active_turn_id();
         let repetition_scope = self.active_repetition_scope();
         let input_hash = crate::tool_invocation::stable_hash(input);
+        if let Some((kind, receipt)) =
+            crate::repetition_guard::failed_call_receipt_for(&repetition_scope, tool_name, input)
+        {
+            let reason =
+                format!(
+                "Runtime did not dispatch this duplicate: the same semantic input already failed \
+                 before dispatch with typed failure `{}`. Reuse the first receipt `{}`; retrying \
+                 unchanged input cannot produce a different result. {}",
+                kind.as_str(), receipt, crate::repetition_guard::SCOPED_RECOVERY_GUIDANCE,
+            );
+            return Some(self.repeated_call_refusal_message(
+                tool_use_id,
+                tool_name,
+                input,
+                &reason,
+            ));
+        }
         // A call that keeps succeeding is still a call that keeps producing the
         // same bytes. The failure ledger cannot see it, and the cumulative counter
         // only diagnoses - run one23 was diagnosed eight times and issued the same
@@ -5451,9 +7234,11 @@ where
         input: &str,
     ) -> crate::context_evidence::ModelReceipt {
         let raw_tokens = crate::context_ledger::estimate_text_tokens(output);
-        let preserve_complete_read = tool_name == "read_file" && !is_error
+        let preserve_complete_read = tool_name == "read_file"
+            && !is_error
             && (delivery_requirement.is_exact()
-                || serde_json::from_str::<serde_json::Value>(input).ok()
+                || serde_json::from_str::<serde_json::Value>(input)
+                    .ok()
                     .is_some_and(|value| value["complete"].as_bool() == Some(true)));
         let exact_delivery = delivery_requirement.is_exact() && !is_error;
         let plan = if exact_delivery {
@@ -5578,7 +7363,7 @@ where
         iterations: usize,
         failure_kind: ToolFailureKind,
         reason: &str,
-    ) {
+    ) -> String {
         let record = self
             .start_tool_invocation_record(tool_use_id, tool_name, input, iterations)
             .failed(failure_kind, reason, now_ms());
@@ -5588,6 +7373,7 @@ where
             self.session_head_blocking().message_count,
             None,
         );
+        record.invocation_id
     }
 
     pub(super) fn record_tool_invocation_event(
@@ -5599,7 +7385,11 @@ where
     ) {
         #[cfg(test)]
         if record.tool_call_id == "ra-read" {
-            eprintln!("ra_lifecycle_writer call=ra-read kind={kind} raw_access={} producer_present={}", raw_access.is_some(), record.original_producer.is_some());
+            eprintln!(
+                "ra_lifecycle_writer call=ra-read kind={kind} raw_access={} producer_present={}",
+                raw_access.is_some(),
+                record.original_producer.is_some()
+            );
         }
         let mut payload = serde_json::to_value(record).unwrap_or_else(
             |error| serde_json::json!({ "serialization_error": error.to_string() }),
@@ -5624,7 +7414,9 @@ where
                 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
             {
                 #[cfg(test)]
-                if record.tool_call_id == "ra-read" { eprintln!("ra_lifecycle_writer call=ra-read kind={kind} rejected=raw_identity"); }
+                if record.tool_call_id == "ra-read" {
+                    eprintln!("ra_lifecycle_writer call=ra-read kind={kind} rejected=raw_identity");
+                }
                 tracing::warn!("Tool terminal raw identity failed its original writer binding");
                 return;
             }
@@ -5683,7 +7475,9 @@ where
         plan: &GovernedToolPlan,
     ) -> Result<(), RuntimeError> {
         if let Some(store) = self.runtime_event_store.as_ref() {
-            let context = self.cowd_bus().and_then(crate::CowdEventBus::current_execution_context);
+            let context = self
+                .cowd_bus()
+                .and_then(crate::CowdEventBus::current_execution_context);
             persist_governed_tool_plan_event(store, self.session_id(), context.as_ref(), plan)?;
         }
         if let Ok(mut plans) = self.turn_governed_tool_plans.lock() {
@@ -6422,7 +8216,8 @@ mod agentic_action_body_tests {
             model_observation: None,
             workspace_prior_state: None,
         };
-        let outcome = crate::RuntimeToolExecutionOutcome { pending_agent_batch: None,
+        let outcome = crate::RuntimeToolExecutionOutcome {
+            pending_agent_batch: None,
             tool_use_id: "original-use".into(),
             tool_name: "execute_code".into(),
             status: crate::RuntimeToolExecutionStatus::Executed,
@@ -6482,6 +8277,39 @@ mod agentic_action_body_tests {
     }
 
     #[test]
+    fn duplicate_failure_is_refused_by_dispatch_owner_with_first_receipt() {
+        use crate::repetition_guard::*;
+        use crate::ToolFailureKind;
+        let store = std::sync::Arc::new(crate::RuntimeEventStore::for_test());
+        let runtime = repetition_runtime(store.clone());
+        let scope = runtime.active_repetition_scope();
+        let first = r#"{"path":"proof.txt","line":1}"#;
+        let duplicate = r#"{ "line": 1, "path": "proof.txt" }"#;
+        record_failed_call_receipt(
+            &scope,
+            "read_file",
+            first,
+            ToolFailureKind::PermissionDenied,
+            "tool://first-proof",
+        );
+        let refused = runtime
+            .blocked_repeated_call("read_file", "duplicate", duplicate, 1)
+            .expect("the execution owner must refuse before invoking the tool");
+        assert!(refused.blocks.iter().any(|block| matches!(
+            block, super::ContentBlock::ToolResult { output, is_error: true, .. }
+                if output.contains("tool://first-proof") && output.contains("permission_denied")
+        )));
+        let fresh = repetition_runtime(std::sync::Arc::new(crate::RuntimeEventStore::for_test()));
+        assert!(fresh
+            .blocked_repeated_call("read_file", "fresh", first, 1)
+            .is_none());
+        assert!(repetition_runtime(store)
+            .blocked_repeated_call("read_file", "same-owner", first, 1)
+            .is_some());
+        clear_turn(&scope);
+    }
+
+    #[test]
     fn r1_repetition_same_session_turn_isolated_across_runtimes() {
         use crate::repetition_guard::*;
 
@@ -6492,15 +8320,22 @@ mod agentic_action_body_tests {
         for _ in 0..repeated_call_block_bound_for("read_file", input) {
             record_repeated_call(&first_scope, "read_file", &input_hash);
         }
-        assert!(first.blocked_repeated_call("read_file", "first", input, 1).is_some());
+        assert!(first
+            .blocked_repeated_call("read_file", "first", input, 1)
+            .is_some());
         for _ in 0..8 {
-            let fresh = repetition_runtime(std::sync::Arc::new(crate::RuntimeEventStore::for_test()));
+            let fresh =
+                repetition_runtime(std::sync::Arc::new(crate::RuntimeEventStore::for_test()));
             let fresh_scope = fresh.active_repetition_scope();
             assert_ne!(first_scope, fresh_scope);
-            assert!(fresh.blocked_repeated_call("read_file", "fresh", input, 1).is_none());
+            assert!(fresh
+                .blocked_repeated_call("read_file", "fresh", input, 1)
+                .is_none());
             clear_failure_breakers(&fresh_scope);
             clear_breakers_for_role(&fresh_scope, true);
-            assert!(first.blocked_repeated_call("read_file", "first", input, 1).is_some());
+            assert!(first
+                .blocked_repeated_call("read_file", "first", input, 1)
+                .is_some());
         }
         clear_turn(&first_scope);
     }
@@ -6527,16 +8362,31 @@ mod agentic_action_body_tests {
             );
             let delegated = repetition_runtime(store.clone()).with_cowd_event_bus(bus);
             assert_eq!(scope, delegated.active_repetition_scope());
-            assert!(delegated.blocked_repeated_call("read_file", "delegated", input, 1).is_none());
-            record_repeated_call(&delegated.active_repetition_scope(), "read_file", &input_hash);
-            assert!(!clear_breakers_for_role(&delegated.active_repetition_scope(), false));
+            assert!(delegated
+                .blocked_repeated_call("read_file", "delegated", input, 1)
+                .is_none());
+            record_repeated_call(
+                &delegated.active_repetition_scope(),
+                "read_file",
+                &input_hash,
+            );
+            assert!(!clear_breakers_for_role(
+                &delegated.active_repetition_scope(),
+                false
+            ));
             clear_failure_breakers(&delegated.active_repetition_scope());
         }
         let next_delegated = repetition_runtime(store);
-        assert!(next_delegated.blocked_repeated_call("read_file", "next", input, 1).is_some());
-        assert!(root.blocked_repeated_call("read_file", "root", input, 1).is_some());
+        assert!(next_delegated
+            .blocked_repeated_call("read_file", "next", input, 1)
+            .is_some());
+        assert!(root
+            .blocked_repeated_call("read_file", "root", input, 1)
+            .is_some());
         assert!(clear_breakers_for_role(&scope, true));
-        assert!(root.blocked_repeated_call("read_file", "new-turn", input, 1).is_none());
+        assert!(root
+            .blocked_repeated_call("read_file", "new-turn", input, 1)
+            .is_none());
         clear_turn(&scope);
     }
 
@@ -6893,17 +8743,32 @@ mod agentic_action_body_tests {
                 .unwrap();
             let owner = original.activity_binding().unwrap();
             let start_revision = original.payload["graph_revision"].as_u64().unwrap();
-            let start = store.list_stream_after(&graph.id, start_revision - 1, start_revision, 1, 4 * 1024 * 1024)
-                .unwrap().remove(0);
+            let start = store
+                .list_stream_after(
+                    &graph.id,
+                    start_revision - 1,
+                    start_revision,
+                    1,
+                    4 * 1024 * 1024,
+                )
+                .unwrap()
+                .remove(0);
             assert_eq!(start.transaction_id, original.transaction_id);
             assert_eq!(start.commit_cursor, original.commit_cursor);
             let start_event = super::original_ticket_start_event(&store, &start).unwrap();
             let binding = match start_event {
-                crate::execution_core::graph::ExecutionGraphEvent::NodeTransitioned { node_id, binding: Some(binding), .. }
-                    if node_id == "original-node" => binding,
+                crate::execution_core::graph::ExecutionGraphEvent::NodeTransitioned {
+                    node_id,
+                    binding: Some(binding),
+                    ..
+                } if node_id == "original-node" => binding,
                 other => panic!("original node start missing binding: {other:?}"),
             };
-            let spec = graph.nodes.iter().find(|node| node.id == "original-node").unwrap();
+            let spec = graph
+                .nodes
+                .iter()
+                .find(|node| node.id == "original-node")
+                .unwrap();
             let ticket = crate::execution_core::NodeExecutionTicket {
                 graph_id: graph.id.clone(),
                 node_id: spec.id.clone(),
@@ -6932,7 +8797,10 @@ mod agentic_action_body_tests {
             .without_memory()
             .with_runtime_event_store(store.clone())
             .with_cowd_event_bus(bus);
-            assert_eq!(runtime.root_effect_owner_for_ticket(&ticket).unwrap(), (owner.clone(), ticket.attempt));
+            assert_eq!(
+                runtime.root_effect_owner_for_ticket(&ticket).unwrap(),
+                (owner.clone(), ticket.attempt)
+            );
             let plane = runtime.tool_execution_plane.clone();
             let locks = plane.scope_locks().clone();
             let resolver =
@@ -7788,13 +9656,11 @@ mod checkpoint_scope_366_tests {
             );
             let paths = checkpoint_paths_for_admission(&link, Some(lease)).unwrap();
             assert_eq!(paths, vec!["alias"]);
-            assert!(
-                tools::checkpoint::checkpoint_create_in(
-                    root.path(),
-                    tools::checkpoint::CheckpointCreateInput { label: None, paths }
-                )
-                .is_err()
-            );
+            assert!(tools::checkpoint::checkpoint_create_in(
+                root.path(),
+                tools::checkpoint::CheckpointCreateInput { label: None, paths }
+            )
+            .is_err());
         }
     }
 
@@ -7952,12 +9818,10 @@ mod checkpoint_scope_366_tests {
                 }));
             }
             if !allowed && !fail {
-                assert!(
-                    validation
-                        .findings
-                        .iter()
-                        .any(|s| s.contains("checkpoint_authorization_denied"))
-                );
+                assert!(validation
+                    .findings
+                    .iter()
+                    .any(|s| s.contains("checkpoint_authorization_denied")));
             }
         }
     }
@@ -7965,8 +9829,8 @@ mod checkpoint_scope_366_tests {
 
 #[cfg(test)]
 mod s3_settled_child_outcome_tests {
-    use super::ToolError;
     use super::delegated_child_outcome_error;
+    use super::ToolError;
 
     /// 033 S3: a delegated child's named refusal is a settled outcome and
     /// stays a named failure; only an effect that is still unknown is
@@ -7981,11 +9845,15 @@ mod s3_settled_child_outcome_tests {
             "a settled refusal must not poison the batch as an unknown effect: {refused:?}"
         );
         assert!(
-            refused.to_string().contains("proof_actual_input_extent_unsupported"),
+            refused
+                .to_string()
+                .contains("proof_actual_input_extent_unsupported"),
             "the named reason stays readable: {refused:?}"
         );
         assert!(
-            !refused.to_string().contains("original child receipt remains unsettled"),
+            !refused
+                .to_string()
+                .contains("original child receipt remains unsettled"),
             "a settled refusal is not an unsettled receipt: {refused:?}"
         );
 
@@ -7997,7 +9865,9 @@ mod s3_settled_child_outcome_tests {
             "an unknown effect stays unknown: {unknown:?}"
         );
         assert!(
-            unknown.to_string().contains("original child receipt remains unsettled"),
+            unknown
+                .to_string()
+                .contains("original child receipt remains unsettled"),
             "an unknown effect is still reported as an unsettled receipt: {unknown:?}"
         );
     }

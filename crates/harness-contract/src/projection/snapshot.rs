@@ -349,12 +349,21 @@ pub struct ContextUsageProjection {
     pub components: Vec<ContextComponentUsage>,
 }
 
-/// Stable, ID-deduplicated counters for a running execution.  A missing live
+pub const RUN_METRICS_SCHEMA_REVISION: u64 = 1;
+pub const RUN_METRICS_SCOPE: &str = "execution_live_invocations_v1";
+
+/// Stable, ID-deduplicated counters for a running execution. A missing live
 /// projection is intentionally distinct from zero-valued counters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default)]
+///
+/// `tool_invocations` counts distinct invocation references observed by the
+/// live reducer. It is not the eval lifecycle-final `tool_calls` metric.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RunMetricsProjection {
+    pub metrics_schema_revision: u64,
+    pub scope: String,
     #[serde(default)]
-    pub tool_calls: u64,
+    pub tool_invocations: u64,
     #[serde(default)]
     pub memory_recalls: u64,
     #[serde(default)]
@@ -382,6 +391,27 @@ pub struct RunMetricsProjection {
     /// Sum of uncached input, output, cache creation and cache-read tokens.
     #[serde(default)]
     pub total_tokens: u64,
+}
+
+impl Default for RunMetricsProjection {
+    fn default() -> Self {
+        Self {
+            metrics_schema_revision: RUN_METRICS_SCHEMA_REVISION,
+            scope: RUN_METRICS_SCOPE.to_string(),
+            tool_invocations: 0,
+            memory_recalls: 0,
+            memory_evidence: 0,
+            approvals: 0,
+            context_items: 0,
+            files_touched: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_creation_input_tokens: 0,
+            cache_read_input_tokens: 0,
+            cache_dimensions_known: false,
+            total_tokens: 0,
+        }
+    }
 }
 
 /// Runtime-owned latency attribution for one execution.
@@ -1074,10 +1104,18 @@ pub struct HistoryVerificationProgress {
 impl HistoryVerificationProgress {
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.source_fence_identity.strip_prefix("sha256:").is_some_and(|value|
-            value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+        self.source_fence_identity
+            .strip_prefix("sha256:")
+            .is_some_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            })
             && self.verified_through <= self.target_cursor
-            && self.position.is_none_or(|(cursor, _)| cursor <= self.target_cursor)
+            && self
+                .position
+                .is_none_or(|(cursor, _)| cursor <= self.target_cursor)
     }
 }
 
@@ -1283,6 +1321,47 @@ mod tests {
         execution_id: String,
         revision: u64,
         cursor: u64,
+    }
+
+    #[test]
+    fn run_metrics_projection_has_one_versioned_invocation_authority() {
+        let metrics = RunMetricsProjection {
+            tool_invocations: 4,
+            ..RunMetricsProjection::default()
+        };
+        let encoded = serde_json::to_value(&metrics).expect("live metrics serialize");
+        assert_eq!(
+            encoded["metrics_schema_revision"],
+            RUN_METRICS_SCHEMA_REVISION
+        );
+        assert_eq!(encoded["scope"], RUN_METRICS_SCOPE);
+        assert_eq!(encoded["tool_invocations"], 4);
+        assert!(encoded.get("tool_calls").is_none());
+        let decoded: RunMetricsProjection =
+            serde_json::from_value(encoded).expect("versioned live metrics deserialize");
+        assert_eq!(decoded, metrics);
+
+        let mut legacy = serde_json::to_value(RunMetricsProjection::default())
+            .expect("default live metrics serialize");
+        legacy
+            .as_object_mut()
+            .expect("metrics object")
+            .remove("metrics_schema_revision");
+        legacy
+            .as_object_mut()
+            .expect("metrics object")
+            .remove("scope");
+        legacy
+            .as_object_mut()
+            .expect("metrics object")
+            .remove("tool_invocations");
+        legacy["tool_calls"] = serde_json::json!(4);
+        assert!(serde_json::from_value::<RunMetricsProjection>(legacy).is_err());
+
+        let mut alias = serde_json::to_value(RunMetricsProjection::default())
+            .expect("default live metrics serialize");
+        alias["tool_calls"] = serde_json::json!(4);
+        assert!(serde_json::from_value::<RunMetricsProjection>(alias).is_err());
     }
 
     #[test]

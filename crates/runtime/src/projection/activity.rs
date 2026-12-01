@@ -1406,7 +1406,7 @@ pub(super) fn requires_activity_binding(event: &DurableRuntimeEvent) -> bool {
 }
 
 fn is_public_reasoning_event(event: &DurableRuntimeEvent) -> bool {
-    event.kind == "model.item_completed"
+    event.kind == "model_items"
         && event.payload.get("kind").is_some_and(|kind| {
             kind.as_str().is_some_and(|kind| {
                 matches!(
@@ -3244,7 +3244,7 @@ mod tests {
             events.push(bound_event(
                 RuntimeEventScope::Session,
                 &format!("reasoning:{agent}"),
-                "model.item_completed",
+                "model_items",
                 "completed",
                 cursor,
                 reasoning_binding,
@@ -3324,7 +3324,7 @@ mod tests {
         let event = bound_event(
             RuntimeEventScope::Session,
             "reasoning",
-            "model.item_completed",
+            "model_items",
             "completed",
             1,
             activity_binding(

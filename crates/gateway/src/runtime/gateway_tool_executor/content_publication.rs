@@ -155,17 +155,13 @@ impl GatewayToolExecutor {
                 sha256,
             } => {
                 services
-                    .read_authorized_publication_page(
+                    .authorized_publication_source(
                         &content_ref,
                         &sha256,
                         session_id,
                         binding.authorized_scopes,
-                        1,
-                        None,
                     )
-                    .await
                     .map_err(|error| ToolError::new(error.to_string()))?
-                    .source
             }
         };
         if artifact.bytes == 0 {

@@ -547,10 +547,10 @@ pub(super) async fn resume_runtime_objective(
     // ingress graph the Runtime Host will compile for this input.
     let turn_id = format!("resume-turn-{}", uuid::Uuid::new_v4());
     let request_id = format!("resume-objective:{objective_id}:{turn_id}");
-    let root_execution_id =
-        runtime::session_ingress_graph_id(&session_id, &request_id, &turn_id);
+    let root_execution_id = runtime::session_ingress_graph_id(&session_id, &request_id, &turn_id);
     let binding = runtime
         .resume_objective_program(&objective_id, &session_id, &turn_id, &root_execution_id)
+        .await
         .map_err(|error| {
             runtime_event_error(
                 StatusCode::CONFLICT,
@@ -558,9 +558,7 @@ pub(super) async fn resume_runtime_objective(
             )
         })?;
     let envelope = SessionInputEnvelope::text(session_id.clone(), InputSourceKind::Api, content)
-        .with_source_ref(format!(
-            "api:/api/runtime/objectives/{objective_id}/resume"
-        ))
+        .with_source_ref(format!("api:/api/runtime/objectives/{objective_id}/resume"))
         .with_idempotency_key(request_id)
         .with_metadata(serde_json::json!({
             "turn_id": turn_id,
@@ -870,34 +868,42 @@ mod read_evidence_api_tests {
     use super::*;
     #[tokio::test]
     async fn evaluator_owner_context_reaches_registered_read_handler() {
-        check_evaluator_read_paths([
-            "live-scenarios-v1",
-            "live-one-team-v1",
-            "live-u5-fairness-v1",
-        ]
-        .into_iter()
-        .flat_map(|corpus| {
+        check_evaluator_read_paths(
             [
-                "Cargo.toml",
-                "crates/runtime/Cargo.toml",
-                "src/a.rs",
-                "crates/runtime/src/lib.rs",
-                "crates/tools/src/lib.rs",
-                "crates/memory/src/lib.rs",
+                "live-scenarios-v1",
+                "live-one-team-v1",
+                "live-u5-fairness-v1",
             ]
             .into_iter()
-            .map(move |path| (corpus, path))
-        })
-        .chain([
-            "Cargo.toml",
-            "crates/tools/src/lib.rs",
-            "crates/runtime/src/lib.rs",
-            "crates/memory/src/lib.rs",
-            "crates/gateway/src/main.rs",
-            "crates/provider/src/lib.rs",
-            "crates/harness-eval/src/lib.rs",
-            "src/a.rs",
-        ].into_iter().map(|path| ("live-batchread-v1", path))).collect()).await;
+            .flat_map(|corpus| {
+                [
+                    "Cargo.toml",
+                    "crates/runtime/Cargo.toml",
+                    "src/a.rs",
+                    "crates/runtime/src/lib.rs",
+                    "crates/tools/src/lib.rs",
+                    "crates/memory/src/lib.rs",
+                ]
+                .into_iter()
+                .map(move |path| (corpus, path))
+            })
+            .chain(
+                [
+                    "Cargo.toml",
+                    "crates/tools/src/lib.rs",
+                    "crates/runtime/src/lib.rs",
+                    "crates/memory/src/lib.rs",
+                    "crates/gateway/src/main.rs",
+                    "crates/provider/src/lib.rs",
+                    "crates/harness-eval/src/lib.rs",
+                    "src/a.rs",
+                ]
+                .into_iter()
+                .map(|path| ("live-batchread-v1", path)),
+            )
+            .collect(),
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -906,44 +912,78 @@ mod read_evidence_api_tests {
         let input = std::env::var_os("COWD_TEST_HARNESS_CONTROL_INPUT")
             .expect("same bytes exported by original Harness producer");
         let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
-        let content = cases.iter().find(|case| case["selector"] == "live_small_two_team_collaboration")
-            .unwrap()["content"].as_str().unwrap();
+        let content = cases
+            .iter()
+            .find(|case| case["selector"] == "live_small_two_team_collaboration")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap();
         let (line, prompt) = content.split_once('\n').unwrap();
-        let control: Value = serde_json::from_str(line.strip_prefix("COWD_EVAL_CONTROL ").unwrap()).unwrap();
+        let control: Value =
+            serde_json::from_str(line.strip_prefix("COWD_EVAL_CONTROL ").unwrap()).unwrap();
         assert_eq!(control["corpus_id"], "live-small-team-v1");
         assert_eq!(prompt, "original controlled input");
-        check_evaluator_read_paths([
-            "crates/runtime/src/lib.rs",
-            "crates/runtime/src/agentic/execution/dispatch.rs",
-            "crates/gateway/src/main.rs",
-            "crates/gateway/src/api_routes/runtime_routes.rs",
-            "crates/runtime-extra/src/lib.rs",
-            "crates/tools/src/lib.rs",
-            "Cargo.toml",
-        ].into_iter().map(|path| ("live-small-team-v1", path)).collect()).await;
+        check_evaluator_read_paths(
+            [
+                "crates/runtime/src/lib.rs",
+                "crates/runtime/src/agentic/execution/dispatch.rs",
+                "crates/gateway/src/main.rs",
+                "crates/gateway/src/api_routes/runtime_routes.rs",
+                "crates/runtime-extra/src/lib.rs",
+                "crates/tools/src/lib.rs",
+                "Cargo.toml",
+            ]
+            .into_iter()
+            .map(|path| ("live-small-team-v1", path))
+            .collect(),
+        )
+        .await;
     }
 
     #[tokio::test]
     #[ignore = "requires immutable envelopes exported by the actual Harness producer exact test"]
     async fn original_team_profile_exports_reach_owner_reader_and_reject_outside() {
-        let input = std::env::var_os("COWD_TEST_HARNESS_CONTROL_INPUT").expect("same Harness export");
+        let input =
+            std::env::var_os("COWD_TEST_HARNESS_CONTROL_INPUT").expect("same Harness export");
         let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(input).unwrap()).unwrap();
         for (selector, corpus) in [
-            ("live_group_theory_ai_research_simulation", "live-group-theory-v1"),
-            ("live_explicit_team_requirement", "live-three-domain-team-v1"),
+            (
+                "live_group_theory_ai_research_simulation",
+                "live-group-theory-v1",
+            ),
+            (
+                "live_explicit_team_requirement",
+                "live-three-domain-team-v1",
+            ),
             ("live_team_projection", "live-three-domain-team-v1"),
             ("live_agent_escalation", "live-agent-escalation-v1"),
-            ("live_qwen38_large_scale_collaboration", "live-large-scale-v1"),
+            (
+                "live_qwen38_large_scale_collaboration",
+                "live-large-scale-v1",
+            ),
         ] {
-            let content = cases.iter().find(|v| v["selector"] == selector).unwrap()["content"].as_str().unwrap();
+            let content = cases.iter().find(|v| v["selector"] == selector).unwrap()["content"]
+                .as_str()
+                .unwrap();
             let (line, prompt) = content.split_once('\n').unwrap();
-            let control: Value = serde_json::from_str(line.strip_prefix("COWD_EVAL_CONTROL ").unwrap()).unwrap();
-            assert_eq!(control["corpus_id"], corpus); assert_eq!(prompt, "original controlled input");
+            let control: Value =
+                serde_json::from_str(line.strip_prefix("COWD_EVAL_CONTROL ").unwrap()).unwrap();
+            assert_eq!(control["corpus_id"], corpus);
+            assert_eq!(prompt, "original controlled input");
         }
         check_evaluator_read_paths(vec![
-            ("live-group-theory-v1", "crates/runtime/src/agentic/program.rs"),
-            ("live-group-theory-v1", "crates/runtime/src/agentic/action_service.rs"),
-            ("live-group-theory-v1", "crates/runtime/src/agentic/execution.rs"),
+            (
+                "live-group-theory-v1",
+                "crates/runtime/src/agentic/program.rs",
+            ),
+            (
+                "live-group-theory-v1",
+                "crates/runtime/src/agentic/action_service.rs",
+            ),
+            (
+                "live-group-theory-v1",
+                "crates/runtime/src/agentic/execution.rs",
+            ),
             ("live-group-theory-v1", "crates/runtime/src/lib.rs"),
             ("live-group-theory-v1", "Cargo.toml"),
             ("live-three-domain-team-v1", "crates/runtime/src/lib.rs"),
@@ -953,10 +993,17 @@ mod read_evidence_api_tests {
             ("live-agent-escalation-v1", "crates/runtime/src/lib.rs"),
             ("live-agent-escalation-v1", "crates/gateway/src/main.rs"),
             ("live-agent-escalation-v1", "crates/memory/src/lib.rs"),
-            ("live-large-scale-v1", "crates/runtime/src/agentic/program.rs"),
-            ("live-large-scale-v1", "crates/gateway/src/api_routes/runtime_routes.rs"),
+            (
+                "live-large-scale-v1",
+                "crates/runtime/src/agentic/program.rs",
+            ),
+            (
+                "live-large-scale-v1",
+                "crates/gateway/src/api_routes/runtime_routes.rs",
+            ),
             ("live-large-scale-v1", "crates/runtime/src/lib.rs"),
-        ]).await;
+        ])
+        .await;
     }
 
     async fn check_evaluator_read_paths(cases: Vec<(&str, &str)>) {
@@ -965,13 +1012,20 @@ mod read_evidence_api_tests {
         impl Drop for Restore {
             fn drop(&mut self) {
                 for (key, value) in &self.0 {
-                    if let Some(value) = value { std::env::set_var(key, value); }
-                    else { std::env::remove_var(key); }
+                    if let Some(value) = value {
+                        std::env::set_var(key, value);
+                    } else {
+                        std::env::remove_var(key);
+                    }
                 }
             }
         }
-        let _restore = Restore(["COWD_EVAL_HARNESS", "COWD_EVAL_CORPUS_ID"]
-            .into_iter().map(|key| (key, std::env::var_os(key))).collect());
+        let _restore = Restore(
+            ["COWD_EVAL_HARNESS", "COWD_EVAL_CORPUS_ID"]
+                .into_iter()
+                .map(|key| (key, std::env::var_os(key)))
+                .collect(),
+        );
         let principal = AuthenticatedPrincipal(super::super::test_human_principal());
         for (corpus, path) in cases {
             let state = crate::api_routes::tests::test_state();
@@ -1091,15 +1145,37 @@ mod read_evidence_api_tests {
                             .contains(&path))
                         || (corpus == "live-u5-fairness-v1"
                             && ["Cargo.toml", "crates/runtime/Cargo.toml"].contains(&path))
-                        || (corpus == "live-group-theory-v1" && ["crates/runtime/src/agentic/program.rs",
-                            "crates/runtime/src/agentic/action_service.rs", "crates/runtime/src/agentic/execution.rs"].contains(&path))
-                        || (corpus == "live-three-domain-team-v1" && ["crates/runtime/src/lib.rs",
-                            "crates/memory/src/lib.rs", "crates/gateway/src/main.rs"].contains(&path))
-                        || (corpus == "live-agent-escalation-v1" && ["crates/runtime/src/lib.rs", "crates/gateway/src/main.rs"].contains(&path))
-                        || (corpus == "live-large-scale-v1" && ["crates/runtime/src/agentic/program.rs", "crates/gateway/src/api_routes/runtime_routes.rs"].contains(&path))
+                        || (corpus == "live-group-theory-v1"
+                            && [
+                                "crates/runtime/src/agentic/program.rs",
+                                "crates/runtime/src/agentic/action_service.rs",
+                                "crates/runtime/src/agentic/execution.rs",
+                            ]
+                            .contains(&path))
+                        || (corpus == "live-three-domain-team-v1"
+                            && [
+                                "crates/runtime/src/lib.rs",
+                                "crates/memory/src/lib.rs",
+                                "crates/gateway/src/main.rs",
+                            ]
+                            .contains(&path))
+                        || (corpus == "live-agent-escalation-v1"
+                            && ["crates/runtime/src/lib.rs", "crates/gateway/src/main.rs"]
+                                .contains(&path))
+                        || (corpus == "live-large-scale-v1"
+                            && [
+                                "crates/runtime/src/agentic/program.rs",
+                                "crates/gateway/src/api_routes/runtime_routes.rs",
+                            ]
+                            .contains(&path))
                         || (corpus == "live-small-team-v1"
-                            && ["crates/runtime/src/lib.rs", "crates/runtime/src/agentic/execution/dispatch.rs",
-                                "crates/gateway/src/main.rs", "crates/gateway/src/api_routes/runtime_routes.rs"].contains(&path))
+                            && [
+                                "crates/runtime/src/lib.rs",
+                                "crates/runtime/src/agentic/execution/dispatch.rs",
+                                "crates/gateway/src/main.rs",
+                                "crates/gateway/src/api_routes/runtime_routes.rs",
+                            ]
+                            .contains(&path))
                         || (corpus == "live-batchread-v1"
                             && [
                                 "Cargo.toml",
@@ -1109,7 +1185,8 @@ mod read_evidence_api_tests {
                                 "crates/gateway/src/main.rs",
                                 "crates/provider/src/lib.rs",
                                 "crates/harness-eval/src/lib.rs",
-                            ].contains(&path)))
+                            ]
+                            .contains(&path)))
                 {
                     assert_eq!(page.reads.len(), 1, "{page:?}");
                     let read = &page.reads[0];
@@ -1528,15 +1605,16 @@ mod timeline_cursor_tests {
         let session = "r453-gateway-timeline";
         let mut expected = Vec::new();
         for index in 0..2 {
-            let mut graph =
-                harness_contract::execution_graph::ExecutionGraph::new(format!("r453 Gateway {index}"))
-                    .with_lineage(harness_contract::execution_graph::ExecutionGraphLineage {
-                        session_id: session.into(),
-                        turn_id: format!("r453-turn-{index}"),
-                        root_task_id: format!("r453-task-{index}"),
-                        task_id: format!("r453-task-{index}"),
-                        generation: 1,
-                    });
+            let mut graph = harness_contract::execution_graph::ExecutionGraph::new(format!(
+                "r453 Gateway {index}"
+            ))
+            .with_lineage(harness_contract::execution_graph::ExecutionGraphLineage {
+                session_id: session.into(),
+                turn_id: format!("r453-turn-{index}"),
+                root_task_id: format!("r453-task-{index}"),
+                task_id: format!("r453-task-{index}"),
+                generation: 1,
+            });
             for node in 0..3 {
                 let mut spec = harness_contract::execution_graph::ExecutionNodeSpec::new(
                     harness_contract::execution_graph::ExecutionNodeKind::InlineModel,
@@ -1774,7 +1852,8 @@ mod timeline_cursor_tests {
             .event_reader()
             .session_timeline_events("surface-session", None, 100)
             .unwrap();
-        let surface = page.events
+        let surface = page
+            .events
             .into_iter()
             .map(super::RuntimeEvent::from)
             .collect::<Vec<_>>();
@@ -1815,7 +1894,8 @@ mod timeline_cursor_tests {
             .event_reader()
             .session_timeline_events("foreign-session", None, 100)
             .unwrap()
-            .events.is_empty());
+            .events
+            .is_empty());
         assert_eq!(
             super::runtime_event_error(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
@@ -2334,16 +2414,43 @@ mod v2_upgrade_tests {
     #[test]
     fn new_team_profile_grants_keep_session_owner_and_flag_required() {
         for (corpus, scopes) in [
-            ("live-group-theory-v1", vec!["read:crates/runtime/src/agentic/program.rs", "read:crates/runtime/src/agentic/action_service.rs", "read:crates/runtime/src/agentic/execution.rs"]),
-            ("live-three-domain-team-v1", vec!["read:crates/runtime", "read:crates/memory", "read:crates/gateway"]),
-            ("live-agent-escalation-v1", vec!["read:crates/runtime", "read:crates/gateway"]),
+            (
+                "live-group-theory-v1",
+                vec![
+                    "read:crates/runtime/src/agentic/program.rs",
+                    "read:crates/runtime/src/agentic/action_service.rs",
+                    "read:crates/runtime/src/agentic/execution.rs",
+                ],
+            ),
+            (
+                "live-three-domain-team-v1",
+                vec![
+                    "read:crates/runtime",
+                    "read:crates/memory",
+                    "read:crates/gateway",
+                ],
+            ),
+            (
+                "live-agent-escalation-v1",
+                vec!["read:crates/runtime", "read:crates/gateway"],
+            ),
         ] {
-            assert_eq!(evaluation_projection_resource_grants(Some("1"), Some(corpus), true), scopes);
-            for (harness, owner) in [(None,true),(Some("0"),true),(Some("1"),false)] {
-                assert!(evaluation_projection_resource_grants(harness, Some(corpus), owner).is_empty());
+            assert_eq!(
+                evaluation_projection_resource_grants(Some("1"), Some(corpus), true),
+                scopes
+            );
+            for (harness, owner) in [(None, true), (Some("0"), true), (Some("1"), false)] {
+                assert!(
+                    evaluation_projection_resource_grants(harness, Some(corpus), owner).is_empty()
+                );
             }
         }
-        assert!(evaluation_projection_resource_grants(Some("1"), Some("live-large-scale-v1"), false).is_empty());
+        assert!(evaluation_projection_resource_grants(
+            Some("1"),
+            Some("live-large-scale-v1"),
+            false
+        )
+        .is_empty());
     }
 
     #[test]
@@ -2378,9 +2485,12 @@ mod v2_upgrade_tests {
             evaluation_projection_resource_grants(Some("1"), Some("live-batchread-v1"), true),
             vec![
                 "read:Cargo.toml",
-                "read:crates/tools/src/lib.rs", "read:crates/runtime/src/lib.rs",
-                "read:crates/memory/src/lib.rs", "read:crates/gateway/src/main.rs",
-                "read:crates/provider/src/lib.rs", "read:crates/harness-eval/src/lib.rs",
+                "read:crates/tools/src/lib.rs",
+                "read:crates/runtime/src/lib.rs",
+                "read:crates/memory/src/lib.rs",
+                "read:crates/gateway/src/main.rs",
+                "read:crates/provider/src/lib.rs",
+                "read:crates/harness-eval/src/lib.rs",
             ]
         );
         assert_eq!(
@@ -2699,8 +2809,7 @@ pub(super) async fn get_runtime_timeline(
             && left.kind == right.kind
     });
     let combined_total = domain_total + lifecycle_total;
-    let combined_has_more =
-        domain_has_more || lifecycle_page.has_more || events.len() > limit;
+    let combined_has_more = domain_has_more || lifecycle_page.has_more || events.len() > limit;
     events.truncate(limit);
     let mut next_cursor = cursor;
     for event in &events {
@@ -3027,7 +3136,11 @@ async fn required_writer_observer<'a>(
 mod resume_objective_route_tests {
     use super::*;
 
-    fn goal(completion: &str, waiting: bool, terminal: bool) -> harness_contract::goal::GoalContract {
+    fn goal(
+        completion: &str,
+        waiting: bool,
+        terminal: bool,
+    ) -> harness_contract::goal::GoalContract {
         let mut value = serde_json::json!({
             "id": "goal:graph-old",
             "session_id": "session-resume",

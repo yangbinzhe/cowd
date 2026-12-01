@@ -180,7 +180,7 @@ fn activation_decision(
     if !policy.allowed_ids.is_empty() && !policy.allowed_ids.contains(&descriptor.canonical_id) {
         return (
             ToolActivationStatus::Denied,
-            "tool is outside the allowed set",
+            "tool is outside this role's allowed capability closure",
         );
     }
     if permission_rank(descriptor.required_permission) > permission_rank(policy.maximum_permission)
@@ -285,6 +285,35 @@ mod tests {
         assert_eq!(state.revision, 2);
         assert!(state.active.contains("custom_reader"));
         assert!(!state.active.contains("edit"));
+    }
+
+    #[test]
+    fn role_denied_activation_is_explicit_and_never_exposed() {
+        let receipt = ToolDiscoveryReceipt {
+            query: "files".to_string(),
+            catalog_revision: 3,
+            descriptors: vec![
+                descriptor("custom_reader", ToolPermissionMode::ReadOnly),
+                descriptor("edit", ToolPermissionMode::WorkspaceWrite),
+            ],
+            activation_candidates: vec!["custom_reader".to_string(), "edit".to_string()],
+        };
+        let policy = ToolExposurePolicy {
+            allowed_ids: BTreeSet::from(["custom_reader".to_string()]),
+            maximum_permission: ToolPermissionMode::DangerFullAccess,
+            supports_dynamic_exposure: true,
+        };
+        let planner = ToolExposurePlanner;
+        let mut state = planner.plan(&receipt, Vec::new(), &policy);
+        let activation = planner.activate(&mut state, &receipt, &policy);
+        let denied = activation
+            .decisions
+            .iter()
+            .find(|decision| decision.canonical_id == "edit")
+            .expect("role denial decision");
+        assert_eq!(denied.status, ToolActivationStatus::Denied);
+        assert!(denied.reason.contains("role's allowed capability closure"));
+        assert!(!state.active.contains("edit") && !state.deferred.contains("edit"));
     }
 
     #[test]

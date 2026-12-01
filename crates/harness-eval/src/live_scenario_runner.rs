@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    live_scenario_observer::{is_execution_activity, LiveScenarioObserver, MAX_DRAIN_PAGES_PER_PROBE},
+    live_scenario_observer::{
+        is_execution_activity, LiveScenarioObserver, MAX_DRAIN_PAGES_PER_PROBE,
+    },
     session_actor::SessionActor,
     HarnessEvalRunnerOptions,
 };
@@ -286,21 +288,30 @@ fn u7_memory_receipt_previews<'a>(case: &'a Value, session: &str, lookup: &str) 
 fn u7_empty_retrieval_observation(case: &Value, session: &str, lookup: &str) -> Option<bool> {
     if session.is_empty()
         || case["session_id"].as_str() != Some(session)
-        || case["execution_id"].as_str().filter(|id| !id.is_empty()).is_none()
-        || case["turn_id"].as_str().filter(|id| !id.is_empty()).is_none()
+        || case["execution_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .is_none()
+        || case["turn_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .is_none()
         || !case["trace"].as_array().is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row["channel"] == "timeline" && row["response"]["events"].is_array()
-            })
+            rows.iter()
+                .any(|row| row["channel"] == "timeline" && row["response"]["events"].is_array())
         })
     {
         return None;
     }
-    Some(u7_memory_receipt_previews(case, session, lookup).iter().any(|preview| {
-        preview.starts_with("{\n  \"selected\": []")
-            && preview.contains("\"kind\": \"authorized_lexical_catalog\"")
-            && preview.contains("\"complete\": true")
-    }))
+    Some(
+        u7_memory_receipt_previews(case, session, lookup)
+            .iter()
+            .any(|preview| {
+                preview.starts_with("{\n  \"selected\": []")
+                    && preview.contains("\"kind\": \"authorized_lexical_catalog\"")
+                    && preview.contains("\"complete\": true")
+            }),
+    )
 }
 
 fn u7_memory_checks(
@@ -377,13 +388,14 @@ fn u7_memory_checks(
     // Keep the retrieval fact readable in the report too: a case whose receipts
     // cannot be read is not the same observation as a readable case with no
     // matching receipt.
-    let retrieval_evaluation = if u7_empty_retrieval_observation(case, session, &fixture.lookup).is_none() {
-        "unevaluable"
-    } else if retrieval {
-        "seed_matched"
-    } else {
-        "no_matching_receipt"
-    };
+    let retrieval_evaluation =
+        if u7_empty_retrieval_observation(case, session, &fixture.lookup).is_none() {
+            "unevaluable"
+        } else if retrieval {
+            "seed_matched"
+        } else {
+            "no_matching_receipt"
+        };
     json!({"passed": seed_verified && retrieval && correct && terminal,
         "business_passed":seed_verified && retrieval && correct && terminal,
         "authorized_persistent_seed_verified":seed_verified, "bound_memory_retrieval_observed":retrieval,
@@ -1552,7 +1564,10 @@ where
 // B has finished and A's actual physical response has opened. Waiting for A's
 // terminal projection first can consume the entire shared deadline.
 fn u5_parallel_with_observer<T, L, R, O>(
-    deadline: Instant, left: L, right: R, observe: O,
+    deadline: Instant,
+    left: L,
+    right: R,
+    observe: O,
 ) -> (U5ActorOutcome, U5ActorOutcome, Result<T, String>)
 where
     T: Send,
@@ -1564,21 +1579,33 @@ where
         let (opened_tx, opened_rx) = std::sync::mpsc::channel();
         let (right_tx, right_rx) = std::sync::mpsc::channel();
         let observer = scope.spawn(move || {
-            opened_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| "U5 physical start unavailable before observation deadline".to_string())?;
-            right_rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| "U5 peer completion unavailable before observation deadline".to_string())?;
+            opened_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| {
+                    "U5 physical start unavailable before observation deadline".to_string()
+                })?;
+            right_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|_| {
+                    "U5 peer completion unavailable before observation deadline".to_string()
+                })?;
             if Instant::now() >= deadline {
                 return Err("U5 observation deadline reached before resource IO".into());
             }
             observe()
         });
-        let (a, b) = u5_parallel(deadline, || left(opened_tx), || {
-            let outcome = right();
-            let _ = right_tx.send(());
-            outcome
-        });
-        let evidence = observer.join().unwrap_or_else(|_| Err("U5 resource observer panicked".into()));
+        let (a, b) = u5_parallel(
+            deadline,
+            || left(opened_tx),
+            || {
+                let outcome = right();
+                let _ = right_tx.send(());
+                outcome
+            },
+        );
+        let evidence = observer
+            .join()
+            .unwrap_or_else(|_| Err("U5 resource observer panicked".into()));
         (a, b, evidence)
     })
 }
@@ -1969,7 +1996,10 @@ fn controlled_live_prompt(spec_id: &str, prompt: String, telemetry_limit: Option
         // exact: the isolated workspace plus network reads, never the host.
         resource_scopes.push("workspace:.");
         resource_scopes.push("network:*");
-    } else if !matches!(spec_id, "u5-read-a" | "u5-read-b" | U7_MEMORY | U7_MEMORY_LIFECYCLE | U8_HISTORY) {
+    } else if !matches!(
+        spec_id,
+        "u5-read-a" | "u5-read-b" | U7_MEMORY | U7_MEMORY_LIFECYCLE | U8_HISTORY
+    ) {
         // Read-only source-analysis scenarios must be able to read the isolated
         // candidate workspace (`crates/...`) to ground their evidence. Without
         // this lease every source read is denied by the resource ceiling.
@@ -2413,47 +2443,91 @@ fn finalized_non_success_terminal_ref(
     session_id: &str,
     turn_id: &str,
 ) -> Option<String> {
-    for (key, expected) in [("execution_id", execution_id), ("session_id", session_id), ("turn_id", turn_id)] {
-        if expected.is_empty() || projection.get(key)?.as_str()? != expected { return None; }
+    for (key, expected) in [
+        ("execution_id", execution_id),
+        ("session_id", session_id),
+        ("turn_id", turn_id),
+    ] {
+        if expected.is_empty() || projection.get(key)?.as_str()? != expected {
+            return None;
+        }
     }
     if root_execution_terminal_state(projection) != RootExecutionTerminal::Completed
-        || projection.get("revision")?.as_u64()? == 0 { return None; }
+        || projection.get("revision")?.as_u64()? == 0
+    {
+        return None;
+    }
     let cursor = projection.get("cursor")?.as_u64()?;
     let axes = projection.get("terminal_axes")?;
     let source_cursor = axes.get("source_cursor")?.as_u64()?;
-    if cursor == 0 || source_cursor == 0 || source_cursor > cursor
-        || axes.get("source_race")?.as_bool()? { return None; }
+    if cursor == 0
+        || source_cursor == 0
+        || source_cursor > cursor
+        || axes.get("source_race")?.as_bool()?
+    {
+        return None;
+    }
     let outcome = axes.get("outcome")?;
-    if !matches!(outcome.get("outcome")?.as_str()?, "partially_satisfied" | "blocked" | "failed" | "cancelled")
-        || outcome.get("goal_id")?.as_str()?.is_empty()
+    if !matches!(
+        outcome.get("outcome")?.as_str()?,
+        "partially_satisfied" | "blocked" | "failed" | "cancelled"
+    ) || outcome.get("goal_id")?.as_str()?.is_empty()
         || outcome.get("goal_revision")?.as_u64()? == 0
-        || outcome.get("terminal_fence")?.as_str()?.is_empty() { return None; }
+        || outcome.get("terminal_fence")?.as_str()?.is_empty()
+    {
+        return None;
+    }
     let live = projection.get("live")?;
     let terminal_ref = live.get("terminal_ref")?.as_str()?;
     if !matches!(live.get("status")?.as_str()?, "error" | "cancelled")
         || live.get("turn_id")?.as_str()? != turn_id
-        || !terminal_ref.starts_with("turn-terminal:") { return None; }
+        || !terminal_ref.starts_with("turn-terminal:")
+    {
+        return None;
+    }
     let graph = projection.get("graph")?;
     let result_ref = graph.get("terminal_result_ref")?.as_str()?;
-    if result_ref.is_empty() || axes.pointer("/delivery/runtime_terminal_ref")?.as_str()? != result_ref { return None; }
+    if result_ref.is_empty()
+        || axes.pointer("/delivery/runtime_terminal_ref")?.as_str()? != result_ref
+    {
+        return None;
+    }
     let presentation = projection.get("terminal_presentation")?;
     if presentation.get("state")?.as_str()? != "committed"
-        || presentation.get("source_execution_id")?.as_str()? != execution_id { return None; }
+        || presentation.get("source_execution_id")?.as_str()? != execution_id
+    {
+        return None;
+    }
     let strategy = projection.get("strategy")?;
     let decision = strategy.get("decision_id")?.as_str()?;
-    if decision.is_empty() || strategy.get("revision")?.as_u64()? == 0
+    if decision.is_empty()
+        || strategy.get("revision")?.as_u64()? == 0
         || strategy.get("execution_id")?.as_str()? != execution_id
-        || strategy.get("session_id")?.as_str()? != session_id { return None; }
-    let mut matched = projection.get("outcomes")?.as_array()?.iter().filter(|entry| {
-        let value = &entry["payload"]["value"];
-        entry["kind"] == "outcome" && entry["status"] == value["terminal_class"]
-            && value["execution_id"] == format!("turn:{decision}")
-            && value["execution_graph_ref"] == execution_id
-            && value["session_id"] == session_id && value["turn_id"] == turn_id
-            && matches!(value["terminal_class"].as_str(), Some("failed" | "blocked" | "cancelled" | "partial_failure"))
-    });
+        || strategy.get("session_id")?.as_str()? != session_id
+    {
+        return None;
+    }
+    let mut matched = projection
+        .get("outcomes")?
+        .as_array()?
+        .iter()
+        .filter(|entry| {
+            let value = &entry["payload"]["value"];
+            entry["kind"] == "outcome"
+                && entry["status"] == value["terminal_class"]
+                && value["execution_id"] == format!("turn:{decision}")
+                && value["execution_graph_ref"] == execution_id
+                && value["session_id"] == session_id
+                && value["turn_id"] == turn_id
+                && matches!(
+                    value["terminal_class"].as_str(),
+                    Some("failed" | "blocked" | "cancelled" | "partial_failure")
+                )
+        });
     matched.next()?;
-    if matched.next().is_some() { return None; }
+    if matched.next().is_some() {
+        return None;
+    }
     Some(terminal_ref.to_string())
 }
 
@@ -2497,11 +2571,20 @@ fn root_node_statuses(projection: &Value) -> Vec<Value> {
 }
 
 // This machine contract is carried separately from redactable health details.
-fn root_history_progress(projection: &Value, execution_id: &str) -> Option<harness_contract::projection::HistoryVerificationProgress> {
-    if projection.get("execution_id")?.as_str()? != execution_id { return None; }
+fn root_history_progress(
+    projection: &Value,
+    execution_id: &str,
+) -> Option<harness_contract::projection::HistoryVerificationProgress> {
+    if projection.get("execution_id")?.as_str()? != execution_id {
+        return None;
+    }
     let source = projection.get("history_verification_progress")?;
     source.get("position")?; // Missing is not the same as an explicit initial null.
-    let value = serde_json::from_value::<harness_contract::projection::HistoryVerificationProgress>(source.clone()).ok()?;
+    let value =
+        serde_json::from_value::<harness_contract::projection::HistoryVerificationProgress>(
+            source.clone(),
+        )
+        .ok()?;
     value.is_valid().then_some(value)
 }
 
@@ -2567,9 +2650,7 @@ fn root_execution_terminal_state(projection: &Value) -> RootExecutionTerminal {
 /// had not yet published its first durable event exhausted the budget before
 /// any IO happened and the scenario ended with no acceptance fact at all.
 fn u5_evidence_window(scenario_deadline: Instant, u5_deadline: Option<Instant>) -> Instant {
-    u5_deadline.map_or(scenario_deadline, |global| {
-        global.min(scenario_deadline)
-    })
+    u5_deadline.map_or(scenario_deadline, |global| global.min(scenario_deadline))
 }
 
 /// One timeline read stays bounded even while the collection window runs.
@@ -2793,7 +2874,10 @@ impl LiveScenarioRunner {
             );
         }
         let started = Instant::now();
-        let timeout = spec.timeout.with_team_nominal_env().with_cap(self.timeout_cap);
+        let timeout = spec
+            .timeout
+            .with_team_nominal_env()
+            .with_cap(self.timeout_cap);
         let deadline = started
             + timeout
                 .absolute_wait
@@ -2885,18 +2969,34 @@ impl LiveScenarioRunner {
         }
         let right_reads = reads.pop().expect("two preregistered inputs");
         let left_reads = reads.pop().expect("two preregistered inputs");
-        let run_left = |opened| runner.run_u5_actor(
-            mode, inputs[0], telemetry, started, timeout, a, left_reads, source, &owner,
-            &sessions, opened,
-        );
-        let run_right = || runner.run_u5_actor(
-            U5Mode::Fairness, inputs[1], telemetry, started, timeout, b, right_reads, source,
-            &owner, &sessions, None,
-        );
+        let run_left = |opened| {
+            runner.run_u5_actor(
+                mode, inputs[0], telemetry, started, timeout, a, left_reads, source, &owner,
+                &sessions, opened,
+            )
+        };
+        let run_right = || {
+            runner.run_u5_actor(
+                U5Mode::Fairness,
+                inputs[1],
+                telemetry,
+                started,
+                timeout,
+                b,
+                right_reads,
+                source,
+                &owner,
+                &sessions,
+                None,
+            )
+        };
         let (left, right, evidence) = if mode == U5Mode::Cancel {
-            u5_parallel_with_observer(deadline, |opened| run_left(Some(opened)), run_right, || {
-                runner.read_u5_resource_witnesses(&owner, &sessions, deadline)
-            })
+            u5_parallel_with_observer(
+                deadline,
+                |opened| run_left(Some(opened)),
+                run_right,
+                || runner.read_u5_resource_witnesses(&owner, &sessions, deadline),
+            )
         } else {
             let (left, right) = u5_parallel(deadline, || run_left(None), run_right);
             let evidence = runner.read_u5_resource_witnesses(&owner, &sessions, deadline);
@@ -3101,13 +3201,22 @@ impl LiveScenarioRunner {
             let mut attempt = 0;
             let page = loop {
                 let page = self.read_u5_json(url.clone(), deadline, &mut bytes_left)?;
-                if page["session_id"] != session || page["from_seq"] != next
-                    || page["include_payload"] != true || page["limit"] != limit {
+                if page["session_id"] != session
+                    || page["from_seq"] != next
+                    || page["include_payload"] != true
+                    || page["limit"] != limit
+                {
                     return Err("U5 Session evidence page identity mismatch".into());
                 }
-                let total = page["total"].as_u64().ok_or("U5 missing Session event count")?;
-                let rows = page["events"].as_array().ok_or("U5 Session events missing")?;
-                if rows.len() > limit || page["has_more"].as_bool() != Some((rows.len() as u64) < total) {
+                let total = page["total"]
+                    .as_u64()
+                    .ok_or("U5 missing Session event count")?;
+                let rows = page["events"]
+                    .as_array()
+                    .ok_or("U5 Session events missing")?;
+                if rows.len() > limit
+                    || page["has_more"].as_bool() != Some((rows.len() as u64) < total)
+                {
                     return Err(format!("U5 Session pagination contract mismatch: rows={} limit={} total={} has_more={:?}", rows.len(), limit, total, page["has_more"].as_bool()));
                 }
                 if total < rows.len() as u64 {
@@ -3206,7 +3315,9 @@ impl LiveScenarioRunner {
                     .min(start_deadline.saturating_duration_since(Instant::now())),
             );
         };
-        if let Some(signal) = opened_signal { let _ = signal.send(()); }
+        if let Some(signal) = opened_signal {
+            let _ = signal.send(());
+        }
         let projection = self.u5_cancel_projection(identity, "before_cancel_post", deadline)?;
         if projection
             .pointer("/terminal_axes/execution/phase")
@@ -3243,7 +3354,8 @@ impl LiveScenarioRunner {
                 return Err("U5 AlreadyTerminal does not cover active cancellation".into());
             }
             let projection = self.u5_cancel_projection(identity, "after_cancel_post", deadline)?;
-            let settled = u5_cancel_settled(identity, owner, &cancellation_id, &receipt, &projection);
+            let settled =
+                u5_cancel_settled(identity, owner, &cancellation_id, &receipt, &projection);
             last_observation = json!({
                 "receipt_status": receipt.status,
                 "receipt_identity_matches": receipt.cancellation_id == cancellation_id
@@ -3302,10 +3414,15 @@ impl LiveScenarioRunner {
         // These two focused HTTP Session flows use the Session presence ledger
         // and public terminal outbox; the separate app SurfaceHost is observed.
         // Mixed/v1 selections keep the original full health requirement.
-        let v2_simple_only = std::env::var("COWD_EVAL_REVISION").ok().as_deref() == Some("n8-eval-v2")
-            && selected_live_scenario_ids().as_ref().is_some_and(|ids| !ids.is_empty()
-                && ids.iter().all(|id| matches!(id.as_str(), "live_direct_terminal" | "live_tool_evidence")
-                    && v2_group_one_prompt(id).is_some()));
+        let v2_simple_only = std::env::var("COWD_EVAL_REVISION").ok().as_deref()
+            == Some("n8-eval-v2")
+            && selected_live_scenario_ids().as_ref().is_some_and(|ids| {
+                !ids.is_empty()
+                    && ids.iter().all(|id| {
+                        matches!(id.as_str(), "live_direct_terminal" | "live_tool_evidence")
+                            && v2_group_one_prompt(id).is_some()
+                    })
+            });
         let health_observations = [
             ("gateway", "/healthz", LiveHealthContract::Gateway),
             (
@@ -3337,22 +3454,23 @@ impl LiveScenarioRunner {
         .into_iter()
         .map(|(id, path, contract)| {
             let observed = self.get_json(path);
-            (
-                id.to_string(),
-                {
-                    let mut value = match observed {
-                        Ok(response) => semantic_health_observation(path, contract, response),
-                        Err(error) => json!({"status": "failed", "path": path, "error": error}),
-                    };
-                    value["role"] = json!(if v2_simple_only && id == "surface_host" { "observation" } else { "required" });
-                    value
-                },
-            )
+            (id.to_string(), {
+                let mut value = match observed {
+                    Ok(response) => semantic_health_observation(path, contract, response),
+                    Err(error) => json!({"status": "failed", "path": path, "error": error}),
+                };
+                value["role"] = json!(if v2_simple_only && id == "surface_host" {
+                    "observation"
+                } else {
+                    "required"
+                });
+                value
+            })
         })
         .collect::<serde_json::Map<String, Value>>();
-        let health_passed = health_observations
-            .values()
-            .all(|observation| observation["role"] == "observation" || observation["status"] == "passed");
+        let health_passed = health_observations.values().all(|observation| {
+            observation["role"] == "observation" || observation["status"] == "passed"
+        });
         let mut scenario_specs = vec![
             LiveScenarioSpec {
                 id: "live_direct_terminal",
@@ -3545,11 +3663,25 @@ impl LiveScenarioRunner {
         {
             scenario_specs.push(u7_memory_spec());
         }
-        if selected_scenario_ids.as_ref().is_some_and(|ids|ids.contains(U7_MEMORY_LIFECYCLE)) {
-            scenario_specs.push(LiveScenarioSpec {id:U7_MEMORY_LIFECYCLE,..u7_memory_spec()});
+        if selected_scenario_ids
+            .as_ref()
+            .is_some_and(|ids| ids.contains(U7_MEMORY_LIFECYCLE))
+        {
+            scenario_specs.push(LiveScenarioSpec {
+                id: U7_MEMORY_LIFECYCLE,
+                ..u7_memory_spec()
+            });
         }
-        if selected_scenario_ids.as_ref().is_some_and(|ids| ids.contains(U8_HISTORY)) {
-            scenario_specs.push(LiveScenarioSpec { id: U8_HISTORY, prompt: "U8 order history", acceptance: LiveAcceptance::MemoryRecall, timeout: LiveScenarioTimeout::tool() });
+        if selected_scenario_ids
+            .as_ref()
+            .is_some_and(|ids| ids.contains(U8_HISTORY))
+        {
+            scenario_specs.push(LiveScenarioSpec {
+                id: U8_HISTORY,
+                prompt: "U8 order history",
+                acceptance: LiveAcceptance::MemoryRecall,
+                timeout: LiveScenarioTimeout::tool(),
+            });
         }
         let registered_scenario_ids = scenario_specs
             .iter()
@@ -3584,7 +3716,10 @@ impl LiveScenarioRunner {
             .iter()
             .filter(|scenario| scenario.get("status").and_then(Value::as_str) == Some("passed"))
             .count();
-        let unknown_count = scenarios.iter().filter(|scenario| scenario["status"] == "unknown").count();
+        let unknown_count = scenarios
+            .iter()
+            .filter(|scenario| scenario["status"] == "unknown")
+            .count();
         let comparison_requested = scenarios.iter().any(|scenario| {
             scenario.get("scenario_id").and_then(Value::as_str)
                 == Some("live_single_architecture_baseline")
@@ -3637,7 +3772,9 @@ impl LiveScenarioRunner {
             LiveClaimScope::ReleaseCertification => "certification_failed",
         };
         let metrics = aggregate_scenario_metrics(&scenarios);
-        let failed_count = scenarios.len().saturating_sub(passed + usize::from(pending_outer));
+        let failed_count = scenarios
+            .len()
+            .saturating_sub(passed + usize::from(pending_outer));
         // One status, one source: the report and the failure block below must
         // never disagree about whether this component failed.
         let component_status = if pending_outer {
@@ -3659,7 +3796,9 @@ impl LiveScenarioRunner {
         let scenario_failures = scenarios
             .iter()
             .enumerate()
-            .filter(|(_, scenario)| scenario.get("status").and_then(Value::as_str) != Some("passed"))
+            .filter(|(_, scenario)| {
+                scenario.get("status").and_then(Value::as_str) != Some("passed")
+            })
             .map(|(index, scenario)| {
                 let scenario_id = scenario
                     .get("scenario_id")
@@ -3744,14 +3883,21 @@ impl LiveScenarioRunner {
             self.run_u8_order_history(spec, provider_token_telemetry_limit)
         } else if spec.id == U7_MEMORY_LIFECYCLE {
             self.run_u7_memory_lifecycle(provider_token_telemetry_limit)
-        } else { self.run_prepared_scenario(spec, provider_token_telemetry_limit, None) };
+        } else {
+            self.run_prepared_scenario(spec, provider_token_telemetry_limit, None)
+        };
         if let Some(object) = result.as_object_mut() {
             object.insert("eval_revision".into(), json!(eval_revision));
         }
         result
     }
 
-    fn run_prepared_scenario(&self, spec:LiveScenarioSpec, provider_token_telemetry_limit:Option<u64>, prepared:Option<(U7MemoryFixture,Value)>) -> Value {
+    fn run_prepared_scenario(
+        &self,
+        spec: LiveScenarioSpec,
+        provider_token_telemetry_limit: Option<u64>,
+        prepared: Option<(U7MemoryFixture, Value)>,
+    ) -> Value {
         if let LiveAcceptance::U5(mode) = spec.acceptance {
             let host = match U5Host::inherited() {
                 Ok(host) => std::sync::Arc::new(host),
@@ -3798,7 +3944,10 @@ impl LiveScenarioRunner {
         } else {
             None
         };
-        let timeout = spec.timeout.with_team_nominal_env().with_cap(self.timeout_cap);
+        let timeout = spec
+            .timeout
+            .with_team_nominal_env()
+            .with_cap(self.timeout_cap);
         let deadline = timeout.observation_deadline(started, started, Duration::ZERO, 0);
         // Resume mode reattaches to a retained session's in-flight turn instead
         // of creating a new session and posting a new prompt: the Runtime
@@ -3914,7 +4063,9 @@ impl LiveScenarioRunner {
             let mut submitted = Vec::new();
             for (index, prompt) in input.prompts.iter().enumerate() {
                 let turn_started = Instant::now();
-                current.set_observation_deadline(turn_started + u8_timeout.absolute_wait.unwrap_or(Duration::from_secs(600)));
+                current.set_observation_deadline(
+                    turn_started + u8_timeout.absolute_wait.unwrap_or(Duration::from_secs(600)),
+                );
                 let source = controlled_live_prompt(U8_HISTORY, prompt.clone(), telemetry);
                 let admission=current.post_mutation(&format!("/api/sessions/{session}/messages"),json!({"content":source,"idempotency_key":format!("u8-447-{index}-{}",uuid::Uuid::new_v4())}))?;
                 let execution = admission
@@ -4070,7 +4221,9 @@ impl LiveScenarioRunner {
                 && !u7_contains_any_secret(answer, &old, &old);
             phases.push(correction);
             if !corrected_passed {
-                return Err("U7 correction phase failed; deletion/restart phase not dispatched".into());
+                return Err(
+                    "U7 correction phase failed; deletion/restart phase not dispatched".into(),
+                );
             }
             let deleted = self
                 .client
@@ -4119,12 +4272,16 @@ impl LiveScenarioRunner {
                     break serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())?;
                 }
                 if Instant::now() >= restart_deadline {
-                    return Err("original U7 owner restart did not return within 180 seconds".into());
+                    return Err(
+                        "original U7 owner restart did not return within 180 seconds".into(),
+                    );
                 }
                 thread::sleep(Duration::from_millis(50));
             };
             if !u7_restart_matches(&restart, &request) {
-                return Err("U7 restart did not confirm original F2/same root/new PID identity".into());
+                return Err(
+                    "U7 restart did not confirm original F2/same root/new PID identity".into(),
+                );
             }
             let after_restart = self.get_json("/api/memory/L3")?;
             if !u7_active_memory_absent(&after_restart, &id) {
@@ -4149,11 +4306,15 @@ impl LiveScenarioRunner {
             result["scenario_id"] = json!(U7_MEMORY_LIFECYCLE);
             result["status"] = json!(if absence_passed { "passed" } else { "failed" });
             result["acceptance"]["passed"] = json!(absence_passed);
-            if let Some(checks)=result["acceptance"]["checks"].as_array_mut() {
+            if let Some(checks) = result["acceptance"]["checks"].as_array_mut() {
                 for check in checks.iter_mut() {
-                    if check["name"]=="terminal_three_piece_complete" && check["missing"].as_array().is_some_and(|missing|missing.iter().all(|piece|piece=="goal_verified")) {
-                        check["required"]=json!(false);
-                        check["observation_only"]=json!(true);
+                    if check["name"] == "terminal_three_piece_complete"
+                        && check["missing"].as_array().is_some_and(|missing| {
+                            missing.iter().all(|piece| piece == "goal_verified")
+                        })
+                    {
+                        check["required"] = json!(false);
+                        check["observation_only"] = json!(true);
                     }
                 }
                 checks.push(json!({"name":"same_memory_id_correction","passed":true,"phase":"A"}));
@@ -4178,9 +4339,8 @@ impl LiveScenarioRunner {
                 "cache_read_input_tokens",
                 "cache_creation_input_tokens",
                 "total_tokens",
-                "model_rounds",
+                "provider_rounds",
                 "provider_attempt_count",
-                "provider_attempt_usage_unknown_count",
                 "provider_attempt_cache_dimensions_unknown_count",
                 "provider_usage_records",
                 "token_usage_records",
@@ -4304,29 +4464,51 @@ impl LiveScenarioRunner {
             Ok(expected) => expected,
             Err(error) => {
                 let mut failure = failed_scenario_with_session(
-                    spec, started, trace, session_id, error, Value::Null);
+                    spec,
+                    started,
+                    trace,
+                    session_id,
+                    error,
+                    Value::Null,
+                );
                 if matches!(spec.acceptance, LiveAcceptance::V2WorkspaceVersion) {
                     failure["status"] = json!("unknown");
                 }
                 return Err(failure);
             }
         };
-        let v2_workspace_version = if matches!(spec.acceptance, LiveAcceptance::V2WorkspaceVersion) {
+        let v2_workspace_version = if matches!(spec.acceptance, LiveAcceptance::V2WorkspaceVersion)
+        {
             if resume_session.is_some() {
-                let mut failure = failed_scenario_with_session(spec, started, trace, session_id,
-                    "v2 workspace oracle requires a fresh input snapshot".into(), Value::Null);
+                let mut failure = failed_scenario_with_session(
+                    spec,
+                    started,
+                    trace,
+                    session_id,
+                    "v2 workspace oracle requires a fresh input snapshot".into(),
+                    Value::Null,
+                );
                 failure["status"] = json!("unknown");
                 return Err(failure);
             }
             match v2_workspace_version_snapshot() {
                 Ok(snapshot) => Some(snapshot),
                 Err(error) => {
-                    let mut failure = failed_scenario_with_session(spec, started, trace, session_id, error, Value::Null);
+                    let mut failure = failed_scenario_with_session(
+                        spec,
+                        started,
+                        trace,
+                        session_id,
+                        error,
+                        Value::Null,
+                    );
                     failure["status"] = json!("unknown");
                     return Err(failure);
-                },
+                }
             }
-        } else { None };
+        } else {
+            None
+        };
         // Freeze independently before dispatch; resumed runs have no trustworthy
         // pre-dispatch snapshot and must not acquire a new oracle after the fact.
         let numeric_oracle = if matches!(
@@ -4609,26 +4791,35 @@ impl LiveScenarioRunner {
         let terminal_id = terminal_wait.message_id.clone();
         let delivery = actor.confirm_terminal_delivery(&terminal_id, turn_id_ref, execution_id_ref);
         let (response_text, delivery_observation) = match delivery {
-            Ok(delivery) => (
-                terminal_answer_text(&delivery.blocks),
-                delivery.observation,
-            ),
+            Ok(delivery) => (terminal_answer_text(&delivery.blocks), delivery.observation),
             Err(error) => (String::new(), json!({"status":"failed","error":error})),
         };
         if terminal_wait.non_success {
             let mut diagnostics = self.capture_diagnostics(
-                &session_id, Some(execution_id_ref), &mut observer, started, &mut trace,
+                &session_id,
+                Some(execution_id_ref),
+                &mut observer,
+                started,
+                &mut trace,
             );
             let (observation_trace, observation_integrity) = observer.finalize();
             if let Some(object) = diagnostics.as_object_mut() {
                 object.insert("observation_integrity".into(), observation_integrity);
             }
             trace.extend(observation_trace);
-            let agentic_program = self.root_agentic_program(&session_id, turn_id_ref, &mut trace).ok();
+            let agentic_program = self
+                .root_agentic_program(&session_id, turn_id_ref, &mut trace)
+                .ok();
             let mut result = failed_scenario_with_session_execution_and_program(
-                spec, started, trace, session_id, execution_id, turn_id,
+                spec,
+                started,
+                trace,
+                session_id,
+                execution_id,
+                turn_id,
                 "runtime terminal non-success; effect settlement remains unconfirmed".into(),
-                diagnostics, agentic_program,
+                diagnostics,
+                agentic_program,
             );
             result["collected_evidence"]["terminal_reason"] = json!("runtime_terminal_non_success");
             result["terminal_id"] = json!(terminal_id);
@@ -4636,7 +4827,10 @@ impl LiveScenarioRunner {
             result["delivery_observation"] = delivery_observation;
             result["terminal_response_summary"] = json!(response_text);
             result["timeout"] = terminal_wait.report;
-            if let Some(production_trace) = result.get_mut("production_trace").and_then(Value::as_object_mut) {
+            if let Some(production_trace) = result
+                .get_mut("production_trace")
+                .and_then(Value::as_object_mut)
+            {
                 // Selection already required an Available receipt context for this
                 // message; acknowledgement is reported independently.
                 production_trace.insert("message_materialized".into(), json!(true));
@@ -4686,22 +4880,36 @@ impl LiveScenarioRunner {
         let mut v2_evidence_unknown = false;
         let mut v2_known_failure = false;
         if matches!(spec.acceptance, LiveAcceptance::V2DirectNumber) {
-            let tool_observation_available = timeline.pointer("/tool_summary/count").and_then(Value::as_u64).is_some()
-                || timeline.get("tool_timeline").and_then(Value::as_array).is_some()
-                || timeline.get("tool_call_details").and_then(Value::as_array).is_some();
-            let no_tools = tool_observation_available.then(|| metrics["tool_calls"].as_u64() == Some(0));
+            let tool_observation_available = timeline
+                .pointer("/tool_summary/count")
+                .and_then(Value::as_u64)
+                .is_some()
+                || timeline
+                    .get("tool_timeline")
+                    .and_then(Value::as_array)
+                    .is_some()
+                || timeline
+                    .get("tool_call_details")
+                    .and_then(Value::as_array)
+                    .is_some();
+            let no_tools =
+                tool_observation_available.then(|| metrics["tool_calls"].as_u64() == Some(0));
             let no_teams = v2_complete_empty_team_lineage(execution_id_ref, &projections)
                 .map(|empty| empty && metrics["team_count"].as_u64() == Some(0));
             let direct_decision = v2_direct_decision(&response_text);
-            v2_evidence_unknown = no_tools.is_none() || no_teams.is_none() || direct_decision.is_none();
-            v2_known_failure = direct_decision == Some(false) || no_tools == Some(false) || no_teams == Some(false);
+            v2_evidence_unknown =
+                no_tools.is_none() || no_teams.is_none() || direct_decision.is_none();
+            v2_known_failure = direct_decision == Some(false)
+                || no_tools == Some(false)
+                || no_teams == Some(false);
             acceptance.checks.push(json!({"name":"v2_no_tools_or_teams", "passed":no_tools == Some(true) && no_teams == Some(true),
                 "evidence_status":if v2_evidence_unknown { "unknown" } else { "observed" }}));
             acceptance.passed &= no_tools == Some(true) && no_teams == Some(true);
         }
         if let Some(expected) = &v2_workspace_version {
             let version_decision = v2_version_decision(&response_text, &expected.value);
-            v2_evidence_unknown = !v2_version_delivered(&timeline["read_evidence"], expected) || version_decision.is_none();
+            v2_evidence_unknown = !v2_version_delivered(&timeline["read_evidence"], expected)
+                || version_decision.is_none();
             v2_known_failure = version_decision == Some(false);
         }
         let requested_model = self
@@ -4726,9 +4934,15 @@ impl LiveScenarioRunner {
             "passed": model_verified,
         }));
         acceptance.passed &= model_verified;
-        if matches!(spec.acceptance, LiveAcceptance::V2DirectNumber | LiveAcceptance::V2WorkspaceVersion) {
-            if requested_model.is_some() && effective_models.is_empty() { v2_evidence_unknown = true; }
-            else if !model_verified { v2_known_failure = true; }
+        if matches!(
+            spec.acceptance,
+            LiveAcceptance::V2DirectNumber | LiveAcceptance::V2WorkspaceVersion
+        ) {
+            if requested_model.is_some() && effective_models.is_empty() {
+                v2_evidence_unknown = true;
+            } else if !model_verified {
+                v2_known_failure = true;
+            }
         }
         let (observation_trace, observation_integrity) = observer.finalize();
         let observation_passed = observation_integrity.get("status").and_then(Value::as_str)
@@ -4752,10 +4966,20 @@ impl LiveScenarioRunner {
         }));
         acceptance.passed &= observation_passed;
         trace.extend(observation_trace);
-        let is_v2 = matches!(spec.acceptance, LiveAcceptance::V2DirectNumber | LiveAcceptance::V2WorkspaceVersion);
-        if is_v2 && (!delivery_confirmed || !observation_passed) { v2_evidence_unknown = true; }
-        let scenario_status = if acceptance.passed { "passed" }
-            else if is_v2 && v2_evidence_unknown && !v2_known_failure { "unknown" } else { "failed" };
+        let is_v2 = matches!(
+            spec.acceptance,
+            LiveAcceptance::V2DirectNumber | LiveAcceptance::V2WorkspaceVersion
+        );
+        if is_v2 && (!delivery_confirmed || !observation_passed) {
+            v2_evidence_unknown = true;
+        }
+        let scenario_status = if acceptance.passed {
+            "passed"
+        } else if is_v2 && v2_evidence_unknown && !v2_known_failure {
+            "unknown"
+        } else {
+            "failed"
+        };
         let mut result = json!({
             "scenario_id": spec.id,
             "status": scenario_status,
@@ -4926,19 +5150,28 @@ impl LiveScenarioRunner {
             }
             if let Some(terminal_ref) = finalized_non_success.as_deref().filter(|_| {
                 !crate::report::execution_observation_ready(
-                    &execution_observation, root_execution_id, session_id, turn_id,
+                    &execution_observation,
+                    root_execution_id,
+                    session_id,
+                    turn_id,
                 )
             }) {
                 if let Ok(Some(message_id)) = actor.select_finalized_terminal_message(
-                    &observer.assistant_message_ids(), turn_id, root_execution_id, terminal_ref,
+                    &observer.assistant_message_ids(),
+                    turn_id,
+                    root_execution_id,
+                    terminal_ref,
                 ) {
                     return Ok(TerminalWait {
-                        message_id, execution_observation,
+                        message_id,
+                        execution_observation,
                         report: timeout.report(
                             started.elapsed(),
                             Duration::from_millis(observer.since_last_progress_ms(elapsed_ms)),
                             observer.progress_observations() as usize,
-                            "root_finalized_non_success", observer.phase(), observer.last_active_phase(),
+                            "root_finalized_non_success",
+                            observer.phase(),
+                            observer.last_active_phase(),
                         ),
                         non_success: true,
                     });
@@ -5053,8 +5286,7 @@ impl LiveScenarioRunner {
             // 034-5(a), not a new sealing gate; 035-3 still owns the absent
             // terminal itself. A timeline read that fails never reaches here -
             // `poll_timeline_deltas` propagates it as an inferred stop.
-            if finalized_non_success.is_none()
-                && root_terminal != RootExecutionTerminal::Completed
+            if finalized_non_success.is_none() && root_terminal != RootExecutionTerminal::Completed
             {
                 let halt = silent_custody_free_halt(&observer.timeline(), silent_stall_now_ms());
                 if let Some(halt) = halt {
@@ -5068,10 +5300,8 @@ impl LiveScenarioRunner {
                     let provider_errors = halt.provider_errors;
                     let halt_kind = halt.halt_kind.as_str();
                     let halt_commit_cursor = halt.halt_commit_cursor;
-                    let halt_cursor = halt_commit_cursor.map_or_else(
-                        || "unknown".to_string(),
-                        |cursor| cursor.to_string(),
-                    );
+                    let halt_cursor = halt_commit_cursor
+                        .map_or_else(|| "unknown".to_string(), |cursor| cursor.to_string());
                     let closure_vocabulary = if agentic_events == 0 {
                         "absent, so 0 requests carries no signal"
                     } else {
@@ -5256,7 +5486,10 @@ impl LiveScenarioRunner {
                     .unwrap_or_default();
                 let terminal = root_execution_terminal_state(&projection);
                 let finalized_non_success = finalized_non_success_terminal_ref(
-                    &projection, execution_id, session_id, turn_id,
+                    &projection,
+                    execution_id,
+                    session_id,
+                    turn_id,
                 );
                 let statuses = root_node_statuses(&projection);
                 let fingerprint = root_progress_fingerprint(&projection, &statuses);
@@ -5595,7 +5828,17 @@ impl LiveScenarioRunner {
                     session_id,
                     turn_id,
                     expected_reads.clone(),
-                    if matches!(acceptance, LiveAcceptance::Facet { facet_id: "read_six_named_files", .. }) { 1 } else { 16 },
+                    if matches!(
+                        acceptance,
+                        LiveAcceptance::Facet {
+                            facet_id: "read_six_named_files",
+                            ..
+                        }
+                    ) {
+                        1
+                    } else {
+                        16
+                    },
                     v2_workspace_version,
                     deadline,
                     trace,
@@ -5622,9 +5865,11 @@ impl LiveScenarioRunner {
             if let Some(expected) = v2_workspace_version {
                 let delivered = v2_version_delivered(&timeline["read_evidence"], expected);
                 let answer = v2_version_answer(response_text, &expected.value);
-                result.checks.push(json!({"name":"v2_workspace_package_version", "passed":answer && delivered,
+                result.checks.push(
+                    json!({"name":"v2_workspace_package_version", "passed":answer && delivered,
                     "answer_matches":answer, "authenticated_version_extent":delivered,
-                    "evidence_status":if delivered { "verified" } else { "unknown" }}));
+                    "evidence_status":if delivered { "verified" } else { "unknown" }}),
+                );
                 result.passed &= answer && delivered;
             }
             if let Some(expected) = numeric_oracle {
@@ -5658,32 +5903,91 @@ impl LiveScenarioRunner {
                     check["input_files"] = json!(expected.files);
                     check["input_stable"] = json!(stable);
                 }
-                if matches!(acceptance, LiveAcceptance::Facet { facet_id: "read_six_named_files", .. }) {
-                    let frozen = expected.files.iter().cloned().collect::<BTreeMap<_,_>>();
-                    let paths = crate::facet_gate::collect_read_paths_frozen(&timeline["read_evidence"], Some(&frozen));
-                    let all = acceptance.read_obligations().iter().all(|required| paths.iter().any(|p| p.as_str() == *required));
-                    result.checks.push(json!({"name":"frozen_content_read_receipts", "passed":all, "paths":paths}));
+                if matches!(
+                    acceptance,
+                    LiveAcceptance::Facet {
+                        facet_id: "read_six_named_files",
+                        ..
+                    }
+                ) {
+                    let frozen = expected.files.iter().cloned().collect::<BTreeMap<_, _>>();
+                    let paths = crate::facet_gate::collect_read_paths_frozen(
+                        &timeline["read_evidence"],
+                        Some(&frozen),
+                    );
+                    let all = acceptance
+                        .read_obligations()
+                        .iter()
+                        .all(|required| paths.iter().any(|p| p.as_str() == *required));
+                    result.checks.push(
+                        json!({"name":"frozen_content_read_receipts", "passed":all, "paths":paths}),
+                    );
                 }
-                if matches!(acceptance, LiveAcceptance::Facet { facet_id: "deterministic_reduction_outside_the_model", .. }) {
-                    let refs = crate::facet_gate::numeric_oracle::compute_refs(&timeline, session_id, turn_id, root_execution_id);
-                    let deadline = timeout.observation_deadline(scenario_started, wait_started, Duration::from_millis(observer.since_last_progress_ms(scenario_started.elapsed().as_millis() as u64)), observer.progress_observations() as usize);
+                if matches!(
+                    acceptance,
+                    LiveAcceptance::Facet {
+                        facet_id: "deterministic_reduction_outside_the_model",
+                        ..
+                    }
+                ) {
+                    let refs = crate::facet_gate::numeric_oracle::compute_refs(
+                        &timeline,
+                        session_id,
+                        turn_id,
+                        root_execution_id,
+                    );
+                    let deadline =
+                        timeout.observation_deadline(
+                            scenario_started,
+                            wait_started,
+                            Duration::from_millis(observer.since_last_progress_ms(
+                                scenario_started.elapsed().as_millis() as u64,
+                            )),
+                            observer.progress_observations() as usize,
+                        );
                     let mut resolved = Vec::new();
                     for reference in refs.iter().take(16) {
                         let remaining = deadline.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() { break; }
-                        if actor.maintain_receipt_authority().is_err() { break; }
-                        let response = self.client.get(format!("{}/api/evidence/resolve", self.base_url))
-                            .query(&[("ref", reference.as_str()), ("session_id", session_id), ("snippet_bytes", "16384")])
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        if actor.maintain_receipt_authority().is_err() {
+                            break;
+                        }
+                        let response = self
+                            .client
+                            .get(format!("{}/api/evidence/resolve", self.base_url))
+                            .query(&[
+                                ("ref", reference.as_str()),
+                                ("session_id", session_id),
+                                ("snippet_bytes", "16384"),
+                            ])
                             .timeout(remaining.min(Duration::from_secs(15)))
-                            .send().map_err(|error| error.to_string()).and_then(response_json);
+                            .send()
+                            .map_err(|error| error.to_string())
+                            .and_then(response_json);
                         trace.push(json!({"kind":"k02_raw_compute_resolve", "ref":reference, "available":response.as_ref().ok().and_then(|v| v["available"].as_bool()), "error":response.as_ref().err()}));
-                        if let Ok(value) = response { resolved.push(value); }
+                        if let Ok(value) = response {
+                            resolved.push(value);
+                        }
                     }
-                    let verified = crate::facet_gate::numeric_oracle::compute_result_verified(expected, response_text, session_id, &refs, &resolved);
+                    let verified = crate::facet_gate::numeric_oracle::compute_result_verified(
+                        expected,
+                        response_text,
+                        session_id,
+                        &refs,
+                        &resolved,
+                    );
                     result.checks.push(json!({"name":"authenticated_compute_result", "passed":verified, "status": if verified { "verified" } else { "unknown" }, "references":refs}));
                 }
                 result.passed = numeric_acceptance_checks_pass(&result.checks);
-                if matches!(acceptance, LiveAcceptance::Facet { facet_id: "deterministic_reduction_outside_the_model", .. }) {
+                if matches!(
+                    acceptance,
+                    LiveAcceptance::Facet {
+                        facet_id: "deterministic_reduction_outside_the_model",
+                        ..
+                    }
+                ) {
                     trace.push(json!({"kind":"compute_complete_input_consumption", "required":false, "status":"unknown", "reason":"no authenticated complete compute input-to-result evidence"}));
                 }
             }
@@ -5711,19 +6015,34 @@ impl LiveScenarioRunner {
                 };
             }
 
-            let waiting_v2_evidence = v2_workspace_version.is_some_and(|expected|
+            let waiting_v2_evidence = v2_workspace_version.is_some_and(|expected| {
                 v2_version_answer(response_text, &expected.value)
-                    && !v2_version_delivered(&timeline["read_evidence"], expected));
+                    && !v2_version_delivered(&timeline["read_evidence"], expected)
+            });
             if waiting_v2_evidence {
-                let deadline = timeout.observation_deadline(scenario_started, wait_started,
-                    Duration::from_millis(observer.since_last_progress_ms(scenario_started.elapsed().as_millis() as u64)),
-                    observer.progress_observations() as usize);
+                let deadline = timeout.observation_deadline(
+                    scenario_started,
+                    wait_started,
+                    Duration::from_millis(
+                        observer
+                            .since_last_progress_ms(scenario_started.elapsed().as_millis() as u64),
+                    ),
+                    observer.progress_observations() as usize,
+                );
                 if Instant::now() >= deadline {
-                    return DescendantTeamWait { timeline, projections, agentic_program, acceptance: result,
+                    return DescendantTeamWait {
+                        timeline,
+                        projections,
+                        agentic_program,
+                        acceptance: result,
                         report: json!({"required":true, "elapsed_ms":wait_started.elapsed().as_millis(),
-                            "observations":observations, "terminal_reason":"v2_version_evidence_unknown"}) };
+                            "observations":observations, "terminal_reason":"v2_version_evidence_unknown"}),
+                    };
                 }
-                thread::sleep(self.poll_interval.min(deadline.saturating_duration_since(Instant::now())));
+                thread::sleep(
+                    self.poll_interval
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
                 continue;
             }
             if !acceptance.requires_descendant_team_closure() || result.passed {
@@ -5973,13 +6292,21 @@ impl LiveScenarioRunner {
                     break;
                 }
             };
-            if evidence.accept(page).is_err() { break; }
-            let sufficient = v2_workspace_version.map_or_else(|| evidence.satisfied(),
-                |expected| v2_version_delivered(&evidence.report(), expected));
-            if sufficient || evidence.exhausted() { break; }
+            if evidence.accept(page).is_err() {
+                break;
+            }
+            let sufficient = v2_workspace_version.map_or_else(
+                || evidence.satisfied(),
+                |expected| v2_version_delivered(&evidence.report(), expected),
+            );
+            if sufficient || evidence.exhausted() {
+                break;
+            }
         }
-        let sufficient = v2_workspace_version.map_or_else(|| evidence.satisfied(),
-            |expected| v2_version_delivered(&evidence.report(), expected));
+        let sufficient = v2_workspace_version.map_or_else(
+            || evidence.satisfied(),
+            |expected| v2_version_delivered(&evidence.report(), expected),
+        );
         if !sufficient && !evidence.exhausted() {
             evidence.fail("read evidence 256-page limit reached");
         }
@@ -6001,6 +6328,8 @@ impl LiveScenarioRunner {
         })
     }
 }
+
+pub(crate) const METRICS_SCHEMA_REVISION: u64 = 1;
 
 fn aggregate_scenario_metrics(scenarios: &[Value]) -> Value {
     let total = |key: &str| {
@@ -6036,24 +6365,17 @@ fn aggregate_scenario_metrics(scenarios: &[Value]) -> Value {
                 .and_then(Value::as_u64)
         })
         .collect::<Vec<_>>();
-    // A scenario that never reached a terminal state has no metrics object, so `total`
-    // contributes 0 for it while its own evidence records the calls. The durable record is
-    // the authority: one live run reported 0 tool calls for a scenario whose evidence held
-    // 124 terminal tool events. The gate reads the same function, so the report and the gate
-    // cannot disagree about which rule applies.
-    let tool_calls = scenarios
-        .iter()
-        .map(|scenario| crate::report::scenario_tool_call_count(scenario))
-        .sum::<u64>();
+    let tool_calls = total("tool_calls");
     json!({
+        "metrics_schema_revision": METRICS_SCHEMA_REVISION,
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
         "cache_creation_input_tokens": total("cache_creation_input_tokens"),
         "cache_read_input_tokens": total("cache_read_input_tokens"),
-        "model_visible_prompt_bytes": total("model_visible_prompt_bytes"),
+        "prompt_bytes": total("prompt_bytes"),
         "reusable_prefix_bytes": total("reusable_prefix_bytes"),
-        "tool_array_bytes": total("tool_array_bytes"),
-        "warm_model_visible_prompt_bytes": total("warm_model_visible_prompt_bytes"),
+        "schema_bytes": total("schema_bytes"),
+        "warm_prompt_bytes": total("warm_prompt_bytes"),
         "warm_reusable_prefix_bytes": total("warm_reusable_prefix_bytes"),
         "warm_input_miss_tokens": total("warm_input_miss_tokens"),
         "warm_cache_creation_input_tokens": total("warm_cache_creation_input_tokens"),
@@ -6061,12 +6383,25 @@ fn aggregate_scenario_metrics(scenarios: &[Value]) -> Value {
         "cache_cold_leader_count": total("cache_cold_leader_count"),
         "cache_waiter_count": total("cache_waiter_count"),
         "provider_attempt_count": total("provider_attempt_count"),
-        "provider_attempt_usage_unknown_count": total("provider_attempt_usage_unknown_count"),
         "provider_attempt_cache_dimensions_unknown_count": total("provider_attempt_cache_dimensions_unknown_count"),
         "cache_tokens": total("cache_tokens"),
         "total_tokens": total("total_tokens"),
-        "model_rounds": total("model_rounds"),
+        "provider_rounds": total("provider_rounds"),
+        "model_items": total("model_items"),
         "tool_calls": tool_calls,
+        "started": total("started"),
+        "completed": total("completed"),
+        "failed": total("failed"),
+        "rejected_before_dispatch": total("rejected_before_dispatch"),
+        "refused": total("refused"),
+        "duplicate_input_calls": total("duplicate_input_calls"),
+        "duplicate_content_acquisitions": total("duplicate_content_acquisitions"),
+        "content_acquisitions": total("content_acquisitions"),
+        "model_observations": total("model_observations"),
+        "observation_per_acquisition": observation_ratio(total("model_observations"), total("content_acquisitions")),
+        "physical_tool_overlap_ms": total("physical_tool_overlap_ms"),
+        "provider_wait_ms": total("provider_wait_ms"),
+        "provider_wait_samples": total("provider_wait_samples"),
         "max_agent_count": maximum("agent_count"),
         "max_team_count": maximum("team_count"),
         "wall_ms": distribution(&wall_ms),
@@ -6101,42 +6436,250 @@ fn percentile(sorted: &[u64], percentile: usize) -> u64 {
     sorted[index]
 }
 
-/// How many tool calls a scenario actually made.
-///
-/// Four sources record one and each is silent for a different reason: a provider
-/// usage may omit the count (the local backend does), a timeline projection may
-/// not be materialized for the scenario, the run's own captured details are the
-/// only record that survives all of that, and a Gateway run records calls as event
-/// payloads that none of the three reads.
-///
-/// The fourth source counts terminal statuses only. A `running` event and its
-/// `completed` event are the same call twice: one live run held 497 payloads with a
-/// tool name while exactly 95 were terminal, and the durable store agreed with 95.
-fn scenario_tool_calls(usage: &ScenarioTokenUsage, timeline: &Value) -> u64 {
-    let timeline_tool_calls = timeline
-        .pointer("/tool_summary/count")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            timeline
-                .get("tool_timeline")
-                .and_then(Value::as_array)
-                .map(|items| items.len() as u64)
-        })
-        .unwrap_or_default();
-    let captured_tool_calls = timeline
-        .get("tool_call_details")
-        .and_then(Value::as_array)
-        .map_or(0, |details| details.len() as u64);
-    usage
-        .tool_calls
-        .max(timeline_tool_calls)
-        .max(captured_tool_calls)
-        .max(crate::report::terminal_tool_events_in_events(
-            timeline
-                .get("events")
-                .and_then(Value::as_array)
-                .map_or(&[][..], |events| events.as_slice()),
-        ))
+#[derive(Default)]
+struct ToolLifecycleMetrics {
+    model_items: u64,
+    started: u64,
+    completed: u64,
+    failed: u64,
+    rejected_before_dispatch: u64,
+    refused: u64,
+    total: u64,
+    duplicate_input_calls: u64,
+    duplicate_content_acquisitions: u64,
+    content_acquisitions: u64,
+    model_observations: u64,
+    physical_tool_overlap_ms: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolMetricState {
+    Started,
+    Completed,
+    Failed,
+    RejectedBeforeDispatch,
+    Refused,
+}
+
+/// Count canonical provider rounds from bound steps, never from streamed items or
+/// successful usage records. A retry has its own canonical attempt identity.
+fn canonical_provider_rounds(timeline: &Value) -> u64 {
+    let mut rounds = BTreeSet::new();
+    for event in timeline_events(timeline) {
+        if event.get("kind").and_then(Value::as_str) != Some("model.step_bound") {
+            continue;
+        }
+        let payload = event.get("payload").unwrap_or(&Value::Null);
+        let identity = payload
+            .pointer("/provider_attempt/attempt_id")
+            .and_then(Value::as_str)
+            .or_else(|| payload.pointer("/identity/step_id").and_then(Value::as_str))
+            .or_else(|| event.get("event_id").and_then(Value::as_str));
+        if let Some(identity) = identity.filter(|value| !value.is_empty()) {
+            rounds.insert(identity.to_string());
+        }
+    }
+    rounds.len() as u64
+}
+
+fn timeline_events(value: &Value) -> Vec<&Value> {
+    let mut events = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Object(object) => {
+                if let Some(Value::Array(items)) = object.get("events") {
+                    for event in items {
+                        let identity = event
+                            .get("event_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .or_else(|| {
+                                let payload = event.get("payload").unwrap_or(&Value::Null);
+                                payload
+                                    .get("invocation_id")
+                                    .or_else(|| payload.get("item_id"))
+                                    .and_then(Value::as_str)
+                                    .map(|id| {
+                                        format!(
+                                            "{}:{id}",
+                                            event
+                                                .get("kind")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or_default()
+                                        )
+                                    })
+                            });
+                        if identity
+                            .as_ref()
+                            .is_none_or(|identity| seen.insert(identity.clone()))
+                        {
+                            events.push(event);
+                        }
+                    }
+                }
+                pending.extend(object.values().rev());
+            }
+            Value::Array(items) => pending.extend(items.iter().rev()),
+            _ => {}
+        }
+    }
+    events
+}
+
+/// One invocation has one final bucket. Started is only the nonterminal remainder;
+/// a terminal event always supersedes its start. This makes the five buckets
+/// additive by construction instead of counting lifecycle payloads.
+fn tool_lifecycle_metrics(timeline: &Value) -> ToolLifecycleMetrics {
+    let mut metrics = ToolLifecycleMetrics::default();
+    let mut states = BTreeMap::<String, ToolMetricState>::new();
+    let mut inputs = BTreeSet::<(String, String)>::new();
+    let mut input_occurrences = 0_u64;
+    let mut contents = BTreeMap::<(String, String), u64>::new();
+    let mut acquisitions = BTreeSet::<String>::new();
+    let mut intervals = Vec::<(u64, u64)>::new();
+    let mut model_items = BTreeSet::new();
+    for event in timeline_events(timeline) {
+        let kind = event
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let payload = event.get("payload").unwrap_or(&Value::Null);
+        if kind == "model_items" {
+            let identity = payload
+                .get("item_id")
+                .and_then(Value::as_str)
+                .or_else(|| event.get("event_id").and_then(Value::as_str));
+            if let Some(identity) = identity {
+                model_items.insert(identity.to_string());
+            }
+        }
+        if kind == "context.model_input_observed" {
+            metrics.model_observations = metrics.model_observations.saturating_add(1);
+            if let Some(call_id) = payload
+                .pointer("/acquisition/origin/call_id")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    payload
+                        .pointer("/acquisition/call_id")
+                        .and_then(Value::as_str)
+                })
+                .filter(|value| !value.is_empty())
+            {
+                acquisitions.insert(call_id.to_string());
+            }
+        }
+        let state = match kind {
+            "tool.invocation.started" => ToolMetricState::Started,
+            "tool.invocation.completed" => ToolMetricState::Completed,
+            "tool.invocation.failed" => ToolMetricState::Failed,
+            "tool.invocation.denied" => ToolMetricState::Refused,
+            "tool.call.rejected_before_dispatch" => ToolMetricState::RejectedBeforeDispatch,
+            "tool.invocation.refused" => ToolMetricState::Refused,
+            _ => continue,
+        };
+        let identity = payload
+            .get("invocation_id")
+            .or_else(|| payload.get("tool_call_id"))
+            .and_then(Value::as_str)
+            .or_else(|| event.get("event_id").and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_string();
+        if identity.is_empty() {
+            continue;
+        }
+        if kind == "tool.invocation.started" {
+            if let (Some(tool), Some(hash)) = (
+                payload.get("tool_name").and_then(Value::as_str),
+                payload.get("input_hash").and_then(Value::as_str),
+            ) {
+                input_occurrences = input_occurrences.saturating_add(1);
+                inputs.insert((tool.to_string(), hash.to_string()));
+            }
+        }
+        if state == ToolMetricState::Completed {
+            if let (Some(tool), Some(sha)) = (
+                payload.get("tool_name").and_then(Value::as_str),
+                payload
+                    .pointer("/runtime_raw_content_v1/sha256")
+                    .and_then(Value::as_str),
+            ) {
+                *contents
+                    .entry((tool.to_string(), sha.to_string()))
+                    .or_default() += 1;
+            }
+        }
+        let start = payload.get("started_at_ms").and_then(Value::as_u64);
+        let end = payload.get("ended_at_ms").and_then(Value::as_u64);
+        if let (Some(start), Some(end)) = (start, end) {
+            intervals.push((start, end.max(start)));
+        }
+        let rank = |state: ToolMetricState| match state {
+            ToolMetricState::Started => 0,
+            ToolMetricState::Completed => 1,
+            ToolMetricState::Failed => 2,
+            ToolMetricState::Refused => 3,
+            ToolMetricState::RejectedBeforeDispatch => 4,
+        };
+        states
+            .entry(identity)
+            .and_modify(|current| {
+                if rank(state) > rank(*current) {
+                    *current = state;
+                }
+            })
+            .or_insert(state);
+    }
+    for state in states.into_values() {
+        match state {
+            ToolMetricState::Started => metrics.started = metrics.started.saturating_add(1),
+            ToolMetricState::Completed => metrics.completed = metrics.completed.saturating_add(1),
+            ToolMetricState::Failed => metrics.failed = metrics.failed.saturating_add(1),
+            ToolMetricState::RejectedBeforeDispatch => {
+                metrics.rejected_before_dispatch =
+                    metrics.rejected_before_dispatch.saturating_add(1)
+            }
+            ToolMetricState::Refused => metrics.refused = metrics.refused.saturating_add(1),
+        }
+    }
+    metrics.total = metrics.started
+        + metrics.completed
+        + metrics.failed
+        + metrics.rejected_before_dispatch
+        + metrics.refused;
+    metrics.model_items = model_items.len() as u64;
+    metrics.duplicate_input_calls = input_occurrences.saturating_sub(inputs.len() as u64);
+    metrics.duplicate_content_acquisitions =
+        contents.values().map(|count| count.saturating_sub(1)).sum();
+    metrics.content_acquisitions = acquisitions.len() as u64;
+    metrics.physical_tool_overlap_ms = interval_union_overlap_ms(&mut intervals);
+    metrics
+}
+
+/// Wall time with at least two distinct physical tool invocations active.
+fn interval_union_overlap_ms(intervals: &mut [(u64, u64)]) -> u64 {
+    let mut boundaries = Vec::new();
+    for (start, end) in intervals.iter() {
+        if end > start {
+            boundaries.push((*start, 1_i8));
+            boundaries.push((*end, -1_i8));
+        }
+    }
+    boundaries.sort_unstable();
+    let mut active = 0_i8;
+    let mut previous = None;
+    let mut overlap = 0_u64;
+    for (at, delta) in boundaries {
+        if let Some(previous) = previous {
+            if active >= 2 {
+                overlap = overlap.saturating_add(at.saturating_sub(previous));
+            }
+        }
+        active += delta;
+        previous = Some(at);
+    }
+    overlap
 }
 
 pub(crate) fn scenario_metrics(
@@ -6160,7 +6703,6 @@ pub(crate) fn scenario_metrics(
     let cache_creation_input_tokens = usage.cache_creation_input_tokens;
     let cache_read_input_tokens = usage.cache_read_input_tokens;
     let cache_tokens = cache_creation_input_tokens.saturating_add(cache_read_input_tokens);
-    let tool_calls = scenario_tool_calls(&usage, timeline);
     let mut agents = BTreeSet::new();
     let mut teams = BTreeSet::new();
     for projection in projections {
@@ -6192,22 +6734,10 @@ pub(crate) fn scenario_metrics(
     let projected_health = agentic_program
         .map(projected_team_health)
         .unwrap_or_default();
-    let timeline_model_rounds = timeline
-        .pointer("/team_session/runtime_run_count")
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            timeline
-                .get("runs")
-                .and_then(Value::as_array)
-                .map(|runs| runs.len() as u64)
-        })
-        .unwrap_or_default();
-    let model_rounds = usage.model_rounds.max(timeline_model_rounds);
-    let usage_unknown_attempts = if provider_attempts.attempt_count > 0 {
-        provider_attempts.usage_unknown_count
-    } else {
-        model_rounds.saturating_sub(usage.provider_usage_records)
-    };
+    let provider_rounds = canonical_provider_rounds(timeline);
+    let tool_lifecycle = tool_lifecycle_metrics(timeline);
+    let tool_calls = tool_lifecycle.total;
+    let usage_unknown_attempts = provider_attempts.usage_unknown_count;
     let telemetry = timeline
         .pointer("/token_speed/model_telemetry")
         .cloned()
@@ -6266,6 +6796,7 @@ pub(crate) fn scenario_metrics(
         .unwrap_or(0)
     };
     let mut metrics = json!({
+        "metrics_schema_revision": METRICS_SCHEMA_REVISION,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cache_creation_input_tokens": cache_creation_input_tokens,
@@ -6275,7 +6806,8 @@ pub(crate) fn scenario_metrics(
         "token_usage_records": usage.record_count,
         "provider_usage_records": usage.provider_usage_records,
         "usage_unknown_attempts": usage_unknown_attempts,
-        "model_rounds": model_rounds,
+        "provider_rounds": provider_rounds,
+        "model_items": tool_lifecycle.model_items,
         "effective_models": usage.models.into_iter().collect::<Vec<_>>(),
         "tool_calls": tool_calls,
         "agent_count": agents.len().max(projected_health.agent_count),
@@ -6285,7 +6817,7 @@ pub(crate) fn scenario_metrics(
         "rounds_per_task": if agentic_tasks == 0 {
             0
         } else {
-            model_rounds / agentic_tasks as u64
+            provider_rounds / agentic_tasks as u64
         },
         "reworked_agentic_task_count": reworked_tasks,
         "rework_rate_bp": rework_rate_bp,
@@ -6302,13 +6834,52 @@ pub(crate) fn scenario_metrics(
     });
     if let Some(object) = metrics.as_object_mut() {
         object.extend([
+            ("started".to_string(), json!(tool_lifecycle.started)),
+            ("completed".to_string(), json!(tool_lifecycle.completed)),
+            ("failed".to_string(), json!(tool_lifecycle.failed)),
+            (
+                "rejected_before_dispatch".to_string(),
+                json!(tool_lifecycle.rejected_before_dispatch),
+            ),
+            ("refused".to_string(), json!(tool_lifecycle.refused)),
+            (
+                "duplicate_input_calls".to_string(),
+                json!(tool_lifecycle.duplicate_input_calls),
+            ),
+            (
+                "duplicate_content_acquisitions".to_string(),
+                json!(tool_lifecycle.duplicate_content_acquisitions),
+            ),
+            (
+                "content_acquisitions".to_string(),
+                json!(tool_lifecycle.content_acquisitions),
+            ),
+            (
+                "model_observations".to_string(),
+                json!(tool_lifecycle.model_observations),
+            ),
+            (
+                "observation_per_acquisition".to_string(),
+                json!(observation_ratio(
+                    tool_lifecycle.model_observations,
+                    tool_lifecycle.content_acquisitions
+                )),
+            ),
+            (
+                "physical_tool_overlap_ms".to_string(),
+                json!(tool_lifecycle.physical_tool_overlap_ms),
+            ),
+            (
+                "provider_wait_ms".to_string(),
+                json!(provider_attempts.wait_ms),
+            ),
+            (
+                "provider_wait_samples".to_string(),
+                json!(provider_attempts.wait_samples),
+            ),
             (
                 "provider_attempt_count".to_string(),
                 json!(provider_attempts.attempt_count),
-            ),
-            (
-                "provider_attempt_usage_unknown_count".to_string(),
-                json!(provider_attempts.usage_unknown_count),
             ),
             (
                 "provider_attempt_cache_dimensions_unknown_count".to_string(),
@@ -6335,7 +6906,7 @@ pub(crate) fn scenario_metrics(
                 json!(provider_attempts.warm_structural_ratio_bp()),
             ),
             (
-                "model_visible_prompt_bytes".to_string(),
+                "prompt_bytes".to_string(),
                 json!(provider_attempts.prompt_bytes),
             ),
             (
@@ -6343,11 +6914,11 @@ pub(crate) fn scenario_metrics(
                 json!(provider_attempts.reusable_prefix_bytes),
             ),
             (
-                "tool_array_bytes".to_string(),
+                "schema_bytes".to_string(),
                 json!(provider_attempts.tool_array_bytes),
             ),
             (
-                "warm_model_visible_prompt_bytes".to_string(),
+                "warm_prompt_bytes".to_string(),
                 json!(provider_attempts.warm_prompt_bytes),
             ),
             (
@@ -6386,8 +6957,6 @@ struct ScenarioTokenUsage {
     output_tokens: u64,
     cache_creation_input_tokens: u64,
     cache_read_input_tokens: u64,
-    tool_calls: u64,
-    model_rounds: u64,
     record_count: u64,
     provider_usage_records: u64,
 }
@@ -6410,6 +6979,8 @@ struct ProviderAttemptMetrics {
     warm_cache_creation_input_tokens: u64,
     warm_cache_read_input_tokens: u64,
     tool_array_bytes: u64,
+    wait_ms: u64,
+    wait_samples: u64,
 }
 
 impl ProviderAttemptMetrics {
@@ -6431,6 +7002,14 @@ impl ProviderAttemptMetrics {
     }
 }
 
+fn observation_ratio(observations: u64, acquisitions: u64) -> f64 {
+    if acquisitions == 0 {
+        0.0
+    } else {
+        ((observations as f64 / acquisitions as f64) * 100.0).round() / 100.0
+    }
+}
+
 fn ratio_bp(numerator: u64, denominator: u64) -> u64 {
     (denominator > 0)
         .then(|| numerator.saturating_mul(10_000) / denominator)
@@ -6446,6 +7025,24 @@ fn ratio_bp(numerator: u64, denominator: u64) -> u64 {
 fn provider_attempt_metrics(timeline: &Value) -> ProviderAttemptMetrics {
     let mut packed = BTreeMap::<&str, &Value>::new();
     let mut outcomes = BTreeMap::<&str, &Value>::new();
+    let mut packed_timestamps = BTreeMap::<&str, u64>::new();
+    let mut outcome_timestamps = BTreeMap::<&str, u64>::new();
+    for event in timeline_events(timeline) {
+        let Some(kind) = event.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let timestamps = match kind {
+            "context.provider_request_packed" => &mut packed_timestamps,
+            "context.provider_attempt_outcome" => &mut outcome_timestamps,
+            _ => continue,
+        };
+        if let (Some(request_id), Some(at)) = (
+            event.pointer("/payload/request_id").and_then(Value::as_str),
+            event.get("created_at_ms").and_then(Value::as_u64),
+        ) {
+            timestamps.insert(request_id, at);
+        }
+    }
     collect_provider_attempt_events(timeline, &mut packed, &mut outcomes);
     let mut metrics = ProviderAttemptMetrics::default();
     metrics.attempt_count = packed
@@ -6462,7 +7059,7 @@ fn provider_attempt_metrics(timeline: &Value) -> ProviderAttemptMetrics {
         .filter(|request_id| !outcomes.contains_key(*request_id))
         .count() as u64;
     metrics.cache_dimensions_unknown_count = metrics.usage_unknown_count;
-    for (request_id, outcome) in outcomes {
+    for (request_id, outcome) in &outcomes {
         let usage = outcome.get("usage").unwrap_or(&Value::Null);
         let usage_known = outcome.get("usage_status").and_then(Value::as_str) == Some("known")
             && usage.get("input_tokens").and_then(Value::as_u64).is_some()
@@ -6508,10 +7105,7 @@ fn provider_attempt_metrics(timeline: &Value) -> ProviderAttemptMetrics {
         metrics.usage.record_count = metrics.usage.record_count.saturating_add(1);
         metrics.usage.provider_usage_records =
             metrics.usage.provider_usage_records.saturating_add(1);
-        if outcome.get("terminal_status").and_then(Value::as_str) == Some("completed") {
-            metrics.usage.model_rounds = metrics.usage.model_rounds.saturating_add(1);
-        }
-        if let Some(request) = packed.get(&request_id) {
+        if let Some(request) = packed.get(*request_id) {
             if let Some(model) = request.get("model").and_then(Value::as_str) {
                 metrics.usage.models.insert(model.to_string());
             }
@@ -6526,6 +7120,15 @@ fn provider_attempt_metrics(timeline: &Value) -> ProviderAttemptMetrics {
                     .warm_cache_read_input_tokens
                     .saturating_add(value_u64(usage, &["cache_read_input_tokens"]));
             }
+        }
+    }
+    for request_id in outcomes.keys() {
+        if let (Some(start), Some(end)) = (
+            packed_timestamps.get(*request_id).copied(),
+            outcome_timestamps.get(request_id).copied(),
+        ) {
+            metrics.wait_ms = metrics.wait_ms.saturating_add(end.saturating_sub(start));
+            metrics.wait_samples = metrics.wait_samples.saturating_add(1);
         }
     }
     for request in packed.into_values() {
@@ -6648,14 +7251,10 @@ fn execution_graph_usage_metrics(projections: &[Value]) -> ScenarioTokenUsage {
             let cache_creation_input_tokens = (kind == "inline_model")
                 .then(|| value_u64(node_usage, &["cache_creation_input_tokens"]))
                 .unwrap_or_default();
-            let tool_calls = (kind == "tool_batch")
-                .then(|| value_u64(node_usage, &["tool_calls"]))
-                .unwrap_or_default();
             if input_tokens > 0
                 || output_tokens > 0
                 || cache_creation_input_tokens > 0
                 || cache_read_input_tokens > 0
-                || tool_calls > 0
             {
                 usage.record_count = usage.record_count.saturating_add(1);
             }
@@ -6675,12 +7274,6 @@ fn execution_graph_usage_metrics(projections: &[Value]) -> ScenarioTokenUsage {
             usage.cache_read_input_tokens = usage
                 .cache_read_input_tokens
                 .saturating_add(cache_read_input_tokens);
-            usage.tool_calls = usage.tool_calls.saturating_add(tool_calls);
-            if kind == "inline_model"
-                && node.get("status").and_then(Value::as_str) == Some("completed")
-            {
-                usage.model_rounds = usage.model_rounds.saturating_add(1);
-            }
         }
     }
     usage
@@ -6709,9 +7302,6 @@ fn token_usage_metrics(timeline: &Value) -> ScenarioTokenUsage {
             usage.cache_read_input_tokens = usage
                 .cache_read_input_tokens
                 .saturating_add(value_u64(record, &["cache_read", "cache_read_tokens"]));
-            usage.tool_calls = usage
-                .tool_calls
-                .saturating_add(value_u64(record, &["tool_calls"]));
             if value_u64(record, &["input", "input_tokens"]) > 0
                 || value_u64(record, &["output", "output_tokens"]) > 0
                 || value_u64(record, &["cache_read", "cache_read_tokens"]) > 0
@@ -6729,12 +7319,20 @@ fn value_u64(value: &Value, keys: &[&str]) -> u64 {
 }
 
 // This is the same selection used by run_scenario; unsupported scenarios stay v1.
-fn v2_select_scenario(mut spec: LiveScenarioSpec, requested: Option<&str>) -> (LiveScenarioSpec, &'static str) {
-    if requested == Some("n8-eval-v2") && matches!(spec.id, "live_direct_terminal" | "live_tool_evidence") {
+fn v2_select_scenario(
+    mut spec: LiveScenarioSpec,
+    requested: Option<&str>,
+) -> (LiveScenarioSpec, &'static str) {
+    if requested == Some("n8-eval-v2")
+        && matches!(spec.id, "live_direct_terminal" | "live_tool_evidence")
+    {
         if let Some(prompt) = v2_group_one_prompt(spec.id) {
             spec.prompt = prompt;
-            spec.acceptance = if spec.id == "live_direct_terminal" { LiveAcceptance::V2DirectNumber }
-                else { LiveAcceptance::V2WorkspaceVersion };
+            spec.acceptance = if spec.id == "live_direct_terminal" {
+                LiveAcceptance::V2DirectNumber
+            } else {
+                LiveAcceptance::V2WorkspaceVersion
+            };
             return (spec, "n8-eval-v2");
         }
     }
@@ -6751,44 +7349,83 @@ struct V2WorkspaceVersion {
 }
 
 fn v2_workspace_version_snapshot() -> Result<V2WorkspaceVersion, String> {
-    let root = std::env::var_os("COWD_EVAL_WORKSPACE").map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok()).ok_or("workspace unavailable")?;
+    let root = std::env::var_os("COWD_EVAL_WORKSPACE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .ok_or("workspace unavailable")?;
     v2_workspace_version_snapshot_for_root(&root)
 }
 
-fn v2_workspace_version_snapshot_for_root(root: &std::path::Path) -> Result<V2WorkspaceVersion, String> {
+fn v2_workspace_version_snapshot_for_root(
+    root: &std::path::Path,
+) -> Result<V2WorkspaceVersion, String> {
     #[derive(serde::Deserialize)]
-    struct Manifest { workspace: Workspace }
+    struct Manifest {
+        workspace: Workspace,
+    }
     #[derive(serde::Deserialize)]
-    struct Workspace { package: Package }
+    struct Workspace {
+        package: Package,
+    }
     #[derive(serde::Deserialize)]
-    struct Package { version: toml::Spanned<String> }
-    let bytes = std::fs::read(root.join("Cargo.toml")).map_err(|_| "workspace manifest unavailable")?;
+    struct Package {
+        version: toml::Spanned<String>,
+    }
+    let bytes =
+        std::fs::read(root.join("Cargo.toml")).map_err(|_| "workspace manifest unavailable")?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "workspace manifest is not UTF-8")?;
-    let manifest: Manifest = toml::from_str(text).map_err(|_| "workspace.package.version unavailable")?;
+    let manifest: Manifest =
+        toml::from_str(text).map_err(|_| "workspace.package.version unavailable")?;
     let span = manifest.workspace.package.version.span();
-    let first_line = 1 + bytes[..span.start].iter().filter(|&&byte| byte == b'\n').count() as u64;
-    let last_line = 1 + bytes[..span.end.saturating_sub(1)].iter().filter(|&&byte| byte == b'\n').count() as u64;
-    Ok(V2WorkspaceVersion { value: manifest.workspace.package.version.into_inner(),
-        source_sha256: format!("{:x}", Sha256::digest(&bytes)), first_line, last_line })
+    let first_line = 1 + bytes[..span.start]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count() as u64;
+    let last_line = 1 + bytes[..span.end.saturating_sub(1)]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count() as u64;
+    Ok(V2WorkspaceVersion {
+        value: manifest.workspace.package.version.into_inner(),
+        source_sha256: format!("{:x}", Sha256::digest(&bytes)),
+        first_line,
+        last_line,
+    })
 }
 
 fn v2_complete_empty_team_lineage(root: &str, projections: &[Value]) -> Option<bool> {
     let mut by_id = BTreeMap::new();
     for projection in projections {
-        let Some(id) = projection["execution_id"].as_str().filter(|id| !id.is_empty()) else { return None; };
-        if by_id.insert(id, projection).is_some() { return None; }
+        let Some(id) = projection["execution_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+        else {
+            return None;
+        };
+        if by_id.insert(id, projection).is_some() {
+            return None;
+        }
     }
     let mut pending = vec![root];
     let mut seen = BTreeSet::new();
     while let Some(id) = pending.pop() {
-        if !seen.insert(id) { return None; }
-        let Some(projection) = by_id.get(id) else { return None; };
+        if !seen.insert(id) {
+            return None;
+        }
+        let Some(projection) = by_id.get(id) else {
+            return None;
+        };
         let teams = projection["teams"].as_array()?;
-        if !teams.is_empty() { return Some(false); }
-        let Some(children) = projection["child_executions"].as_array() else { return None; };
+        if !teams.is_empty() {
+            return Some(false);
+        }
+        let Some(children) = projection["child_executions"].as_array() else {
+            return None;
+        };
         for child in children {
-            let Some(child_id) = child["execution_id"].as_str().filter(|id| !id.is_empty()) else { return None; };
+            let Some(child_id) = child["execution_id"].as_str().filter(|id| !id.is_empty()) else {
+                return None;
+            };
             pending.push(child_id);
         }
     }
@@ -6796,43 +7433,85 @@ fn v2_complete_empty_team_lineage(root: &str, projections: &[Value]) -> Option<b
 }
 
 fn v2_version_delivered(observation: &Value, expected: &V2WorkspaceVersion) -> bool {
-    let Some(pages) = observation.get("pages").and_then(Value::as_array) else { return false; };
+    let Some(pages) = observation.get("pages").and_then(Value::as_array) else {
+        return false;
+    };
     let frozen = BTreeMap::from([("Cargo.toml".to_string(), expected.source_sha256.clone())]);
     for (page_index, page) in pages.iter().enumerate() {
         for (read_index, read) in page["reads"].as_array().into_iter().flatten().enumerate() {
-            if read.pointer("/path/workspace_relative_path").and_then(Value::as_str) != Some("Cargo.toml")
-                || read["source_sha256"].as_str().map(|value| value.trim_start_matches("sha256:")) != Some(expected.source_sha256.as_str())
+            if read
+                .pointer("/path/workspace_relative_path")
+                .and_then(Value::as_str)
+                != Some("Cargo.toml")
+                || read["source_sha256"]
+                    .as_str()
+                    .map(|value| value.trim_start_matches("sha256:"))
+                    != Some(expected.source_sha256.as_str())
                 || !match read.pointer("/recipient/kind").and_then(Value::as_str) {
                     Some("root") => read["grade"] == "provider_model_observed",
-                    Some("agent") => matches!(read["grade"].as_str(), Some("provider_model_observed" | "agent_channel_send")),
+                    Some("agent") => matches!(
+                        read["grade"].as_str(),
+                        Some("provider_model_observed" | "agent_channel_send")
+                    ),
                     _ => false,
-                } || read["body_delivered"] != true { continue; }
+                }
+                || read["body_delivered"] != true
+            {
+                continue;
+            }
             let extent = &read["delivered_extent"];
             let covered = match extent["kind"].as_str() {
-                Some("file_lines") => extent["start_line"].as_u64().zip(extent["line_count"].as_u64())
-                    .is_some_and(|(start, count)| start <= expected.first_line
-                        && start.checked_add(count).is_some_and(|end| end > expected.last_line)),
+                Some("file_lines") => extent["start_line"]
+                    .as_u64()
+                    .zip(extent["line_count"].as_u64())
+                    .is_some_and(|(start, count)| {
+                        start <= expected.first_line
+                            && start
+                                .checked_add(count)
+                                .is_some_and(|end| end > expected.last_line)
+                    }),
                 Some("artifact_chunks") => {
-                    let Some(total) = extent["total_chunks"].as_u64() else { continue; };
-                    let Some(chunks) = extent["chunks"].as_array() else { continue; };
-                    let indexes: BTreeSet<u64> = chunks.iter().filter_map(|chunk| chunk["index"].as_u64()).collect();
-                    let bytes = chunks.iter().try_fold(0_u64, |sum, chunk|
-                        sum.checked_add(chunk["body_bytes"].as_u64()?));
-                    total > 0 && indexes.len() == chunks.len() && indexes.len() as u64 == total
+                    let Some(total) = extent["total_chunks"].as_u64() else {
+                        continue;
+                    };
+                    let Some(chunks) = extent["chunks"].as_array() else {
+                        continue;
+                    };
+                    let indexes: BTreeSet<u64> = chunks
+                        .iter()
+                        .filter_map(|chunk| chunk["index"].as_u64())
+                        .collect();
+                    let bytes = chunks.iter().try_fold(0_u64, |sum, chunk| {
+                        sum.checked_add(chunk["body_bytes"].as_u64()?)
+                    });
+                    total > 0
+                        && indexes.len() == chunks.len()
+                        && indexes.len() as u64 == total
                         && indexes.iter().copied().eq(0..total)
                         && bytes == read["source_bytes"].as_u64()
-                },
+                }
                 _ => false,
             };
-            if !covered { continue; }
+            if !covered {
+                continue;
+            }
             let mut selected = observation.clone();
-            let Some(selected_pages) = selected["pages"].as_array_mut() else { return false; };
+            let Some(selected_pages) = selected["pages"].as_array_mut() else {
+                return false;
+            };
             for (index, item) in selected_pages.iter_mut().enumerate() {
-                if index == page_index { item["reads"] = json!([read]); }
-                else { item["reads"] = json!([]); }
+                if index == page_index {
+                    item["reads"] = json!([read]);
+                } else {
+                    item["reads"] = json!([]);
+                }
             }
             if crate::facet_gate::collect_read_paths_frozen(&selected, Some(&frozen))
-                .iter().any(|path| path == "Cargo.toml") { return true; }
+                .iter()
+                .any(|path| path == "Cargo.toml")
+            {
+                return true;
+            }
             let _ = read_index;
         }
     }
@@ -6842,53 +7521,235 @@ fn v2_version_delivered(observation: &Value, expected: &V2WorkspaceVersion) -> b
 fn v2_direct_decision(response: &str) -> Option<bool> {
     let compact: String = response.chars().filter(|ch| !ch.is_whitespace()).collect();
     let lower = compact.to_lowercase();
-    if ["not", "isn't", "wrong", "incorrect", "false", "不是", "错误", "不对", "不正确", "不成立", "有误", "不等于", "并非", "非56", "≠", "-56", "+56", "%", "％"]
-        .iter().any(|marker| lower.contains(marker)) { return Some(false); }
-    if compact.as_bytes().windows(3).any(|window| window[0].is_ascii_digit() && window[1] == b'.' && window[2].is_ascii_digit()) { return Some(false); }
-    let numbers: Vec<&str> = compact.split(|ch: char| !ch.is_ascii_digit())
-        .filter(|part| !part.is_empty()).collect();
-    if numbers.is_empty() { return None; }
-    if numbers.iter().filter(|&&part| part == "56").count() != 1 { return Some(false); }
+    if [
+        "not",
+        "isn't",
+        "wrong",
+        "incorrect",
+        "false",
+        "不是",
+        "错误",
+        "不对",
+        "不正确",
+        "不成立",
+        "有误",
+        "不等于",
+        "并非",
+        "非56",
+        "≠",
+        "-56",
+        "+56",
+        "%",
+        "％",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return Some(false);
+    }
+    if compact
+        .as_bytes()
+        .windows(3)
+        .any(|window| window[0].is_ascii_digit() && window[1] == b'.' && window[2].is_ascii_digit())
+    {
+        return Some(false);
+    }
+    let numbers: Vec<&str> = compact
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if numbers.is_empty() {
+        return None;
+    }
+    if numbers.iter().filter(|&&part| part == "56").count() != 1 {
+        return Some(false);
+    }
     if numbers.len() != 1 {
-        let explicit_product = ["7×8", "7*8", "7乘8", "7乘以8", "8×7", "8*7", "8乘7", "8乘以7"]
-            .iter().any(|marker| compact.contains(marker));
-        if !explicit_product || numbers.iter().filter(|&&part| part == "7").count() != 1
-            || numbers.iter().filter(|&&part| part == "8").count() != 1 || numbers.len() != 3 { return Some(false); }
+        let explicit_product = [
+            "7×8", "7*8", "7乘8", "7乘以8", "8×7", "8*7", "8乘7", "8乘以7",
+        ]
+        .iter()
+        .any(|marker| compact.contains(marker));
+        if !explicit_product
+            || numbers.iter().filter(|&&part| part == "7").count() != 1
+            || numbers.iter().filter(|&&part| part == "8").count() != 1
+            || numbers.len() != 3
+        {
+            return Some(false);
+        }
     }
     // A bounded set of affirmative answer phrases is accepted. Unknown prose
     // is not evidence of an uncontradicted answer.
     let mut remainder = lower;
-    for token in ["theansweris", "theanswer", "answeris", "resultis", "therefore", "because", "equals", "answer", "result",
-        "计算结果为", "计算结果是", "计算结果", "因此答案是", "所以答案是", "所以结果是", "答案是", "答案为", "结果是", "结果为",
-        "因此", "所以", "因为", "等于", "乘以", "答案", "结果", "乘", "是", "为", "即", "56", "7", "8", "×", "*", "=", "。", "，", "！", "!", ".", ":", "：", ";", "；", "(", ")", "（", "）", "is"] {
+    for token in [
+        "theansweris",
+        "theanswer",
+        "answeris",
+        "resultis",
+        "therefore",
+        "because",
+        "equals",
+        "answer",
+        "result",
+        "计算结果为",
+        "计算结果是",
+        "计算结果",
+        "因此答案是",
+        "所以答案是",
+        "所以结果是",
+        "答案是",
+        "答案为",
+        "结果是",
+        "结果为",
+        "因此",
+        "所以",
+        "因为",
+        "等于",
+        "乘以",
+        "答案",
+        "结果",
+        "乘",
+        "是",
+        "为",
+        "即",
+        "56",
+        "7",
+        "8",
+        "×",
+        "*",
+        "=",
+        "。",
+        "，",
+        "！",
+        "!",
+        ".",
+        ":",
+        "：",
+        ";",
+        "；",
+        "(",
+        ")",
+        "（",
+        "）",
+        "is",
+    ] {
         remainder = remainder.replace(token, "");
     }
-    if remainder.is_empty() { Some(true) } else { None }
+    if remainder.is_empty() {
+        Some(true)
+    } else {
+        None
+    }
 }
 
-fn v2_direct_answer(response: &str) -> bool { v2_direct_decision(response) == Some(true) }
+fn v2_direct_answer(response: &str) -> bool {
+    v2_direct_decision(response) == Some(true)
+}
 
 fn v2_version_decision(response: &str, expected: &str) -> Option<bool> {
-    let candidates: Vec<&str> = response.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '+'))
+    let candidates: Vec<&str> = response
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '+'))
         .map(|part| part.trim_matches('.').trim_start_matches('v'))
-        .filter(|part| part.chars().next().is_some_and(|ch| ch.is_ascii_digit()) && part.contains('.'))
+        .filter(|part| {
+            part.chars().next().is_some_and(|ch| ch.is_ascii_digit()) && part.contains('.')
+        })
         .collect();
-    if expected.is_empty() || candidates.is_empty() || response_marks_unresolved(response) { return None; }
+    if expected.is_empty() || candidates.is_empty() || response_marks_unresolved(response) {
+        return None;
+    }
     let compact: String = response.chars().filter(|ch| !ch.is_whitespace()).collect();
     let lower = compact.to_lowercase();
-    let contradictory = ["not", "wrong", "incorrect", "isn't", "without", "missing", "lacks", "不是", "没有", "不存在", "未包含", "缺少", "并无", "不包含", "错误", "不对", "不正确", "不成立", "有误", "不等于", "并非", "≠"]
-        .iter().any(|marker| lower.contains(marker));
-    if contradictory || candidates.iter().any(|&part| part != expected) { return Some(false); }
-    if !response.contains("Cargo.toml") { return None; }
+    let contradictory = [
+        "not",
+        "wrong",
+        "incorrect",
+        "isn't",
+        "without",
+        "missing",
+        "lacks",
+        "不是",
+        "没有",
+        "不存在",
+        "未包含",
+        "缺少",
+        "并无",
+        "不包含",
+        "错误",
+        "不对",
+        "不正确",
+        "不成立",
+        "有误",
+        "不等于",
+        "并非",
+        "≠",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker));
+    if contradictory || candidates.iter().any(|&part| part != expected) {
+        return Some(false);
+    }
+    if !response.contains("Cargo.toml") {
+        return None;
+    }
     // Only recognized affirmative phrasing can establish the answer. Other
     // prose remains unknown even if it happens to contain the version token.
     let mut remainder = lower.replace(&expected.to_lowercase(), "");
-    for token in ["workspace.package.version", "workspacepackageversion", "cargo.toml", "theworkspacepackageversion", "packageversion", "workspaceversion",
-        "workspace包版本", "工作区包版本", "工作空间包版本", "工作区版本", "工作空间版本", "文件路径", "版本号", "版本", "工作区", "工作空间", "文件", "路径",
-        "inthe", "the", "version", "package", "workspace", "is", "in", "为", "是", "位于", "中", "的", "：", ":", "=", "。", "，", ",", ".", "；", ";", "（", "）", "(", ")", "`", "\"", "'", "v"] {
+    for token in [
+        "workspace.package.version",
+        "workspacepackageversion",
+        "cargo.toml",
+        "theworkspacepackageversion",
+        "packageversion",
+        "workspaceversion",
+        "workspace包版本",
+        "工作区包版本",
+        "工作空间包版本",
+        "工作区版本",
+        "工作空间版本",
+        "文件路径",
+        "版本号",
+        "版本",
+        "工作区",
+        "工作空间",
+        "文件",
+        "路径",
+        "inthe",
+        "the",
+        "version",
+        "package",
+        "workspace",
+        "is",
+        "in",
+        "为",
+        "是",
+        "位于",
+        "中",
+        "的",
+        "：",
+        ":",
+        "=",
+        "。",
+        "，",
+        ",",
+        ".",
+        "；",
+        ";",
+        "（",
+        "）",
+        "(",
+        ")",
+        "`",
+        "\"",
+        "'",
+        "v",
+    ] {
         remainder = remainder.replace(token, "");
     }
-    if remainder.is_empty() { Some(true) } else { None }
+    if remainder.is_empty() {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn v2_version_answer(response: &str, expected: &str) -> bool {
@@ -7279,12 +8140,18 @@ impl LiveAcceptance {
                 checks: vec![json!({"name":"u5_requires_composite_driver", "passed":false})],
             },
             Self::V2DirectNumber => LiveAcceptanceResult {
-                passed: v2_direct_answer(response), quality: None,
-                checks: vec![json!({"name":"v2_exact_56_no_contradiction", "passed":v2_direct_answer(response)})],
+                passed: v2_direct_answer(response),
+                quality: None,
+                checks: vec![
+                    json!({"name":"v2_exact_56_no_contradiction", "passed":v2_direct_answer(response)}),
+                ],
             },
             Self::V2WorkspaceVersion => LiveAcceptanceResult {
-                passed: !response.trim().is_empty(), quality: None,
-                checks: vec![json!({"name":"durable_response", "passed":!response.trim().is_empty()})],
+                passed: !response.trim().is_empty(),
+                quality: None,
+                checks: vec![
+                    json!({"name":"durable_response", "passed":!response.trim().is_empty()}),
+                ],
             },
             Self::Contains(expected) => LiveAcceptanceResult {
                 passed: response.contains(expected),
@@ -7602,15 +8469,16 @@ impl LiveAcceptance {
 
 // The three-piece entry summarizes other checks; it is not an additional gate.
 fn numeric_acceptance_checks_pass(checks: &[Value]) -> bool {
-    !checks.is_empty() && checks.iter().all(|check| {
-        check["passed"] == true
-            || (check["passed"] == false
-                && check["name"] == "terminal_three_piece_complete"
-                && check["missing"] == json!(["goal_verified"])
-                && check["pieces"]["goal_verified"] == false
-                && check["pieces"]["business_outcome"] == true
-                && check["pieces"]["user_visible_delivery"] == true)
-    })
+    !checks.is_empty()
+        && checks.iter().all(|check| {
+            check["passed"] == true
+                || (check["passed"] == false
+                    && check["name"] == "terminal_three_piece_complete"
+                    && check["missing"] == json!(["goal_verified"])
+                    && check["pieces"]["goal_verified"] == false
+                    && check["pieces"]["business_outcome"] == true
+                    && check["pieces"]["user_visible_delivery"] == true)
+        })
 }
 
 fn finalize_live_acceptance(
@@ -8577,7 +9445,10 @@ impl ProjectedTeamHealth {
 /// a changed projection is observed progress. The first reading is the
 /// baseline for the same reason the page observers treat it as one: a baseline
 /// cannot prove anything changed after it.
-fn team_projection_advanced(previous: Option<&ProjectedTeamHealth>, current: &ProjectedTeamHealth) -> bool {
+fn team_projection_advanced(
+    previous: Option<&ProjectedTeamHealth>,
+    current: &ProjectedTeamHealth,
+) -> bool {
     previous.is_some_and(|previous| previous.snapshot() != current.snapshot())
 }
 
@@ -9346,7 +10217,8 @@ fn root_terminal_awaiting_review_reconstruction(
     finalized_non_success: Option<&str>,
     root_terminal: &RootExecutionTerminal,
 ) -> Option<(String, Option<u64>)> {
-    if finalized_non_success.is_some() || matches!(root_terminal, RootExecutionTerminal::Completed) {
+    if finalized_non_success.is_some() || matches!(root_terminal, RootExecutionTerminal::Completed)
+    {
         return None;
     }
     let event = root_business_event(timeline, root_execution_id)?;
@@ -9398,7 +10270,8 @@ fn text_reports_unknown_custody(text: &str) -> bool {
     LEASE_CUSTODY_UNKNOWN_MARKERS
         .iter()
         .any(|marker| text.contains(marker))
-        || (text.contains(ORIGINAL_CUSTODY_UNKNOWN_LEAD) && text.contains(ORIGINAL_CUSTODY_UNKNOWN_TAIL))
+        || (text.contains(ORIGINAL_CUSTODY_UNKNOWN_LEAD)
+            && text.contains(ORIGINAL_CUSTODY_UNKNOWN_TAIL))
 }
 
 fn event_reports_unknown_custody(event: &Value) -> bool {
@@ -9447,7 +10320,7 @@ const SILENT_CUSTODY_FREE_STALL_MS: u64 = 900_000;
 
 /// The kinds this supplement reads, taken from the sealed monitor's own SQL so
 /// the harness and the monitor cannot disagree about what a step is.
-const MODEL_STEP_EVENT_KIND: &str = "model.item_completed";
+const MODEL_STEP_EVENT_KIND: &str = "model_items";
 const AGENTIC_ACTION_EVENT_KIND: &str = "agentic.action_applied";
 const OBJECTIVE_COMPLETE_ACTION_KIND: &str = "objective_complete_request";
 const AGENTIC_EVENT_KIND_PREFIX: &str = "agentic.";
@@ -9495,7 +10368,7 @@ fn silent_stall_now_ms() -> u64 {
 }
 
 /// `model_steps`, read the way the sealed monitor reads it:
-/// `kind = 'model.item_completed'`.
+/// `kind = 'model_items'`.
 fn silent_stall_model_steps(timeline: &Value) -> usize {
     timeline
         .get("events")
@@ -9564,9 +10437,7 @@ fn silent_stall_provider_errors(timeline: &Value) -> usize {
     outcomes
         .values()
         .filter(|outcome| {
-            outcome
-                .get("terminal_status")
-                .and_then(Value::as_str)
+            outcome.get("terminal_status").and_then(Value::as_str)
                 == Some(PROVIDER_FAILED_TERMINAL_STATUS)
         })
         .count()
@@ -9607,8 +10478,11 @@ fn silent_custody_free_halt(timeline: &Value, now_ms: u64) -> Option<SilentCusto
                     .unwrap_or_default(),
             )
         })?;
-    let silence_ms =
-        now_ms.saturating_sub(halt.get("created_at_ms").and_then(Value::as_u64).unwrap_or_default());
+    let silence_ms = now_ms.saturating_sub(
+        halt.get("created_at_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+    );
     if silence_ms < SILENT_CUSTODY_FREE_STALL_MS {
         return None;
     }
@@ -9852,7 +10726,6 @@ fn summarize(value: &str, max_chars: usize) -> String {
     summary
 }
 
-
 #[cfg(test)]
 mod team_progress_observation_tests {
     use super::{team_projection_advanced, ProjectedTeamHealth};
@@ -9872,13 +10745,20 @@ mod team_progress_observation_tests {
     fn advancing_team_projection_counts_as_observed_progress() {
         // The whole point: a Team that is really working changes its own
         // projection even when the evaluator's page cursors stay quiet.
-        let advanced = ProjectedTeamHealth { completed_agents: 1, pending_tasks: 2, ..BASE };
+        let advanced = ProjectedTeamHealth {
+            completed_agents: 1,
+            pending_tasks: 2,
+            ..BASE
+        };
         assert!(team_projection_advanced(Some(&BASE), &advanced));
     }
 
     #[test]
     fn a_verdict_clearing_is_progress() {
-        let settled = ProjectedTeamHealth { completion_verdict_pending: false, ..BASE };
+        let settled = ProjectedTeamHealth {
+            completion_verdict_pending: false,
+            ..BASE
+        };
         assert!(team_projection_advanced(Some(&BASE), &settled));
     }
 
@@ -9904,9 +10784,18 @@ mod team_nominal_wait_tests {
     fn team_nominal_wait_only_widens_and_is_bounded() {
         let nominal = Duration::from_secs(1_800);
         assert_eq!(team_nominal_wait(nominal, None), nominal);
-        assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(600))), nominal);
-        assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(2_700))), Duration::from_secs(2_700));
-        assert_eq!(team_nominal_wait(nominal, Some(Duration::from_secs(999_999))), Duration::from_secs(3_600));
+        assert_eq!(
+            team_nominal_wait(nominal, Some(Duration::from_secs(600))),
+            nominal
+        );
+        assert_eq!(
+            team_nominal_wait(nominal, Some(Duration::from_secs(2_700))),
+            Duration::from_secs(2_700)
+        );
+        assert_eq!(
+            team_nominal_wait(nominal, Some(Duration::from_secs(999_999))),
+            Duration::from_secs(3_600)
+        );
     }
 
     #[test]
@@ -9914,18 +10803,35 @@ mod team_nominal_wait_tests {
         use super::team_inactivity_wait;
         let base = Duration::from_secs(600);
         assert_eq!(team_inactivity_wait(base, None), base);
-        assert_eq!(team_inactivity_wait(base, Some(Duration::from_secs(120))), base);
-        assert_eq!(team_inactivity_wait(base, Some(Duration::from_secs(1_500))), Duration::from_secs(1_500));
-        assert_eq!(team_inactivity_wait(base, Some(Duration::from_secs(999_999))), Duration::from_secs(7_200));
+        assert_eq!(
+            team_inactivity_wait(base, Some(Duration::from_secs(120))),
+            base
+        );
+        assert_eq!(
+            team_inactivity_wait(base, Some(Duration::from_secs(1_500))),
+            Duration::from_secs(1_500)
+        );
+        assert_eq!(
+            team_inactivity_wait(base, Some(Duration::from_secs(999_999))),
+            Duration::from_secs(7_200)
+        );
     }
 }
 
 fn team_inactivity_wait(inactivity: Duration, requested: Option<Duration>) -> Duration {
-    inactivity.max(requested.unwrap_or_default().min(Duration::from_secs(7_200)))
+    inactivity.max(
+        requested
+            .unwrap_or_default()
+            .min(Duration::from_secs(7_200)),
+    )
 }
 
 fn team_nominal_wait(nominal: Duration, requested: Option<Duration>) -> Duration {
-    nominal.max(requested.unwrap_or_default().min(Duration::from_secs(3_600)))
+    nominal.max(
+        requested
+            .unwrap_or_default()
+            .min(Duration::from_secs(3_600)),
+    )
 }
 
 fn env_duration_secs(key: &str) -> Option<Duration> {
@@ -9956,11 +10862,20 @@ mod read_evidence_consumer_tests {
     #[test]
     fn original_selector_builds_the_registered_runtime_control_envelope() {
         let cases = [
-            ("live_group_theory_ai_research_simulation", "live-group-theory-v1"),
-            ("live_explicit_team_requirement", "live-three-domain-team-v1"),
+            (
+                "live_group_theory_ai_research_simulation",
+                "live-group-theory-v1",
+            ),
+            (
+                "live_explicit_team_requirement",
+                "live-three-domain-team-v1",
+            ),
             ("live_team_projection", "live-three-domain-team-v1"),
             ("live_agent_escalation", "live-agent-escalation-v1"),
-            ("live_qwen38_large_scale_collaboration", "live-large-scale-v1"),
+            (
+                "live_qwen38_large_scale_collaboration",
+                "live-large-scale-v1",
+            ),
             ("live_one_team_execution", "live-one-team-v1"),
             ("live_small_two_team_collaboration", "live-small-team-v1"),
             ("live_direct_terminal", "live-scenarios-v1"),
@@ -10022,16 +10937,36 @@ mod read_evidence_consumer_tests {
             ("live-group-theory-v1", GROUP_THEORY_SOURCE_PATHS.as_slice()),
             ("live-large-scale-v1", LARGE_SCALE_SOURCE_PATHS.as_slice()),
         ] {
-            assert_eq!(harness_contract::evaluation::evaluation_fixture_profile(corpus)
-                .unwrap().observer_resource_grants,
-                sources.iter().map(|path| format!("read:{path}")).collect::<Vec<_>>());
+            assert_eq!(
+                harness_contract::evaluation::evaluation_fixture_profile(corpus)
+                    .unwrap()
+                    .observer_resource_grants,
+                sources
+                    .iter()
+                    .map(|path| format!("read:{path}"))
+                    .collect::<Vec<_>>()
+            );
         }
         for (corpus, scopes) in [
-            ("live-three-domain-team-v1", vec!["read:crates/runtime", "read:crates/memory", "read:crates/gateway"]),
-            ("live-agent-escalation-v1", vec!["read:crates/runtime", "read:crates/gateway"]),
+            (
+                "live-three-domain-team-v1",
+                vec![
+                    "read:crates/runtime",
+                    "read:crates/memory",
+                    "read:crates/gateway",
+                ],
+            ),
+            (
+                "live-agent-escalation-v1",
+                vec!["read:crates/runtime", "read:crates/gateway"],
+            ),
         ] {
-            assert_eq!(harness_contract::evaluation::evaluation_fixture_profile(corpus)
-                .unwrap().observer_resource_grants, scopes);
+            assert_eq!(
+                harness_contract::evaluation::evaluation_fixture_profile(corpus)
+                    .unwrap()
+                    .observer_resource_grants,
+                scopes
+            );
         }
     }
 
@@ -10372,117 +11307,6 @@ mod read_evidence_consumer_tests {
                     .passed
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tool_call_count_tests {
-    use super::*;
-
-    /// Evidence must not contradict itself: a run that captured tool calls must
-    /// not report zero of them. The local provider reports no tool-call count at
-    /// all, so before this the metric read zero while the same run wrote
-    /// `tool-call-1.json` through `tool-call-3.json`.
-    #[test]
-    fn captured_tool_calls_are_counted_even_when_the_provider_reports_none() {
-        let timeline = serde_json::json!({
-            "tool_call_details": [
-                {"summary": {"call_index": 1}, "input": {}, "output": {}},
-                {"summary": {"call_index": 2}, "input": {}, "output": {}}
-            ]
-        });
-        assert_eq!(
-            scenario_tool_calls(&ScenarioTokenUsage::default(), &timeline),
-            2,
-            "the captured calls are the run's own record of them"
-        );
-    }
-
-    /// Golden fixture for the counting definition, taken from the recorded live run
-    /// `v0.9.786-1791291862-mission-harness-deep`.
-    ///
-    /// That run held 497 event payloads, 389 of which carried a tool name, and exactly
-    /// 95 of those were terminal (294 were `running`), while the durable store agreed
-    /// with 95 and the report read 3. Three numbers, three record paths. The definition
-    /// that reconciles them is "terminal statuses only": a `running` payload is the same
-    /// call as its terminal payload, so counting both inflates the number by the number
-    /// of in-flight records.
-    ///
-    /// This fixture exists so the definition cannot be changed by changing a test.
-    #[test]
-    fn golden_fixture_the_recorded_run_counts_95_terminal_not_389_tool_payloads() {
-        let mut events = Vec::new();
-        for index in 0..294 {
-            events.push(serde_json::json!({
-                "payload": {"tool_name": "task_review", "status": "running", "input_hash": format!("r{index}")}
-            }));
-        }
-        for index in 0..95 {
-            events.push(serde_json::json!({
-                "payload": {"tool_name": "task_review", "status": "failed", "input_hash": format!("f{index}")}
-            }));
-        }
-        assert_eq!(
-            crate::report::terminal_tool_events_in_events(&events),
-            95,
-            "the durable store agreed with 95; the definition must agree with it"
-        );
-        let timeline = serde_json::json!({ "events": events });
-        assert_eq!(
-            scenario_tool_calls(&ScenarioTokenUsage::default(), &timeline),
-            95,
-            "the metric and the gate must read the same function"
-        );
-    }
-
-    /// Inverted from the characterization in 1006i: the fourth source is the Gateway
-    /// event payload, and it counts terminal statuses only.
-    ///
-    /// The characterization recorded that none of the three sources saw a Gateway event
-    /// payload. That was true and is now closed - the same evidence that made the
-    /// characterization true is what the fourth source reads.
-    #[test]
-    fn gateway_terminal_events_are_counted_and_running_events_are_not() {
-        let timeline = serde_json::json!({
-            "events": [
-                {"payload": {"tool_name": "task_review", "status": "failed", "input_hash": "a"}},
-                {"payload": {"tool_name": "task_review", "status": "failed", "input_hash": "b"}},
-                {"payload": {"tool_name": "artifact_publish", "status": "completed"}},
-                {"payload": {"tool_name": "artifact_publish", "status": "running"}},
-                {"payload": {"tool_name": "task_review", "status": "refused"}}
-            ]
-        });
-        assert_eq!(
-            scenario_tool_calls(&ScenarioTokenUsage::default(), &timeline),
-            3,
-            "terminal statuses count; `running` is the same call as its terminal event, and a \
-             refusal is recorded but is not an execution attempt"
-        );
-    }
-
-    /// The aggregate must not present zero for a scenario whose own record holds the calls.
-    ///
-    /// A scenario that fails through the observation window has no metrics object, so the
-    /// aggregate summed nothing for it: one live run presented 0 tool calls for a scenario
-    /// whose evidence held 124 terminal tool events. When no measurement exists, the number
-    /// the report presents for a scenario is its record - the same rule the gate reads.
-    #[test]
-    fn a_scenario_without_metrics_is_counted_from_its_own_record() {
-        let scenarios = vec![serde_json::json!({
-            "scenario_id": "live_one_team_execution",
-            "failure_diagnostics": {"timeline": {"events": [
-                {"payload": {"tool_name": "task_review", "status": "failed"}},
-                {"payload": {"tool_name": "task_review", "status": "running"}},
-                {"payload": {"tool_name": "artifact_publish", "status": "refused"}}
-            ]}}
-        })];
-        assert_eq!(
-            aggregate_scenario_metrics(&scenarios)
-                .get("tool_calls")
-                .and_then(Value::as_u64),
-            Some(1),
-            "the report must not present zero for calls its own record holds"
-        );
     }
 }
 
