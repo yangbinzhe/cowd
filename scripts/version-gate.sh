@@ -15,6 +15,8 @@ CONFIG_HOME="${SCENARIO_ROOT}/config"
 TEST_HOME="${SCENARIO_ROOT}/home"
 WORKSPACE="${SCENARIO_ROOT}/workspace"
 GATEWAY_PID=""
+VERSION_GATE_DB="cowd_version_gate_$$"
+VERSION_GATE_ADMIN_URL="${COWD_VERSION_GATE_POSTGRES_URL:-postgres://cowd_test:cowd_test@127.0.0.1:32791/postgres}"
 
 cleanup() {
   set +e
@@ -22,11 +24,12 @@ cleanup() {
     kill "${GATEWAY_PID}" 2>/dev/null || true
     wait "${GATEWAY_PID}" 2>/dev/null || true
   fi
+  dropdb --if-exists --maintenance-db="${VERSION_GATE_ADMIN_URL}" "${VERSION_GATE_DB}" >/dev/null 2>&1 || true
   rm -rf "${SCENARIO_ROOT}"
 }
 trap cleanup EXIT INT TERM
 
-for command in cargo curl jq python3 sed ss; do
+for command in cargo curl jq python3 sed ss createdb dropdb; do
   command -v "${command}" >/dev/null 2>&1 || {
     echo "${command} is required for the backend version gate" >&2
     exit 1
@@ -36,6 +39,10 @@ if ss -ltn | grep -Eq ":${PORT}([[:space:]]|$)"; then
   echo "version gate port ${PORT} is already in use" >&2
   exit 1
 fi
+
+dropdb --if-exists --maintenance-db="${VERSION_GATE_ADMIN_URL}" "${VERSION_GATE_DB}" >/dev/null 2>&1 || true
+createdb --maintenance-db="${VERSION_GATE_ADMIN_URL}" "${VERSION_GATE_DB}"
+export COWD_TEST_POSTGRES_URL="${VERSION_GATE_ADMIN_URL%/postgres}/${VERSION_GATE_DB}"
 
 METADATA="${SCENARIO_ROOT}/metadata.json"
 (
@@ -100,6 +107,11 @@ permissions:
   default_mode: "danger-full-access"
 memory:
   enabled: false
+storage:
+  backend: postgres
+  postgres:
+    logicalIdentity: cowd-version-gate
+    secretRef: env:COWD_TEST_POSTGRES_URL
 gateway:
   enabled: true
   session_reset: "none"
@@ -114,6 +126,10 @@ gateway:
 EOF
 cp "${CONFIG_HOME}/config.yaml" "${TEST_HOME}/.cowd/config.yaml"
 cp "${CONFIG_HOME}/config.yaml" "${WORKSPACE}/.cowd/config.yaml"
+(
+  cd "${WORKSPACE}"
+  COWD_CONFIG_HOME="${CONFIG_HOME}" "${BIN}" storage upgrade
+)
 (
   cd "${WORKSPACE}"
   exec env \
