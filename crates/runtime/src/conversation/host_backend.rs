@@ -751,6 +751,57 @@ where
         .map_err(|error| invalid(error.to_string()))
 }
 
+/// Attach the exact transcript already consumed by this ToolBatch and its
+/// original member custody to the outcome before the Graph transition commits.
+/// Every completed ToolBatch path, including a canonical precommitted terminal,
+/// must pass through this barrier; a terminal shortcut is not a publication.
+async fn stage_tool_batch_publication<C, T>(
+    runtime: &Arc<tokio::sync::Mutex<Box<crate::ConversationRuntime<C, T>>>>,
+    services: &Arc<crate::RuntimeServices>,
+    state: &Arc<tokio::sync::Mutex<TurnGraphState>>,
+    ticket: &NodeExecutionTicket,
+    calls: &[ModelToolCall],
+    original_member_batches: &[(String, crate::PendingAgentBatch)],
+    outcome: &mut NodeExecutionOutcome,
+) -> Result<(), NodeExecutorError>
+where
+    C: ApiClient + Send + Sync + 'static,
+    T: ToolExecutor,
+{
+    let (session_id, turn_id, mut messages) = {
+        let state = state.lock().await;
+        let messages = state
+            .pending_transcript
+            .get(&ticket.node_id)
+            .cloned()
+            .ok_or_else(|| NodeExecutorError::Poll {
+                node_id: ticket.node_id.clone(),
+                reason: "Host tool batch lost its original publication before outcome".into(),
+            })?;
+        (state.session_id.clone(), state.turn_id.clone(), messages)
+    };
+    if runtime_authored_tool_batch(calls) {
+        messages.insert(0, runtime_authored_tool_call_message(calls));
+    }
+    stage_host_transcript(
+        runtime,
+        services,
+        ticket,
+        session_id,
+        turn_id,
+        messages,
+        None,
+        outcome,
+    )
+    .await?;
+    retain_original_member_batches(state, ticket, original_member_batches).await?;
+    let prefixes = original_member_prefixes(calls, original_member_batches)
+        .map_err(|reason| NodeExecutorError::Uncertain { node_id: ticket.node_id.clone(), reason })?;
+    attach_original_member_prefixes(services, outcome, &prefixes, original_member_batches)
+        .map_err(|reason| NodeExecutorError::Uncertain { node_id: ticket.node_id.clone(), reason })?;
+    Ok(())
+}
+
 async fn publish_host_transcript<C, T>(
     runtime: &Arc<tokio::sync::Mutex<Box<crate::ConversationRuntime<C, T>>>>,
     services: &Arc<crate::RuntimeServices>,
@@ -13204,7 +13255,18 @@ where
                 // orchestration terminal (already in `terminal_override`)
                 // without a second provider dependency, exactly as the
                 // provider-block branch does for its cached local answer.
-                return Ok(precommitted_terminal_outcome(ticket));
+                let mut outcome = precommitted_terminal_outcome(ticket);
+                stage_tool_batch_publication(
+                    &self.runtime,
+                    &services,
+                    &self.state,
+                    ticket,
+                    &calls,
+                    &original_member_batches,
+                    &mut outcome,
+                )
+                .await?;
+                return Ok(outcome);
             }
             let node = if let Some(answer) = orchestration_terminal_summary.as_ref() {
                 state.terminal_override = Some((GoalCompletion::Satisfied, answer.clone()));
@@ -13447,39 +13509,18 @@ where
                 framework_authored: true,
             });
         }
-        let (session_id, turn_id, mut messages) = {
-            let state = self.state.lock().await;
-            let messages = state
-                .pending_transcript
-                .get(&ticket.node_id)
-                .cloned()
-                .ok_or_else(|| NodeExecutorError::Poll {
-                    node_id: ticket.node_id.clone(),
-                    reason: "Host tool batch lost its original publication before outcome".into(),
-                })?;
-            (state.session_id.clone(), state.turn_id.clone(), messages)
-        };
-        if runtime_authored_tool_batch(&calls) {
-            messages.insert(0, runtime_authored_tool_call_message(&calls));
-        }
         #[cfg(feature = "test-fixtures")]
         if rc_completion_trace { crate::execution_core::graph::k05_completion_trace(ticket, if rc_review_trace { "d-objective-review:host_before_transcript" } else { "recovery-complete:host_before_transcript" }, None, None); }
-        stage_host_transcript(
+        stage_tool_batch_publication(
             &self.runtime,
             &services,
+            &self.state,
             ticket,
-            session_id,
-            turn_id,
-            messages,
-            None,
+            &calls,
+            &original_member_batches,
             &mut outcome,
         )
         .await?;
-        retain_original_member_batches(&self.state, ticket, &original_member_batches).await?;
-        let prefixes = original_member_prefixes(&calls, &original_member_batches)
-            .map_err(|reason| NodeExecutorError::Uncertain { node_id: ticket.node_id.clone(), reason })?;
-        attach_original_member_prefixes(&services, &mut outcome, &prefixes, &original_member_batches)
-            .map_err(|reason| NodeExecutorError::Uncertain { node_id: ticket.node_id.clone(), reason })?;
         // Retain the exact original post-tool computation in this physical
         // backend only. This does not grant authority to dispatch again.
         if root_write_checkpoint && revalidation_disposition
@@ -14209,6 +14250,244 @@ mod zero_recovery_guard_tests {
     }
 }
 
+#[cfg(test)]
+mod precommitted_tool_publication_tests {
+    use super::*;
+    use crate::execution_core::graph::{ExecutionNodeBinding, NodeExecutionContext};
+    use crate::execution_core::NodeExecutor;
+    use harness_contract::execution_graph::{
+        ExecutionGraph, ExecutionGraphLineage, ExecutionNodeSpec,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct NoProvider(Arc<AtomicUsize>);
+    impl ApiClient for NoProvider {
+        fn configure_turn_cancellation(
+            &mut self,
+            _control: Option<Arc<crate::execution_core::services::TurnCancellationControl>>,
+        ) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+        fn stream(
+            &mut self,
+            _request: crate::ApiRequest,
+        ) -> std::pin::Pin<Box<dyn futures::Stream<Item = Result<crate::AssistantEvent, RuntimeError>> + Send + '_>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(futures::stream::iter(vec![Err(RuntimeError::new("publication test forbids provider replay"))]))
+        }
+    }
+    struct NoTools;
+    #[async_trait::async_trait]
+    impl ToolExecutor for NoTools {
+        async fn execute_output(
+            &self,
+            name: &str,
+            _input: &str,
+        ) -> Result<harness_contract::context::ToolOutputDraft, crate::ToolError> {
+            Err(crate::ToolError::new(format!("publication test forbids tool replay: {name}")))
+        }
+    }
+
+    async fn running_tool_batch(
+        case: &str,
+        payload: serde_json::Value,
+    ) -> (
+        tempfile::TempDir,
+        Arc<crate::RuntimeServices>,
+        Arc<tokio::sync::Mutex<Box<crate::ConversationRuntime<NoProvider, NoTools>>>>,
+        Arc<tokio::sync::Mutex<TurnGraphState>>,
+        ExecutionGraph,
+        NodeExecutionTicket,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let backend = Arc::new(crate::runtime_event_store::EphemeralRuntimeEventStore::new());
+        let artifacts = Arc::new(crate::ArtifactStore::for_test_default(root.path().join("blobs")));
+        let services =
+            crate::RuntimeServices::builder(root.path().join("home"), root.path())
+                .runtime_event_store(Arc::new(crate::RuntimeEventStore::from_backend(backend)))
+                .artifact_store(artifacts)
+                .task_aggregate_service(Arc::new(crate::TaskAggregateService::for_test()))
+                .build()
+                .unwrap();
+        let session = crate::Session::new();
+        let turn_id = format!("{case}-turn");
+        let runtime = Arc::new(tokio::sync::Mutex::new(Box::new(crate::ConversationRuntime::new(
+            session.clone(),
+            NoProvider(Arc::new(AtomicUsize::new(0))),
+            NoTools,
+            PermissionPolicy::new(harness_contract::policy::PermissionMode::ReadOnly),
+            vec![case.into()],
+        )
+        .without_memory()
+        .with_runtime_event_store(services.event_store().clone())
+        .with_artifact_store(services.artifact_store().clone()))));
+        let state = super::super::prepare_turn_graph_state(
+            case,
+            &SharedPrompter::none(),
+            Default::default(),
+            0,
+            false,
+            &None,
+            0,
+            &session.session_id,
+            &turn_id,
+            &None,
+            0,
+            false,
+            TurnExecutionRole::DelegatedLeaf,
+        );
+        let mut graph = ExecutionGraph::new(case);
+        graph.lineage = Some(ExecutionGraphLineage {
+            session_id: session.session_id.clone(),
+            turn_id: turn_id.clone(),
+            root_task_id: format!("{case}-root-task"),
+            task_id: format!("{case}-task"),
+            generation: 1,
+        });
+        let mut node = ExecutionNodeSpec::new(
+            ExecutionNodeKind::ToolBatch,
+            "tool_batch",
+            payload.to_string(),
+        );
+        node.id = format!("{case}-tools");
+        graph.nodes.push(node.clone());
+        let graph = services.commit_service().register_graph(graph).unwrap().graph;
+        let ready = services
+            .commit_service()
+            .transition_node(&graph, &node.id, ExecutionNodeStatus::Ready, None, Vec::new())
+            .unwrap()
+            .graph;
+        let ticket = services
+            .tool_batch_executor()
+            .start(NodeExecutionContext { graph: Arc::new(ready.clone()), node: node.clone(), attempt: 1 })
+            .await
+            .unwrap();
+        let binding = ExecutionNodeBinding {
+            executor_kind: ticket.executor_kind.clone(),
+            ticket_idempotency_key: ticket.idempotency_key.clone(),
+            attempt: 1,
+            resource_lease_refs: Vec::new(),
+            scope_lease_ref: None,
+            worktree_lease_ref: None,
+        };
+        let key = binding.lease_closure_key(&ready, &node.id).rsplit(':').next().unwrap().to_string();
+        let mut owner = services.scope_locks().acquire_binding_owner(&key, || {
+            services.commit_service().validate_unadmitted_binding_start(&ready, &node, &ticket).map_err(|error| error.to_string())
+        }).unwrap();
+        let running = services
+            .commit_service()
+            .bind_and_start_nodes(&ready, BTreeMap::from([(node.id.clone(), binding)]), Vec::new())
+            .unwrap()
+            .graph;
+        drop(owner);
+        (root, services, runtime, state, running, ticket)
+    }
+
+    fn tool_result(call: &str, tool: &str, output: &str) -> ConversationMessage {
+        ConversationMessage::tool_result(call, tool, output, false)
+    }
+
+    async fn assert_precommitted_publication(
+        case: &str,
+        call: ModelToolCall,
+        messages: Vec<ConversationMessage>,
+    ) {
+        let payload = serde_json::json!({
+            "session_id":"payload-session-is-not-authority",
+            "calls":[{"id":call.id,"name":call.name,"input":call.input,"depends_on":[]}],
+            "continue_with_tool_batch":false,
+        });
+        let (_root, services, runtime, state, graph, ticket) = running_tool_batch(case, payload).await;
+        state.lock().await.pending_transcript.insert(ticket.node_id.clone(), messages.clone());
+        let mut outcome = precommitted_terminal_outcome(&ticket);
+        stage_tool_batch_publication(
+            &runtime,
+            &services,
+            &state,
+            &ticket,
+            std::slice::from_ref(&call),
+            &[],
+            &mut outcome,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result.result_ref.as_deref(), Some(format!("{}:precommitted-terminal", graph.id).as_str()));
+        assert_eq!(outcome.domain_events.iter().filter(|event| event.event.kind == "execution.host.transcript").count(), 1);
+        let receipt = services.commit_service().transition_execution_outcome(&graph, &ticket, &outcome, &BTreeMap::new()).unwrap();
+        let document = services.commit_service().committed_host_transcript(&ticket).unwrap();
+        assert_eq!(document.messages, messages.iter().map(host_message_value).collect::<Vec<_>>());
+        let mut records = services.event_store().list_stream(&graph.id).unwrap().into_iter()
+            .chain(services.event_store().list_stream(&format!("{}:node:{}", graph.id, ticket.node_id)).unwrap())
+            .filter(|event| event.transaction_id == receipt.transaction.transaction_id)
+            .collect::<Vec<_>>();
+        records.sort_by_key(|event| event.transaction_index);
+        let transcript = records.iter().position(|event| event.kind == "execution.host.transcript").unwrap();
+        let node = records.iter().position(|event| event.kind == "execution_node.transitioned").unwrap();
+        assert_eq!(records[0].stream_id, graph.id, "the original Graph result must be first");
+        assert!(node < transcript, "Host transcript must follow the canonical Graph/node result in the same transaction");
+        let published = publish_host_transcript(&runtime, &services, &ticket).await.unwrap();
+        assert_eq!(published.0, document.session_id);
+        assert_eq!(published.1, document.turn_id);
+        assert_eq!(runtime.lock().await.session_snapshot().await.materialize_messages(), messages);
+    }
+
+    #[tokio::test]
+    async fn delegated_task_submit_terminal_publication_is_atomic_with_precommitted_result() {
+        let call = ModelToolCall { id: "submit".into(), name: "task_submit".into(), input: "{}".into(), binding: None, depends_on: Vec::new() };
+        assert_precommitted_publication("submit-terminal", call, vec![tool_result(
+            "submit", "task_submit", r#"{"action":"task_submit","status":"applied"}"#,
+        )]).await;
+    }
+
+    #[tokio::test]
+    async fn delegated_task_review_terminal_publication_is_atomic_with_precommitted_result() {
+        let call = ModelToolCall { id: "review".into(), name: "task_review".into(), input: "{}".into(), binding: None, depends_on: Vec::new() };
+        assert_precommitted_publication("review-terminal", call, vec![tool_result(
+            "review", "task_review", r#"{"action":"task_review","status":"applied"}"#,
+        )]).await;
+    }
+
+    #[tokio::test]
+    async fn agent_action_batch_multiple_task_publish_results_keep_host_publication() {
+        let call = ModelToolCall { id: "publish-batch".into(), name: "agent_action_batch".into(), input: r#"{"actions":[{}, {}, {}]}"#.into(), binding: None, depends_on: Vec::new() };
+        let output = serde_json::json!({"count":3,"results":(0..3).map(|index| serde_json::json!({
+            "receipt":{"action":"task_publish","action_id":format!("publish-{index}"),"status":"applied","duplicate":false},
+        })).collect::<Vec<_>>()}).to_string();
+        assert_precommitted_publication("publish-batch", call, vec![tool_result(
+            "publish-batch", "agent_action_batch", &output,
+        )]).await;
+    }
+
+    #[tokio::test]
+    async fn precommitted_no_dispatch_still_publishes_an_empty_canonical_transcript() {
+        let call = ModelToolCall { id: "not-dispatched".into(), name: "read_file".into(), input: r#"{"path":"src/lib.rs"}"#.into(), binding: None, depends_on: Vec::new() };
+        let payload = serde_json::json!({
+            "calls":[{"id":call.id,"name":call.name,"input":call.input,"depends_on":[]}],
+            "continue_with_tool_batch":false,
+        });
+        let (_root, services, runtime, state, graph, ticket) = running_tool_batch("no-dispatch", payload).await;
+        state.lock().await.pending_transcript.insert(ticket.node_id.clone(), Vec::new());
+        let mut outcome = precommitted_terminal_outcome(&ticket);
+        stage_tool_batch_publication(
+            &runtime, &services, &state, &ticket, std::slice::from_ref(&call), &[], &mut outcome,
+        ).await.unwrap();
+        services.commit_service().transition_execution_outcome(&graph, &ticket, &outcome, &BTreeMap::new()).unwrap();
+        let document = services.commit_service().committed_host_transcript(&ticket).unwrap();
+        assert!(document.messages.is_empty());
+        assert_eq!(document.ticket, ticket);
+        assert_eq!(services.event_store().stream_revision(&format!(
+            "execution-agent-receipts:{}:{}:{}", graph.id, ticket.node_id, ticket.attempt,
+        )).unwrap(), 0);
+    }
+    #[tokio::test]
+    async fn ordinary_read_file_still_publishes_through_the_same_barrier() {
+        let call = ModelToolCall { id: "read".into(), name: "read_file".into(), input: r#"{"path":"src/lib.rs"}"#.into(), binding: None, depends_on: Vec::new() };
+        assert_precommitted_publication("read-file", call, vec![tool_result(
+            "read", "read_file", "pub struct Original;
+",
+        )]).await;
+    }
+}
 #[cfg(test)]
 mod host_publication_450_tests {
     use super::*;

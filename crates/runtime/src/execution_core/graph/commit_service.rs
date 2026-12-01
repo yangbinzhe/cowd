@@ -15327,31 +15327,34 @@ impl ExecutionCommitService {
                     && result.result_ref.as_deref()
                         == Some(format!("{}:precommitted-terminal", graph.id).as_str())
             });
-        #[cfg(test)]
-        if std::env::var_os("COWD_R622_TRACE").is_some() && spec.kind == ExecutionNodeKind::ToolBatch {
-            eprintln!("r622_toolbatch phase=physical_branch precommitted={} retired={} witness={} canonical_no_dispatch={}", precommitted, retired, witness.is_some(), fact.is_some());
-        }
-        let leaf = if precommitted {
-            if !original_reads.is_empty() {
-                return Err(ExecutionCommitError::InvalidCommand("precommitted batch cannot discard original early reads".into()));
-            }
-            let transcript_nonempty = !self.committed_host_transcript(&ticket)?.messages.is_empty();
+        // A precommitted terminal is a presentation fact, not proof that no
+        // tool ran. Only the empty-publication/empty-receipt shape is the
+        // no-dispatch shortcut. Real consumed results use the ordinary leaf
+        // proof below so their original effects and custody remain mandatory.
+        let precommitted_no_dispatch = if precommitted {
+            let transcript = self.committed_host_transcript(&ticket)?;
             let stream_id = format!(
                 "execution-agent-receipts:{}:{}:{}",
                 graph.id, node, binding.attempt
             );
             let expected_revision = self.event_store.stream_revision(&stream_id)?;
-            if let Some((ring, reason)) =
-                Self::precommitted_unprovable_reason(transcript_nonempty, expected_revision)
-            {
-                #[cfg(test)]
-                if std::env::var_os("COWD_R622_TRACE").is_some() { eprintln!("r622_toolbatch phase=physical_missing reason={reason}"); }
-                return Ok(PhysicalClosureProof::Unprovable { ring, reason });
-            }
-            vec![ExpectedStreamRevision {
+            Self::is_precommitted_no_dispatch(!transcript.messages.is_empty(), expected_revision)
+                .then_some(ExpectedStreamRevision {
                 stream_id,
                 expected_revision,
-            }]
+            })
+        } else {
+            None
+        };
+        if precommitted_no_dispatch.is_some() && !original_reads.is_empty() {
+            return Err(ExecutionCommitError::InvalidCommand("precommitted batch cannot discard original early reads".into()));
+        }
+        #[cfg(test)]
+        if std::env::var_os("COWD_R622_TRACE").is_some() && spec.kind == ExecutionNodeKind::ToolBatch {
+            eprintln!("r622_toolbatch phase=physical_branch precommitted={} precommitted_no_dispatch={} retired={} witness={} canonical_no_dispatch={}", precommitted, precommitted_no_dispatch.is_some(), retired, witness.is_some(), fact.is_some());
+        }
+        let leaf = if let Some(source) = precommitted_no_dispatch {
+            vec![source]
         } else {
             let partial = retired
                 || completion.as_ref().is_some_and(|(result, _)| {
@@ -15534,25 +15537,11 @@ impl ExecutionCommitService {
         "refusal or assessment evidence does not match the fact".to_string()
     }
 
-    /// Why a precommitted terminal can never close: the node's committed result
-    /// says the effects were precommitted while a durable fact says otherwise.
-    fn precommitted_unprovable_reason(
-        transcript_nonempty: bool,
-        receipt_stream_head: u64,
-    ) -> Option<(&'static str, String)> {
-        if transcript_nonempty {
-            return Some((
-                "precommitted terminal",
-                "host transcript is not empty for a precommitted terminal".to_string(),
-            ));
-        }
-        if receipt_stream_head != 0 {
-            return Some((
-                "precommitted terminal",
-                "agent receipt stream is not empty for a precommitted terminal".to_string(),
-            ));
-        }
-        None
+    /// The precommitted shortcut is valid only when the original ToolBatch
+    /// consumed no Host message and produced no physical receipt. A terminal
+    /// result alone never proves that its planned calls did not execute.
+    fn is_precommitted_no_dispatch(transcript_nonempty: bool, receipt_stream_head: u64) -> bool {
+        !transcript_nonempty && receipt_stream_head == 0
     }
 
     pub(super) async fn authenticated_lease_recovery(
@@ -15678,20 +15667,23 @@ impl ExecutionCommitService {
                     && result.result_ref.as_deref()
                         == Some(format!("{}:precommitted-terminal", graph.id).as_str())
             });
-        let leaves = if precommitted {
+        let precommitted_no_dispatch = if precommitted {
             let transcript = self.committed_host_transcript(&ticket)?;
             let stream = format!(
                 "execution-agent-receipts:{}:{}:{}",
                 graph.id, node, binding.attempt
             );
             let head = self.event_store.stream_revision(&stream)?;
-            if !transcript.messages.is_empty() || head != 0 {
-                return Ok(None);
-            }
-            vec![ExpectedStreamRevision {
+            Self::is_precommitted_no_dispatch(!transcript.messages.is_empty(), head)
+                .then_some(ExpectedStreamRevision {
                 stream_id: stream,
                 expected_revision: head,
-            }]
+            })
+        } else {
+            None
+        };
+        let leaves = if let Some(source) = precommitted_no_dispatch {
+            vec![source]
         } else {
             let Some(leaves) = self.lease_recovery_leaf_sources_with_fact(
                 graph,
@@ -17904,17 +17896,13 @@ mod physical_closure_reason_tests {
     }
 
     #[test]
-    fn a_precommitted_terminal_contradiction_is_named_and_permanent() {
-        let (ring, reason) = ExecutionCommitService::precommitted_unprovable_reason(true, 0)
-            .expect("a non-empty transcript contradicts a precommitted terminal");
-        assert_eq!(ring, "precommitted terminal");
-        assert!(reason.contains("host transcript"), "unexpected reason: {reason}");
-        let (ring, reason) = ExecutionCommitService::precommitted_unprovable_reason(false, 2)
-            .expect("a non-empty receipt stream contradicts a precommitted terminal");
-        assert_eq!(ring, "precommitted terminal");
-        assert!(reason.contains("receipt stream"), "unexpected reason: {reason}");
-        // Nothing contradicts it: the node may still close this way.
-        assert!(ExecutionCommitService::precommitted_unprovable_reason(false, 0).is_none());
+    fn only_empty_transcript_and_receipt_stream_use_precommitted_no_dispatch() {
+        assert!(ExecutionCommitService::is_precommitted_no_dispatch(false, 0));
+        assert!(!ExecutionCommitService::is_precommitted_no_dispatch(true, 0),
+            "consumed Host results must prove their original leaf effects");
+        assert!(!ExecutionCommitService::is_precommitted_no_dispatch(false, 2),
+            "physical receipts must prove their original leaf effects");
+        assert!(!ExecutionCommitService::is_precommitted_no_dispatch(true, 2));
     }
 }
 
