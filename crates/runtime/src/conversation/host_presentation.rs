@@ -589,7 +589,7 @@ fn apply_synthesize_publication(
     Ok(())
 }
 
-fn committed_synthesize_terminal_claims(
+pub(super) fn committed_synthesize_terminal_claims(
     store: &crate::RuntimeEventStore,
     ticket: &NodeExecutionTicket,
     session_id: &str,
@@ -749,7 +749,7 @@ where
         ticket: &NodeExecutionTicket,
         payload: &super::PrecommittedTerminalPayload,
     ) -> Result<NodeExecutionOutcome, String> {
-        let answer = {
+        let (answer, session_id, turn_id) = {
             let mut state = self.state.lock().await;
             payload.validate(ticket, &state, self.services.as_ref())?;
             if payload.role() != TurnExecutionRole::DelegatedLeaf {
@@ -770,13 +770,39 @@ where
                 answer: answer.clone(),
                 completion,
             });
-            answer
+            (answer, state.session_id.clone(), state.turn_id.clone())
         };
         let digest = format!("{:x}", Sha256::digest(answer.as_bytes()));
         let mut outcome = NodeExecutionOutcome::new(completed_result(
             Some(format!("turn-result:{}:{digest}", ticket.graph_id)),
             ExecutionUsage::default(),
         ));
+        // The canonical publication validator requires the turn-scoped recovery
+        // terminal in the same transaction. Preserve the real hot fingerprints;
+        // this does not publish Finalizing or create Goal/Program/member authority.
+        let recovery_scope = format!("turn:{turn_id}");
+        let controlled_recovery_claim_fingerprints = self
+            .runtime
+            .lock()
+            .await
+            .authorization_negotiator()
+            .controlled_recovery_claims_for_scope(&recovery_scope);
+        outcome.domain_events.push(
+            crate::authorization_negotiator::controlled_recovery_terminal_event(
+                &crate::authorization_negotiator::ControlledRecoveryTerminalRecord {
+                    recovery_scope,
+                    session_id,
+                    turn_id,
+                    execution_id: ticket.graph_id.clone(),
+                    fingerprints: controlled_recovery_claim_fingerprints.clone(),
+                },
+            )?,
+        );
+        self.state
+            .lock()
+            .await
+            .pending_controlled_recovery_claim_fingerprints =
+            controlled_recovery_claim_fingerprints;
         // stage_terminal_publication re-reads the exact staged answer/completion
         // owner installed above; no new terminal authority is created here.
         self.stage_terminal_publication(ticket, &mut outcome).await?;
