@@ -4991,10 +4991,13 @@ fn authenticate_effect_receipt(
     } else {
         None
     };
-    if clause_failure.is_some() {
-        return Err(
-            "result effect receipt does not belong to its original physical producer".into(),
-        );
+    if let Some(clause) = clause_failure {
+        // The clause name rides on the refusal so the run log names the
+        // condition that disagreed instead of a bare "not its producer".
+        return Err(format!(
+            "result effect receipt does not belong to its original physical producer (clause={clause})"
+        )
+        .into());
     }
 
     let descriptor: ToolEffectDescriptor = serde_json::from_value(intent.payload["effect"].clone())
@@ -5022,6 +5025,137 @@ mod tests {
         assert!(!super::receipt_attempt_belongs_to_packet(&[3], 2), "a later attempt cannot be the origin");
         assert!(!super::receipt_attempt_belongs_to_packet(&[], 2), "no attempt ref at all");
         assert!(!super::receipt_attempt_belongs_to_packet(&[1], 0), "a packet without an attempt number");
+    }
+
+    /// X10 L1: the producer fence names the clause that disagreed. The bare
+    /// sentence left run130 with twelve identical refusals and no way to tell
+    /// which condition failed; the judgment itself is unchanged, only the
+    /// refusal carries the clause.
+    #[test]
+    fn x10_producer_fence_refusal_names_the_failed_clause() {
+        use harness_contract::context::ChildExecutionBudgetReservation;
+        let graph_id = "agentic-graph:x10-clause";
+        let node_id = format!("{graph_id}:agent");
+        let packet = AgentTaskPacket {
+            assignment: crate::test_support::agent_assignment(
+                None,
+                "worker",
+                "run:x10-clause",
+                "task:x10-clause",
+                "session:x10-clause",
+                "mission:x10-clause",
+                Some("team:x10-clause"),
+                graph_id,
+                &node_id,
+            ),
+            attempt: 1,
+            expected_graph_revision: 1,
+            objective: "Produce the effect".into(),
+            required_acceptance: Default::default(),
+            output_acceptance: Vec::new(),
+            acceptance: Vec::new(),
+            cohort_prompt_package: None,
+            constraints: Vec::new(),
+            context_refs: Vec::new(),
+            evidence_refs: Vec::new(),
+            resource_scopes: Vec::new(),
+            allowed_tools: Vec::new(),
+            allowed_skills: Vec::new(),
+            permission_ceiling: harness_contract::policy::PermissionMode::ReadOnly,
+            policy_revision: 1,
+            model_lease: "fixture".into(),
+            budget_lease: ChildExecutionBudgetReservation::single(
+                "x10-clause-budget",
+                "worker",
+                "task:x10-clause",
+                1024,
+                u64::MAX,
+                1,
+            ),
+            deadline_at_ms: u64::MAX,
+            binding: None,
+            managed_invocation: None,
+            idempotency_key: "x10-clause-packet".into(),
+            agentic_binding: None,
+        };
+        let effect = serde_json::json!({
+            "descriptor_hash": "x10-clause-descriptor",
+            "effect_kind": "write",
+            "scopes": [],
+        });
+        let outcome = serde_json::json!({"status": "executed", "error": null});
+        let scope = serde_json::json!({"kind": "workspace"});
+        // One admitted effect: its intent and its primary receipt share a
+        // transaction; `receipt_session` is the Session the primary claims.
+        let build = |receipt_session: &str| {
+            let store = crate::RuntimeEventStore::for_test();
+            let key = "x10-clause";
+            let source = format!("execution-effect:{key}");
+            let input = |kind: &str, payload: serde_json::Value| crate::RuntimeTransactionEventInput {
+                event: crate::RuntimeEventInput {
+                    stream_id: source.clone(),
+                    scope: crate::RuntimeEventScope::ExecutionNode,
+                    kind: format!("execution.effect.{kind}"),
+                    status: Some("completed".into()),
+                    actor: Some("governed_tool".into()),
+                    refs: Vec::new(),
+                    payload,
+                },
+                idempotency_key: Some(format!("{key}:{kind}")),
+                schema_version: 1,
+            };
+            store
+                .append_transaction(crate::AppendTransactionRequest {
+                    transaction_id: "x10-clause".into(),
+                    expected_streams: vec![crate::ExpectedStreamRevision {
+                        stream_id: source.clone(),
+                        expected_revision: 0,
+                    }],
+                    events: vec![
+                        input("receipt", serde_json::json!({
+                            "idempotency_key": key, "descriptor_hash": effect["descriptor_hash"],
+                            "outcome": outcome, "resolved_effect_scope": scope,
+                            "replay": {"session_id": receipt_session,
+                                "parent_execution": {"execution_id": graph_id, "node_id": node_id}},
+                        })),
+                        input("intent", serde_json::json!({
+                            "idempotency_key": key, "effect": effect,
+                            "resolved_effect_scope": scope,
+                        })),
+                    ],
+                })
+                .unwrap();
+            let mut event = store
+                .event_by_idempotency_key(&source, "x10-clause:receipt")
+                .unwrap()
+                .unwrap();
+            event.kind = "execution.agent_tool.receipt".into();
+            event.refs = vec![crate::RuntimeEventRef { kind: "agent_attempt".into(), id: "1".into() }];
+            event.payload = serde_json::json!({
+                "idempotency_key": key, "sequence": 1, "effect_kind": "write", "effect_scopes": [],
+                "resolved_effect_scope": scope, "outcome": outcome,
+            });
+            (store, event)
+        };
+        let (store, mut event) = build(packet.session_id());
+        let mut cuts = std::collections::BTreeMap::new();
+        // The actor clause: an index receipt that was not produced by governed_tool.
+        event.actor = Some("agent_worker".into());
+        let error = authenticate_effect_receipt(&store, &event, &packet, &mut cuts)
+            .expect_err("an actor mismatch is refused");
+        assert!(
+            error.contains(
+                "result effect receipt does not belong to its original physical producer (clause=actor)"
+            ),
+            "{error}"
+        );
+        // A different disagreement names its own clause: the refusal text is
+        // not a constant with a fixed suffix.
+        let (store, event) = build("session:other");
+        let error = authenticate_effect_receipt(&store, &event, &packet, &mut cuts)
+            .expect_err("a foreign replay Session is refused");
+        assert!(error.contains("(clause=replay_session)"), "{error}");
+        assert!(!error.contains("clause=actor"), "{error}");
     }
     #[test]
     fn p2_review_budget_authority_is_not_created_from_matching_text() {

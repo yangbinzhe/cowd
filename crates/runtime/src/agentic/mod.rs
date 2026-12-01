@@ -49,7 +49,7 @@ pub(crate) use ingress::agentic_program_completion_gap;
 pub use program::{
     AgentMemberProjection, AgenticArtifactProjection, AgenticCompletionRequestProjection,
     AgenticMembershipLifecycle, AgenticMembershipProjection, AgenticObjectiveVerdictProjection,
-    AgenticProgramProjection, AgenticProgramStatus, AgenticTaskAttemptProjection,
+    AgenticProgramProjection, AgenticProgramStatus, AgenticReworkDirective, AgenticTaskAttemptProjection,
     AgenticTaskObligation, AgenticTaskProjection, AgenticTaskRetirement,
     AgenticTaskStatus, AgenticTeamLifecycle, AgenticTeamProjection, AgenticTopicEntryProjection,
 };

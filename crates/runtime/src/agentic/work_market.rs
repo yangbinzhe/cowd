@@ -301,6 +301,62 @@ structural_stalls={structural_stalls}; last failure: {last}; remaining: not acce
     )
 }
 
+/// The one-line acceptance gap a Rework verdict left on a Task, in the
+/// reviewer's own words.
+///
+/// Rework closure: the gap has to survive the round. The directive is durable
+/// on the Task, but the Task then only says `Rework`, and when the
+/// review-round bound finally forces `Blocked` the note names the bound and
+/// the failure family - not what the deliverable was missing. run130's
+/// synthesis Task came back as "Rework" and nothing a reader (or the root)
+/// could act on said "the artifact body has no paths, facts or receipts".
+/// This summary is the single source for both the Blocked note and the root's
+/// exit-gate record, so they cannot disagree. Gaps are deduplicated in
+/// first-seen order and each is bounded, so a review body cannot drown the
+/// directive; a verdict that named no gap falls back to its reason, then says
+/// so.
+pub(crate) fn rework_gap_summary(task: &AgenticTaskProjection, latest_reason: Option<&str>) -> String {
+    const GAP_LIMIT: usize = 240;
+    let mut gaps: Vec<String> = Vec::new();
+    for directive in &task.rework_directives {
+        for gap in &directive.gaps {
+            let gap = gap.trim();
+            if !gap.is_empty() && !gaps.iter().any(|known| known == gap) {
+                gaps.push(gap.to_string());
+            }
+        }
+    }
+    if gaps.is_empty() {
+        if let Some(reason) = latest_reason
+            .or(task.review_reason.as_deref())
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+        {
+            // The reason is the review's full body; its first sentence is
+            // the verdict, the rest is the proof.
+            let first_sentence = reason
+                .split(['\n', '。', ';', '；'])
+                .next()
+                .unwrap_or(reason)
+                .trim();
+            gaps.push(first_sentence.to_string());
+        }
+    }
+    if gaps.is_empty() {
+        return "the review returned the Task without naming a gap".to_string();
+    }
+    gaps.iter()
+        .map(|gap| {
+            let mut bounded: String = gap.chars().take(GAP_LIMIT).collect();
+            if gap.chars().count() > GAP_LIMIT {
+                bounded.push_str("...");
+            }
+            bounded
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
 /// The bound as a pure function of the configured value.
 #[cfg(test)]
 pub(crate) fn claim_renewal_bound_from(raw: Option<&str>) -> Option<u32> {
@@ -359,10 +415,7 @@ fn task_acceptance_with_review_duty(
 ) -> String {
     let acceptance = input.acceptance.trim().to_string();
     if input.purpose != harness_contract::agent_action::TaskPurpose::Exploration
-        || !projection
-            .last_reopen_gaps
-            .iter()
-            .any(|gap| super::order_contract::goal_waits_on_original_intent_review(gap))
+        || projection.original_intent_review_wait_reason().is_none()
     {
         return acceptance;
     }
@@ -1314,19 +1367,28 @@ pub(crate) fn apply_task_review_with_round_rule(
                 } else {
                     task.review_generation >= u64::from(MAX_TASK_REVIEW_ROUNDS)
                 };
-                task.status = if rounds_exhausted {
-                    task.terminal_note = Some(blocked_exhaustion_note(
-                        "review rounds",
-                        MAX_TASK_REVIEW_ROUNDS,
-                        Some(input.reason.as_str()),
-                        attempt_failure_family(input.reason.as_str()),
-                        task.failed_review_attempts,
-                        task.structural_review_stalls,
+                if rounds_exhausted {
+                    // Rework closure: the forced terminal carries the gap the
+                    // reviewer named, so the root can re-publish, split or
+                    // reassign against "what is missing" instead of a bare
+                    // bound. Blocked here is a decision handed to the root,
+                    // never a silent partial.
+                    let gap = rework_gap_summary(task, Some(input.reason.as_str()));
+                    task.terminal_note = Some(format!(
+                        "{}; acceptance_gap: {gap}",
+                        blocked_exhaustion_note(
+                            "review rounds",
+                            MAX_TASK_REVIEW_ROUNDS,
+                            Some(input.reason.as_str()),
+                            attempt_failure_family(input.reason.as_str()),
+                            task.failed_review_attempts,
+                            task.structural_review_stalls,
+                        )
                     ));
-                    AgenticTaskStatus::Blocked
+                    task.status = AgenticTaskStatus::Blocked;
                 } else {
-                    AgenticTaskStatus::Rework
-                };
+                    task.status = AgenticTaskStatus::Rework;
+                }
             }
         }
     }
@@ -2757,7 +2819,7 @@ mod criterion_source_tests {
         assert_eq!(plain.acceptance, "record the control action");
         assert!(!plain.acceptance.contains(super::super::order_contract::REVIEW_CARRIER_DUTY));
 
-        program.last_reopen_gaps = vec![
+        program.unresolved = vec![
             "original_intent_review_required:user_intent".to_string(),
             "criterion_unsatisfied:user_intent".to_string(),
         ];
@@ -2987,6 +3049,165 @@ mod criterion_source_tests {
             assert_eq!(task.failed_review_attempts, 0);
             assert_eq!(task.structural_review_stalls, 2);
         }
+    }
+
+    /// Rework closure (1): a Rework verdict must leave the Task claimable -
+    /// by the original claimant or any other member - and the redispatched
+    /// round must be able to reach Accepted. v0110_run1 showed the shape live
+    /// (a43c: Rework by one reviewer, re-claimed by a different member,
+    /// resubmitted, Accepted by a third); run130 showed what happens when it
+    /// does not (the Task never left Submitted/Rework and the Program ended
+    /// with no deliverable). Pin the reducer contract: no owner after the
+    /// verdict, the gap durable, a fresh member's claim applies, and the next
+    /// review can Accept.
+    #[test]
+    fn rework_returns_to_the_market_and_reaches_accepted_through_another_member() {
+        use harness_contract::agent_action::{
+            AgentActorKind, TaskClaimInput, TaskSubmitInput,
+        };
+        fn member(execution_id: &str, agent_id: &str, action: AgentAction) -> AgentActionEnvelope {
+            let mut env = envelope();
+            env.action_id = format!("{execution_id}:{}", action.kind());
+            env.actor.kind = AgentActorKind::Agent;
+            env.actor.actor_id = agent_id.to_string();
+            env.actor.agent_id = Some(agent_id.to_string());
+            env.actor.execution_id = Some(execution_id.to_string());
+            env.actor.team_id = Some("team".to_string());
+            env.action = action;
+            env
+        }
+        let submit = |artifact: &str| {
+            AgentAction::TaskSubmit(TaskSubmitInput {
+                task_ref: "task".into(),
+                artifact_refs: vec![artifact.to_string()],
+                evidence_refs: Vec::new(),
+                unresolved: Vec::new(),
+                deliverable: None,
+            })
+        };
+        let mut program = program_with_objective("Read source");
+        apply_task_publish(&mut program, &envelope(), &publish_input("one verifiable fact"), Some("task"));
+        apply_task_claim(
+            &mut program,
+            &member("exec-a1", "agent:author", AgentAction::TaskClaim(TaskClaimInput {
+                task_ref: "task".into(), reason: None,
+            })),
+            &TaskClaimInput { task_ref: "task".into(), reason: None },
+            1_000,
+        );
+        apply_task_submit(&mut program, &member("exec-a1", "agent:author", submit("artifact:round-0")), &TaskSubmitInput {
+            task_ref: "task".into(), artifact_refs: vec!["artifact:round-0".into()], evidence_refs: Vec::new(),
+            unresolved: Vec::new(), deliverable: None,
+        });
+        assert_eq!(program.tasks["task"].status, AgenticTaskStatus::Submitted);
+
+        // Round 1: a distinct reviewer sends it back with a named gap.
+        let rework = TaskReviewInput { task_ref: "task".into(), ..k3_review(
+            "REWORK: the artifact body has no paths", &["artifact body lists no complete crates/.../*.rs path"], &[],
+        ) };
+        apply_task_review_with_round_rule(&mut program, &member("exec-r1", "agent:reviewer-1", AgentAction::TaskReview(rework.clone())), &rework, false).expect("known verdict round count");
+        let task = &program.tasks["task"];
+        assert_eq!(task.status, AgenticTaskStatus::Rework, "the verdict re-enters the market, never a terminal");
+        assert!(task.claimant.is_none() && task.claim_execution_id.is_none() && task.lease_expires_at_ms.is_none(),
+            "no owner survives the verdict, so any eligible member may claim");
+        assert!(task.active_attempts.is_empty());
+        assert!(task.terminal_note.is_none(), "Rework is not Blocked; no exhaustion has been earned");
+        assert_eq!(rework_gap_summary(task, None), "artifact body lists no complete crates/.../*.rs path");
+
+        // A different member takes the rework round: its claim applies and is
+        // a fresh claim, not a renewal.
+        let generation_before = program.tasks["task"].claim_generation;
+        apply_task_claim(
+            &mut program,
+            &member("exec-b1", "agent:other", AgentAction::TaskClaim(TaskClaimInput {
+                task_ref: "task".into(), reason: Some("Rework attempt: re-claiming after the reviewer's directive".into()),
+            })),
+            &TaskClaimInput { task_ref: "task".into(), reason: None },
+            2_000,
+        );
+        let task = &program.tasks["task"];
+        assert_eq!(task.status, AgenticTaskStatus::Claimed);
+        assert_eq!(task.claimant.as_deref(), Some("agent:other"));
+        assert_eq!(task.claim_renewal_streak, 1, "a new member's claim is fresh work, not a renewal");
+        assert!(task.claim_generation > generation_before);
+        apply_task_submit(&mut program, &member("exec-b1", "agent:other", submit("artifact:round-1")), &TaskSubmitInput {
+            task_ref: "task".into(), artifact_refs: vec!["artifact:round-1".into()], evidence_refs: Vec::new(),
+            unresolved: Vec::new(), deliverable: None,
+        });
+        assert_eq!(program.tasks["task"].status, AgenticTaskStatus::Submitted);
+
+        // The redispatched round is reviewed again and can conclude.
+        let accept = TaskReviewInput {
+            task_ref: "task".into(),
+            decision: TaskReviewDecision::Accept,
+            reason: "independent re-read confirms the paths".into(),
+            operator_requirement: None,
+            evidence_refs: Vec::new(),
+            gaps: Vec::new(),
+            directed_actions: Vec::new(),
+        };
+        apply_task_review(&mut program, &member("exec-r2", "agent:reviewer-2", AgentAction::TaskReview(accept.clone())), &accept);
+        let task = &program.tasks["task"];
+        assert_eq!(task.status, AgenticTaskStatus::Accepted, "rework -> redispatch -> resubmit -> review reaches the deliverable terminal");
+        assert_eq!(task.reviews_accepted, 1);
+        assert_eq!(task.rework_directives.len(), 1, "the round's directive stays durable as history");
+        assert_eq!(task.review_generation, 1, "each rework round has its own graph identity; the accept verdict opens none");
+    }
+
+    /// Rework closure (2): when no round satisfies acceptance, the Task must
+    /// land on Blocked *with the gap*, not on a silent partial. The bound was
+    /// already there; the note named the bound and the failure family only, so
+    /// the root read "review rounds exhausted" without learning what to
+    /// re-publish, split or reassign. Pin the gap on the note, and the summary
+    /// for the two shapes a verdict can have: named gaps, and none.
+    #[test]
+    fn rework_rounds_exhaust_to_blocked_with_the_named_gap() {
+        let mut program = program_with_objective("Read source");
+        apply_task_publish(&mut program, &envelope(), &publish_input("one verifiable fact"), Some("task"));
+        for round in 1..=u64::from(MAX_TASK_REVIEW_ROUNDS) {
+            let review = k3_review(
+                "REWORK: the artifact body is a process note",
+                &[&format!("round {round}: no complete path in the artifact body")],
+                &[],
+            );
+            let mut env = envelope();
+            env.action = AgentAction::TaskReview(review.clone());
+            env.action_id = format!("closure-rework-{round}");
+            program.tasks.get_mut("task").unwrap().status = AgenticTaskStatus::Submitted;
+            // Direct reducer call: the historical generation rule (no durable
+            // round count) is what closes the loop at MAX_TASK_REVIEW_ROUNDS.
+            apply_task_review_with_round_rule(&mut program, &env, &review, false).expect("known verdict round count");
+            let task = &program.tasks["task"];
+            if round < u64::from(MAX_TASK_REVIEW_ROUNDS) {
+                assert_eq!(task.status, AgenticTaskStatus::Rework, "round {round} is still market work");
+            }
+        }
+        let task = &program.tasks["task"];
+        assert_eq!(task.status, AgenticTaskStatus::Blocked, "the bound stops the loop on an explicit terminal");
+        let note = task.terminal_note.as_deref().expect("the forced terminal is explained");
+        assert!(note.contains("review rounds exhausted at bounded 3"), "{note}");
+        assert!(note.contains("acceptance_gap: round 1: no complete path in the artifact body | round 2: no complete path in the artifact body | round 3: no complete path in the artifact body"),
+            "every round's gap is on the note, in order, deduplicated: {note}");
+        assert!(task.claimant.is_none() && task.active_attempts.is_empty(), "Blocked holds no owner");
+        assert_eq!(rework_gap_summary(task, None),
+            "round 1: no complete path in the artifact body | round 2: no complete path in the artifact body | round 3: no complete path in the artifact body");
+
+        // A verdict that named no gap falls back to the first sentence of its
+        // reason; a verdict that said nothing at all says so instead of
+        // inventing a gap. A long gap is bounded so it cannot drown the note.
+        let mut bare = program_with_objective("Read source");
+        apply_task_publish(&mut bare, &envelope(), &publish_input("one verifiable fact"), Some("task"));
+        let reason = "REWORK: body is empty.\nProof: I read artifact://x (1 chunk, 12 bytes).";
+        let review = k3_review(reason, &[], &[]);
+        let mut env = envelope();
+        env.action = AgentAction::TaskReview(review.clone());
+        apply_task_review(&mut bare, &env, &review);
+        assert_eq!(rework_gap_summary(&bare.tasks["task"], None), "REWORK: body is empty.");
+        let long = "x".repeat(300);
+        assert!(rework_gap_summary(&bare.tasks["task"], Some(&long)).ends_with("..."));
+        // An empty latest reason falls back to the stored review reason (the
+        // full verdict body, bounded by GAP_LIMIT plus its ellipsis).
+        assert_eq!(rework_gap_summary(&bare.tasks["task"], Some("")).chars().count(), 49);
     }
 
     #[test]

@@ -511,6 +511,10 @@ fn retirement_execute_claim_matches(
 }
 
 const ACTION_EVENT_KIND: &str = "agentic.action_applied";
+/// Runtime-owned terminal fact for unowned Rework Tasks after the root's
+/// bounded escalation budget. It is not a model action and cannot be emitted
+/// by an Agent; replay folds it into the same Program projection.
+const REWORK_EXHAUSTED_EVENT_KIND: &str = "agentic.rework_exhausted";
 /// Durable record of what the root barrier's resolver decided.
 ///
 /// The resolver used to report only a count, so a barrier that never released could
@@ -629,6 +633,71 @@ impl AgentActionService {
         with_conclusion_append_hook(hook, commit)
     }
 
+    /// Persist the runtime's bounded rework conclusion on the Program stream.
+    /// The host calls this only after the root escalation bound, with no active
+    /// child graph and no owned graph head. The event is runtime-owned, fenced
+    /// on the exact Program revision, and replayed into Blocked + terminal_note
+    /// so the existing exhausted-work cut can produce the Goal conclusion.
+    pub(crate) fn exhaust_rework_tasks(
+        &self,
+        program_id: &str,
+        expected_revision: u64,
+        tasks: &[(String, String)],
+    ) -> Result<(), String> {
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let current = self.project_snapshot(program_id).map_err(|error| error.to_string())?;
+        if current.revision != expected_revision {
+            return Err("stale_rework_exhaustion_revision".to_string());
+        }
+        let now_ms = crate::tool_invocation::now_ms();
+        let tasks = tasks.iter().filter(|(task_id, _)| {
+            current.tasks.get(task_id).is_some_and(|task| {
+                task.status == AgenticTaskStatus::Rework
+                    && task.active_attempts.is_empty()
+                    && !task.lease_expires_at_ms.is_some_and(|until| until > now_ms)
+            })
+        }).cloned().collect::<Vec<_>>();
+        if tasks.is_empty() {
+            return Ok(());
+        }
+        let stream_id = program_stream(program_id);
+        let digest = Sha256::digest(
+            serde_json::to_vec(&tasks).map_err(|error| error.to_string())?,
+        );
+        let key = format!("rework-exhausted:{expected_revision}:{:x}", digest);
+        let payload = json!({
+            "program_id": program_id,
+            "program_revision": expected_revision,
+            "tasks": tasks.iter().map(|(task_id, gap)| json!({
+                "task_id": task_id,
+                "gap": gap,
+            })).collect::<Vec<_>>(),
+        });
+        let request = AppendTransactionRequest {
+            transaction_id: format!("agentic-rework-exhausted:{program_id}:{key}"),
+            expected_streams: vec![ExpectedStreamRevision {
+                stream_id: stream_id.clone(),
+                expected_revision,
+            }],
+            events: vec![RuntimeTransactionEventInput {
+                event: RuntimeEventInput {
+                    stream_id,
+                    scope: RuntimeEventScope::Program,
+                    kind: REWORK_EXHAUSTED_EVENT_KIND.to_string(),
+                    status: Some("blocked".to_string()),
+                    actor: Some("runtime.program-supervisor".to_string()),
+                    refs: Vec::new(),
+                    payload,
+                },
+                idempotency_key: Some(key),
+                schema_version: 1,
+            }],
+        };
+        self.store.append_transaction(request).map_err(|error| error.to_string())?;
+        Ok(())
+    }
     /// Append one barrier disposition record. It goes on its own stream so it never
     /// advances the semantic Program revision, and its scope is deliberately not
     /// `Program`: the resolver lane's interest is `agentic.action_applied`, and a
@@ -7275,6 +7344,48 @@ fn apply_projection_events(
                         ),
                     );
                 }
+            }
+            projection.revision = event.sequence;
+            continue;
+        }
+        if event.kind == REWORK_EXHAUSTED_EVENT_KIND {
+            if event.scope != RuntimeEventScope::Program
+                || event.schema_version != 1
+                || event.actor.as_deref() != Some("runtime.program-supervisor")
+                || event.payload.get("program_id").and_then(serde_json::Value::as_str) != Some(projection.program_id.as_str())
+                || event.payload.get("program_revision").and_then(serde_json::Value::as_u64) != Some(projection.revision)
+            {
+                return Err(AgentActionServiceError::Corrupt("invalid_rework_exhausted_event".into()));
+            }
+            let tasks = event.payload.get("tasks").and_then(serde_json::Value::as_array)
+                .ok_or_else(|| AgentActionServiceError::Corrupt("invalid_rework_exhausted_tasks".into()))?;
+            for entry in tasks {
+                let task_id = entry.get("task_id").and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| AgentActionServiceError::Corrupt("invalid_rework_exhausted_task".into()))?;
+                let gap = entry.get("gap").and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| AgentActionServiceError::Corrupt("invalid_rework_exhausted_gap".into()))?;
+                let task = projection.tasks.get_mut(task_id)
+                    .ok_or_else(|| AgentActionServiceError::Corrupt("rework_exhausted_task_missing".into()))?;
+                let note = format!("task_blocked: rework escalation exhausted; acceptance_gap: {gap}");
+                if task.status == AgenticTaskStatus::Blocked
+                    && task.terminal_note.as_deref() == Some(note.as_str())
+                {
+                    // Crash-retry after the event committed but before the Goal
+                    // conclusion: the Task is already durably exhausted.
+                    continue;
+                }
+                if task.status != AgenticTaskStatus::Rework
+                    || !task.active_attempts.is_empty()
+                    || task.lease_expires_at_ms.is_some_and(|until| until > event.created_at_ms)
+                {
+                    return Err(AgentActionServiceError::Corrupt("rework_exhausted_task_is_live".into()));
+                }
+                task.claimant = None;
+                task.claim_execution_id = None;
+                task.claimed_at_ms = None;
+                task.lease_expires_at_ms = None;
+                task.status = AgenticTaskStatus::Blocked;
+                task.terminal_note = Some(note);
             }
             projection.revision = event.sequence;
             continue;

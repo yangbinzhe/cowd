@@ -84,6 +84,45 @@ fn agentic_attempt_settlement(
     }
 }
 
+/// X11 (run130): a Review dispatch declined `flight_busy` because a dead
+/// reviewer's registered attempt still occupies the mode. The reviewer's
+/// lease has lapsed when the Task's own claim lease expired without renewal
+/// (`claimed_attempt_overdue`, the idle supervisor's predicate) or when the
+/// reviewer's physical execution graph reached a terminal without settling
+/// its attempt. A graph that was never admitted, is unreadable, or still
+/// running is not a lapsed lease: the first is the resume registration's
+/// business, the others belong to the execution supervisor.
+#[must_use]
+pub(crate) fn lapsed_review_attempt_lease(
+    task: &super::super::program::AgenticTaskProjection,
+    attempt: &AgenticTaskAttemptProjection,
+    graph_terminal: bool,
+    now_ms: u64,
+) -> Option<&'static str> {
+    if attempt.mode != harness_contract::agent_action::AgentAttemptMode::Review {
+        return None;
+    }
+    if crate::host::claimed_attempt_overdue(
+        &task.status,
+        task.claimed_at_ms,
+        task.lease_expires_at_ms,
+        now_ms,
+    ) {
+        return Some("the Task's claim lease expired without renewal");
+    }
+    if graph_terminal {
+        return Some(
+            "the reviewer's execution graph reached a terminal without settling its review attempt",
+        );
+    }
+    None
+}
+
+/// Durable record of one dead-reviewer settlement written by the dispatch
+/// path; the `TaskAttemptFail` action is the settlement itself, this names
+/// why the dispatcher made it.
+const REVIEW_ATTEMPT_SETTLED_EVENT_KIND: &str = "agentic.review_attempt_settled";
+
 // A one-shot test interleave at the actual read-to-submit boundary. It commits
 // through the original action owner, never edits a projection or manufactures exit.
 #[cfg(test)]
@@ -1470,6 +1509,147 @@ impl RuntimeServices {
         Ok(true)
     }
 
+    /// X11 (run130): settle every lapsed review attempt among `attempts`
+    /// through the existing strand settlement (`settle_agentic_task_attempt`,
+    /// which still gates on the confirmed durable run exit), record one
+    /// durable event per settlement, and return how many were settled. An
+    /// attempt the settlement refuses is left registered and logged: this
+    /// path never forces an exit it cannot authenticate.
+    pub(crate) async fn settle_lapsed_review_attempts(
+        self: &Arc<Self>,
+        projection: &AgenticProgramProjection,
+        task_ref: &str,
+        attempts: &[AgenticTaskAttemptProjection],
+    ) -> Result<usize, String> {
+        let mut settled = 0usize;
+        for attempt in attempts {
+            if attempt.mode != harness_contract::agent_action::AgentAttemptMode::Review {
+                continue;
+            }
+            let projection = self
+                .agent_action_service()
+                .project_snapshot(&projection.program_id)
+                .map_err(|error| error.to_string())?;
+            let Some(task) = projection.tasks.get(task_ref) else {
+                return Ok(settled);
+            };
+            // Only what is still registered: the caller's list is a snapshot,
+            // and an attempt settled meanwhile (or by its own completion)
+            // is not this pass's business.
+            if !task.active_attempts.contains_key(&attempt.execution_id) {
+                continue;
+            }
+            let graph_terminal = match self
+                .graph_state_store()
+                .load(execution_graph_id(&attempt.execution_id))
+            {
+                Ok(graph) => agentic_graph_is_terminal(&graph),
+                Err(crate::execution_core::graph::ExecutionStateStoreError::NotFound {
+                    ..
+                }) => false,
+                Err(error) => {
+                    tracing::warn!(
+                        program_id = %projection.program_id,
+                        task_ref,
+                        execution_id = %attempt.execution_id,
+                        %error,
+                        "review attempt graph unreadable: its lease is judged live"
+                    );
+                    false
+                }
+            };
+            let Some(lease) =
+                lapsed_review_attempt_lease(task, attempt, graph_terminal, now_ms())
+            else {
+                continue;
+            };
+            // The reason carries the attempt's own identity: each new
+            // attempt has a new execution id, so a dead reviewer is never
+            // misread as "the same failure repeated" by the failure reducer.
+            let reason = format!(
+                "dead reviewer: {lease}; reviewer={} attempt_generation={}",
+                attempt.agent_id, attempt.generation
+            );
+            self.settle_agentic_task_attempt(
+                &projection,
+                task_ref,
+                &attempt.execution_id,
+                harness_contract::agent_action::AgentAttemptMode::Review,
+                &reason,
+                true,
+            )
+            .await?;
+            settled += 1;
+            tracing::info!(
+                program_id = %projection.program_id,
+                task_ref,
+                execution_id = %attempt.execution_id,
+                reviewer = %attempt.agent_id,
+                lease,
+                "agentic dispatch settled a lapsed review attempt before re-dispatch"
+            );
+            self.record_lapsed_review_attempt_settlement(
+                &projection,
+                task_ref,
+                attempt,
+                lease,
+            );
+        }
+        Ok(settled)
+    }
+
+    fn record_lapsed_review_attempt_settlement(
+        &self,
+        projection: &AgenticProgramProjection,
+        task_ref: &str,
+        attempt: &AgenticTaskAttemptProjection,
+        lease: &str,
+    ) {
+        let stream_id = format!("agentic-dispatch:{}", projection.program_id);
+        let idempotency_key = format!(
+            "review-settle:{}:{}:{}",
+            projection.program_id, task_ref, attempt.execution_id
+        );
+        let event = crate::RuntimeTransactionEventInput {
+            event: crate::RuntimeEventInput {
+                stream_id: stream_id.clone(),
+                scope: crate::RuntimeEventScope::Relation,
+                kind: REVIEW_ATTEMPT_SETTLED_EVENT_KIND.to_string(),
+                status: Some("settled".to_string()),
+                actor: Some("runtime.agentic-dispatch".to_string()),
+                refs: Vec::new(),
+                payload: serde_json::json!({
+                    "program_id": projection.program_id,
+                    "task_ref": task_ref,
+                    "execution_id": attempt.execution_id,
+                    "reviewer": attempt.agent_id,
+                    "attempt_generation": attempt.generation,
+                    "lease": lease,
+                }),
+            },
+            idempotency_key: Some(idempotency_key.clone()),
+            schema_version: 1,
+        };
+        let store = self.event_store();
+        let expected = match store.stream_revision(&stream_id) {
+            Ok(revision) => revision,
+            Err(error) => {
+                tracing::debug!(%error, "review attempt settlement record not appended");
+                return;
+            }
+        };
+        if let Err(error) = store.append_transaction(crate::AppendTransactionRequest {
+            transaction_id: idempotency_key,
+            expected_streams: vec![crate::ExpectedStreamRevision {
+                stream_id: stream_id.clone(),
+                expected_revision: expected,
+            }],
+            events: vec![event],
+        }) {
+            tracing::debug!(%error, "review attempt settlement record not appended");
+        }
+    }
+
     async fn settle_agentic_task_attempt(
         self: &Arc<Self>,
         projection: &AgenticProgramProjection,
@@ -2095,7 +2275,23 @@ impl RuntimeServices {
         task_ref: &str,
         mode: DispatchMode,
         context: &AgenticDispatchContext,
+        trigger: &AgentActionEnvelope,
+    ) -> Result<Vec<AgenticDispatchReceipt>, String> {
+        self.dispatch_agentic_task_inner(projection, task_ref, mode, context, trigger, 1, 1)
+            .await
+    }
+
+    /// `settlement_budget` bounds how many times one call chain may settle
+    /// its lapsed review attempts and re-enter (X11); the public entry allows one.
+    async fn dispatch_agentic_task_inner(
+        self: &Arc<Self>,
+        projection: &AgenticProgramProjection,
+        task_ref: &str,
+        mode: DispatchMode,
+        context: &AgenticDispatchContext,
         _trigger: &AgentActionEnvelope,
+        settlement_budget: u8,
+        invitation_budget: u8,
     ) -> Result<Vec<AgenticDispatchReceipt>, String> {
         self.ensure_session_recovery_admitted(&projection.session_id)
             .map_err(|error| error.to_string())?;
@@ -2255,7 +2451,81 @@ impl RuntimeServices {
             // the flight frees, the deferral is a dead end - invite one distinct
             // reviewer (idempotent) instead of silently declining forever.
             if mode == DispatchMode::Review {
-                let _ = self.ensure_reviewer_for_carrier(&projection, task).await;
+                // X11: a reviewer that died leaves its attempt registered, and
+                // this branch then declines forever while nobody frees it.
+                // Settle the lapsed ones through the existing strand settlement
+                // first, so the invitation below (and the next dispatch) finds
+                // the mode free instead of a dead occupant.
+                let in_flight = task
+                    .active_attempts
+                    .values()
+                    .filter(|attempt| {
+                        attempt.mode == attempt_mode
+                            && resumed_identity
+                                .is_none_or(|(execution, _)| execution != attempt.execution_id)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let settled = self
+                    .settle_lapsed_review_attempts(&projection, &task.task_id, &in_flight)
+                    .await;
+                let settled_count = match &settled {
+                    Ok(count) => *count,
+                    Err(error) => {
+                        tracing::warn!(
+                            program_id = %projection.program_id,
+                            task_ref = %task_ref,
+                            %error,
+                            "lapsed review attempts were not settled before the reviewer invitation"
+                        );
+                        0
+                    }
+                };
+                // Settlement advances the Program revision. Invite against the
+                // fresh snapshot, otherwise the supervisor action carries a
+                // stale expected_revision and is rejected (X11 run130).
+                let mut projection = self
+                    .agent_action_service()
+                    .project_snapshot(&projection.program_id)
+                    .map_err(|error| error.to_string())?;
+                let mut invited = false;
+                if let Some(task) = projection.tasks.get(task_ref) {
+                    invited = self.ensure_reviewer_for_carrier(projection.as_ref(), task).await?;
+                }
+                if invited {
+                    // The invite itself advances the Program revision and adds
+                    // the reviewer; re-read before selecting members.
+                    projection = self
+                        .agent_action_service()
+                        .project_snapshot(&projection.program_id)
+                        .map_err(|error| error.to_string())?;
+                }
+                if settlement_budget > 0 && in_flight.len() == settled_count {
+                    // Every in-flight review attempt was just settled: the
+                    // mode is free, so dispatch now instead of declining a
+                    // tick that only re-states the stale snapshot. One
+                    // re-entry per call chain; a fresh registration that
+                    // lapsed again waits for the next pass.
+                    if projection.tasks.get(task_ref).is_some_and(|task| {
+                        !task.active_attempts.values().any(|attempt| {
+                            attempt.mode == attempt_mode
+                                && resumed_identity.is_none_or(
+                                   |(execution, _)| execution != attempt.execution_id,
+                                )
+                        })
+                    }) {
+                        return Box::pin(self.dispatch_agentic_task_inner(
+                            projection.as_ref(),
+                            task_ref,
+                            mode,
+                            context,
+                            _trigger,
+                            settlement_budget - 1,
+                            invitation_budget.saturating_sub(u8::from(invited)),
+                        ))
+                        .await;
+                    }
+                }
             }
             return self.decline_dispatch(
                 &projection.program_id,
@@ -2333,6 +2603,23 @@ impl RuntimeServices {
             );
         }
         if members.is_empty() {
+            // X11: a Review carrier with no eligible reviewer is not a
+            // permanent deferral. Invite one distinct reviewer against the
+            // current snapshot before recording the decline.
+            if mode == DispatchMode::Review && invitation_budget > 0 {
+                if let Some(task) = availability.tasks.get(task_ref) {
+                    if self.ensure_reviewer_for_carrier(availability.as_ref(), task).await? {
+                        let fresh = self
+                            .agent_action_service()
+                            .project_snapshot(&projection.program_id)
+                            .map_err(|error| error.to_string())?;
+                        return Box::pin(self.dispatch_agentic_task_inner(
+                            fresh.as_ref(), task_ref, mode, context, _trigger,
+                            settlement_budget, invitation_budget - 1,
+                        )).await;
+                    }
+                }
+            }
             // This used to be the only decline with any signal at all, and it was
             // a `tracing::info!` - which a release build filters out and which
             // lands in a log file the evaluation never surfaces. The durable

@@ -2221,3 +2221,397 @@ async fn tool_contract_milestone_persists_once_and_reports_conflicting_writes() 
 #[cfg(test)]
 #[path = "sim_chain_tests.rs"]
 mod sim_chain_tests;
+
+/// X11 (run130): a reviewer that died leaves its review attempt registered,
+/// and the `flight_busy` deferral then declines forever. The dispatch path
+/// settles a lapsed attempt (terminal reviewer graph + confirmed run exit)
+/// through the existing strand settlement and records why; a reviewer whose
+/// graph is still running is not a lapsed lease and stays registered.
+#[tokio::test]
+async fn x11_flight_busy_settles_a_lapsed_review_attempt_and_leaves_a_live_one_registered() {
+    use super::dispatch::{agentic_supervisor_actor, lapsed_review_attempt_lease};
+    use harness_contract::agent_action::{AgentAttemptMode, TaskAttemptDispatchInput};
+    let services = Arc::new(RuntimeServices::in_memory().expect("runtime"));
+    let actions = services.agent_action_service();
+    let store = Arc::clone(services.event_store());
+    let session_id = "session-x11-isolated";
+    let turn_id = "turn-x11-isolated";
+    let objective_id = harness_contract::agent_action::root_objective_id(session_id, turn_id);
+    let program_id = harness_contract::agent_action::program_id_for_objective(&objective_id);
+    let x11_envelope = |root_id: Option<&str>, action_id: &str, action: AgentAction| {
+        let mut envelope = root(action_id, action);
+        envelope.actor.objective_id = objective_id.clone();
+        envelope.actor.program_id = program_id.clone();
+        envelope.actor.session_id = session_id.to_string();
+        envelope.actor.turn_id = turn_id.to_string();
+        envelope.actor.actor_id = format!("root:{session_id}");
+        envelope.actor.root_execution_id = root_id.map(str::to_string);
+        envelope
+    };
+    // Keep real dispatched AgentTask graphs Running while the test drives
+    // their authorized actions; no model/provider is involved.
+    struct X11PendingWorker;
+    #[async_trait::async_trait]
+    impl crate::execution_core::graph::executors::AgentTaskBackend for X11PendingWorker {
+        async fn execute(
+            &self,
+            _: harness_contract::agent::AgentTaskPacket,
+        ) -> Result<harness_contract::agent::AgentReturnPacket, String> {
+            std::future::pending().await
+        }
+        async fn cancel(
+            &self,
+            _: &harness_contract::agent::AgentTaskPacket,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn cancellation_finalized(&self, _: &harness_contract::agent::AgentTaskPacket) {}
+    }
+    struct X11PendingResolver;
+    impl crate::execution_core::graph::executors::AgentTaskBackendResolver for X11PendingResolver {
+        fn resolve(
+            &self,
+            _: &harness_contract::agent::AgentTaskPacket,
+        ) -> Option<Arc<dyn crate::execution_core::graph::executors::AgentTaskBackend>> {
+            Some(Arc::new(X11PendingWorker))
+        }
+    }
+    services.agent_task_executor().install_resolver(Arc::new(X11PendingResolver));
+    // Install the real original Session dispatch owner before opening the
+    // Program. The production dispatcher authenticates every review attempt
+    // against this owner; a hand-built root graph is not sufficient.
+    services.publish_session_execution_policy(
+        session_id,
+        crate::permissions::SessionExecutionPolicyControl::from_policy(
+            harness_contract::policy::SessionExecutionPolicy::from_profile(
+                harness_contract::policy::AutonomyProfileId::Autonomous,
+                1,
+                harness_contract::policy::SessionExecutionPolicyOrigin::ConfigDefault,
+            ),
+        ),
+    );
+    let request_id = "x11-request";
+    let root_execution_id = crate::session_ingress_graph_id(
+        session_id, request_id, turn_id,
+    );
+    let _dispatch_owner = crate::test_support::install_original_dispatch_fixture(
+        &services, session_id, turn_id, request_id, &format!("task:{program_id}"),
+    );
+    let x11_root = |action_id: &str, action: AgentAction| {
+        x11_envelope(Some(&root_execution_id), action_id, action)
+    };
+    let x11_root_in_dispatch = |execution_id: &str, action_id: &str, action: AgentAction| {
+        x11_envelope(Some(execution_id), action_id, action)
+    };
+    let team = actions
+        .apply(&x11_root(
+            "x11-team-isolated",
+            AgentAction::TeamCreate(TeamCreateInput {
+                name: "Review Team".into(),
+                mission: "review the delivered work".into(),
+                objective: None,
+            }),
+        ))
+        .expect("team")
+        .changed_refs[0]
+        .clone();
+    let mut reviewers = Vec::new();
+    for index in 0..2 {
+        reviewers.push(
+            actions
+                .apply(&x11_root(&format!("x11-reviewer-isolated-{index}"),
+                    AgentAction::AgentInvite(AgentInviteInput {
+                        team_ref: team.clone(),
+                        role: "Reviewer".into(),
+                        mission: "review autonomously".into(),
+                        required_capabilities: vec!["read".into()],
+                        existing_agent_ref: None,
+                        definition_ref: None,
+                        model_profile_ref: None,
+                        expertise_hints: Vec::new(),
+                        execution_requirements: Vec::new(),
+                    }),
+                ))
+                .expect("reviewer")
+                .changed_refs[0]
+                .clone(),
+        );
+    }
+    let task = actions
+        .apply(&x11_root("x11-task-isolated",
+            AgentAction::TaskPublish(TaskPublishInput {
+                team_ref: team.clone(),
+                title: "Reviewed deliverable".into(),
+                objective: "produce the deliverable".into(),
+                acceptance: "the deliverable exists".into(),
+                criterion_source: Default::default(),
+                acceptance_checks: Vec::new(),
+                required_capabilities: vec!["read".into()],
+                depends_on: Vec::new(),
+                obligation_refs: Vec::new(),
+                purpose: Default::default(),
+                execution_requirements: Vec::new(),
+                expertise_hints: Vec::new(),
+            }),
+        ))
+        .expect("task")
+        .changed_refs[0]
+        .clone();
+    // Dispatch the author through the real Session owner, then act under the
+    // compiled physical binding. This keeps the fixture on the production
+    // identity/lineage path instead of hand-building a child graph.
+    let author_receipts = services.dispatch_ready_agentic_work(&program_id)
+        .await.expect("dispatch author");
+    let author_receipt = author_receipts.iter().find(|receipt| receipt.task_ref == task)
+        .expect("author dispatch receipt").clone();
+    let author_id = author_receipt.agent_ref.clone();
+    let author_execution = author_receipt.graph_id.clone();
+    let mut commits = store.subscribe_commits();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let author_graph = loop {
+        let graph = services.graph_state_store().load(&author_execution).expect("author graph");
+        if graph.node_statuses.values().any(|status| *status == ExecutionNodeStatus::Running) {
+            break graph;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::timeout(left, commits.changed()).await.expect("author node did not start").expect("commit subscription");
+    };
+    let author_node_id = format!("{author_execution}:agent");
+    let author_packet: harness_contract::agent::AgentTaskPacket = serde_json::from_str(
+        &author_graph.nodes.iter().find(|node| node.id == author_node_id).expect("author AgentTask node").payload_ref,
+    ).expect("compiled author packet");
+    let author_scope = author_packet.agentic_binding.clone().expect("compiled author scope");
+    let author_attempt = author_graph.recovery_cursor.node_attempts[&author_node_id];
+    let projection = actions.project(&program_id).expect("projection");
+    let mut author_actor = x11_root("x11-author-isolated", AgentAction::TaskClaim(TaskClaimInput {
+        task_ref: task.clone(), reason: None,
+    })).actor;
+    author_actor.kind = harness_contract::agent_action::AgentActorKind::Agent;
+    author_actor.actor_id = author_scope.agent_id.clone();
+    author_actor.team_id = Some(author_scope.team_id.clone());
+    author_actor.agent_id = Some(author_scope.agent_id.clone());
+    author_actor.execution_id = Some(author_execution.clone());
+    author_actor.root_execution_id = projection.root_execution_id.clone();
+    author_actor.objective_id = projection.objective_id.clone();
+    author_actor.program_id = projection.program_id.clone();
+    author_actor.session_id = author_graph.lineage.as_ref().expect("author lineage").session_id.clone();
+    author_actor.turn_id = author_graph.lineage.as_ref().expect("author lineage").turn_id.clone();
+    author_actor.original_execution = Some(harness_contract::agent_action::OriginalAgentExecution {
+        graph_id: author_execution.clone(),
+        node_id: author_node_id,
+        attempt: author_attempt,
+    });
+    let apply_author = |action_id: &str, action: AgentAction| {
+        let mut envelope = x11_root(action_id, action);
+        envelope.actor = author_actor.clone();
+        actions.apply(&envelope)
+    };
+    let draft = services
+        .artifact_store()
+        .write_bytes_with_identity(
+            harness_contract::context::ArtifactWriteDescriptor {
+                media_type: "text/plain".to_string(),
+                visibility_scope: format!("session:{}", projection.session_id),
+                expected_bytes: None,
+                original_name: None,
+            },
+            b"x11 draft body\n",
+            "x11-draft",
+        )
+        .await
+        .expect("durable draft");
+    let claimed = apply_author("x11-claim-isolated", AgentAction::TaskClaim(TaskClaimInput {
+        task_ref: task.clone(), reason: None,
+    })).expect("author claim");
+    assert_eq!(claimed.status, harness_contract::agent_action::AgentActionStatus::Applied, "claim rejected: {:?}", claimed.error);
+    let committed = apply_author("x11-artifact-isolated", AgentAction::ArtifactCommit(
+        harness_contract::agent_action::ArtifactCommitInput {
+            content_ref: draft.selector.clone(),
+            kind: "report".to_string(),
+            title: "X11 draft".to_string(),
+            relates_to: vec![task.clone()],
+        }),
+    ).expect("author artifact");
+    assert_eq!(committed.status, harness_contract::agent_action::AgentActionStatus::Applied, "artifact rejected: {:?}", committed.error);
+    let artifact_ref = committed.changed_refs[0].clone();
+    let submitted = apply_author("x11-submit-isolated", AgentAction::TaskSubmit(
+        harness_contract::agent_action::TaskSubmitInput {
+            task_ref: task.clone(),
+            artifact_refs: vec![artifact_ref],
+            evidence_refs: vec![draft.selector.clone()],
+            unresolved: Vec::new(),
+            deliverable: None,
+        }),
+    ).expect("author submit");
+    assert_eq!(submitted.status, harness_contract::agent_action::AgentActionStatus::Applied, "submit rejected: {:?}", submitted.error);
+    // Register one dead reviewer attempt, then enter the REAL dispatch path.
+    // dispatch_agentic_task must settle that attempt and dispatch a fresh
+    // reviewer graph in the same call chain; no direct helper call stands in
+    // for the production flight-busy branch here.
+    let dead_reviewer = reviewers.iter().find(|reviewer| reviewer.as_str() != author_id.as_str())
+        .expect("a distinct reviewer").clone();
+    let projection = actions.project(&program_id).expect("projection");
+    let task_projection = &projection.tasks[&task];
+    // The dispatch identity fence requires the deterministic graph id for
+    // this reviewer/generation, even for the manually seeded dead attempt.
+    let dead_execution_id = deterministic_graph_id(
+        &projection.program_id,
+        &task,
+        &dead_reviewer,
+        DispatchMode::Review,
+        task_projection.review_generation,
+    );
+    let dead_execution = dead_execution_id.as_str();
+    let packet_actor = super::heartbeat::agentic_claim_actor(
+        &projection, &projection.agents[&dead_reviewer], &task, dead_execution,
+    );
+    let node_id = format!("{dead_execution}:agent");
+    let mut graph = ExecutionGraph::new("X11 dead review graph");
+    graph.id = dead_execution.to_string();
+    crate::test_support::attach_execution_graph_lineage(&mut graph);
+    if let Some(lineage) = graph.lineage.as_mut() {
+        lineage.session_id = projection.session_id.clone();
+        lineage.turn_id = projection.turn_id.clone();
+    }
+    let mut node = ExecutionNodeSpec::new(
+        ExecutionNodeKind::AgentTask,
+        AgentTaskExecutor::KIND,
+        "X11 dead reviewer packet",
+    );
+    node.id = node_id.clone();
+    node.idempotency_key = format!("{node_id}:1");
+    let mut packet = crate::test_support::agent_task_packet_for_actor(
+        &projection, &packet_actor, dead_execution, &node.id, &task,
+    );
+    {
+        use harness_contract::agent::{AgentDefinitionId, DefinitionScope, RevisionSelector};
+        let definition_id = AgentDefinitionId::new(DefinitionScope::Builtin, "cowd/execute").unwrap();
+        let mut request = crate::AgentBindingRequest::new(
+            definition_id,
+            RevisionSelector::LatestApprovedStable,
+            format!("instance:{dead_execution}"),
+            packet.session_id().to_string(),
+            packet.task_id().to_string(),
+        );
+        request.team_id = packet.team_id().map(str::to_string);
+        request.granted_capabilities = vec![harness_contract::agent::AgentCapability::Read];
+        let binding = crate::AgentBindingCompiler::new(Arc::clone(services.definition_registry()))
+            .compile(request)
+            .expect("compile the builtin worker binding")
+            .snapshot;
+        packet.binding = Some(binding);
+    }
+    node.payload_ref = serde_json::to_string(&packet).expect("fixture packet");
+    let node_executor_kind = node.executor_kind.clone();
+    let node_payload_ref = node.payload_ref.clone();
+    let node_idempotency_key = node.idempotency_key.clone();
+    graph.nodes.push(node);
+    let mut graph = services.commit_service().register_graph(graph).expect("register dead review graph").graph;
+    graph = services.commit_service().transition_node(&graph, &node_id, ExecutionNodeStatus::Ready, None, Vec::new()).expect("ready").graph;
+    let ticket = crate::execution_core::graph::NodeExecutionTicket {
+        graph_id: graph.id.clone(), node_id: node_id.clone(), executor_kind: node_executor_kind,
+        service_class: graph.service_class, attempt: 1,
+        idempotency_key: node_idempotency_key, payload_ref: node_payload_ref,
+    };
+    let binding = crate::execution_core::graph::ExecutionNodeBinding {
+        executor_kind: ticket.executor_kind.clone(), ticket_idempotency_key: ticket.idempotency_key.clone(),
+        attempt: 1, resource_lease_refs: Vec::new(), scope_lease_ref: None, worktree_lease_ref: None,
+    };
+    graph = services.commit_service().bind_and_start_nodes(
+        &graph,
+        std::collections::BTreeMap::from([(node_id.clone(), binding)]),
+        vec![ticket],
+    ).expect("bind and start").graph;
+    graph = services.commit_service().transition_node(&graph, &node_id, ExecutionNodeStatus::Completed, None, Vec::new()).expect("complete").graph;
+    services.agent_runtime().publish_run_exit_for_test(&packet).await.expect("durable run exit");
+    let mut registration = x11_root_in_dispatch(
+        &root_execution_id,
+        "x11-register-dead-isolated",
+        AgentAction::TaskAttemptDispatch(TaskAttemptDispatchInput {
+            task_ref: task.clone(),
+            execution_id: dead_execution.to_string(),
+            agent_ref: dead_reviewer.clone(),
+            membership_id: AgenticProgramProjection::membership_id(&dead_reviewer, &team),
+            mode: AgentAttemptMode::Review,
+            generation: task_projection.review_generation,
+        }),
+    );
+    registration.actor = agentic_supervisor_actor(&projection, Some(dead_execution.to_string()));
+    registration.expected_revision = Some(projection.revision);
+    let observation = actions.apply_runtime_supervisor(&registration).expect("register dead review attempt");
+    assert_eq!(observation.status, harness_contract::agent_action::AgentActionStatus::Applied, "{observation:?}");
+    let projection = actions.project(&program_id).expect("projection");
+    let dead_attempt = projection.tasks[&task].active_attempts[dead_execution].clone();
+    let context = AgenticDispatchContext {
+        session_id: projection.session_id.clone(),
+        turn_id: projection.turn_id.clone(),
+        model_lease: "test".into(),
+        permission_ceiling: PermissionMode::ReadOnly,
+        resource_scopes: vec!["workspace:.".into()],
+    };
+    let trigger = x11_root_in_dispatch(
+        &root_execution_id,
+        "x11-dispatch-trigger-isolated",
+        AgentAction::StateInspect(harness_contract::agent_action::StateInspectInput::default()),
+    );
+    let receipts = services.dispatch_agentic_task(
+        &projection, &task, DispatchMode::Review, &context, &trigger,
+    ).await.expect("real review dispatch settles and re-dispatches");
+    assert_eq!(receipts.len(), 1, "the dead slot is replaced by one live review dispatch: {receipts:?}");
+    assert_eq!(receipts[0].agent_ref, dead_reviewer, "the author must not review their own deliverable");
+    assert_ne!(receipts[0].graph_id, dead_execution_id, "the replacement review uses a fresh graph identity");
+    let live_execution = receipts[0].graph_id.clone();
+    let projection = actions.project(&program_id).expect("projection");
+    let task_projection = &projection.tasks[&task];
+    assert!(!task_projection.active_attempts.contains_key(dead_execution), "the dead reviewer's attempt is settled");
+    let live_attempt = task_projection.active_attempts[&live_execution].clone();
+    assert_eq!(live_attempt.agent_id, dead_reviewer);
+    let live_graph = services.graph_state_store().load(&live_execution).expect("live reviewer graph");
+    assert!(live_graph.node_statuses.values().any(|status| *status == ExecutionNodeStatus::Running),
+        "the real dispatcher registered and started the new reviewer graph");
+    let attempts = vec![dead_attempt, live_attempt];
+    let settled_total = 1usize;
+
+    // The predicate: a running graph is a live lease; a terminal one lapsed;
+    // the Task-level claim lease only through the existing overdue predicate.
+    assert_eq!(lapsed_review_attempt_lease(task_projection, &attempts[1], false, u64::MAX), None);
+    assert_eq!(lapsed_review_attempt_lease(task_projection, &attempts[1], true, 0), Some(
+        "the reviewer's execution graph reached a terminal without settling its review attempt"
+    ));
+    let execute = crate::agentic::program::AgenticTaskAttemptProjection {
+        mode: AgentAttemptMode::Execute,
+        ..attempts[1].clone()
+    };
+    assert_eq!(lapsed_review_attempt_lease(task_projection, &execute, true, 0), None, "only review attempts");
+    let mut stale_claim = task_projection.clone();
+    stale_claim.status = AgenticTaskStatus::Claimed;
+    stale_claim.claimed_at_ms = Some(0);
+    stale_claim.lease_expires_at_ms = None;
+    assert_eq!(
+        lapsed_review_attempt_lease(&stale_claim, &attempts[1], false, 1_500_000),
+        Some("the Task's claim lease expired without renewal")
+    );
+    stale_claim.lease_expires_at_ms = Some(2_000_000);
+    assert_eq!(lapsed_review_attempt_lease(&stale_claim, &attempts[1], false, 1_600_000), None, "a renewed lease is live");
+
+    // Nothing lapsed remains: a second pass settles nothing and writes nothing.
+    let revision_after = projection.revision;
+    assert_eq!(
+        services
+            .settle_lapsed_review_attempts(&projection, &task, &attempts)
+            .await
+            .expect("settlement"),
+        0
+    );
+    assert_eq!(actions.project(&program_id).unwrap().revision, revision_after);
+    let records = services
+        .event_store()
+        .list_stream(&format!("agentic-dispatch:{program_id}"))
+        .expect("dispatch records")
+        .into_iter()
+        .filter(|event| event.kind == "agentic.review_attempt_settled")
+        .collect::<Vec<_>>();
+    assert_eq!(records.len(), settled_total, "one durable record per settlement");
+    assert_eq!(records[0].payload["execution_id"], dead_execution);
+    assert!(records[0].status.as_deref() == Some("settled"));
+}

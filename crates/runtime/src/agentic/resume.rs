@@ -263,33 +263,18 @@ pub(crate) fn plan_resume_readmission(
             task_id: task.task_id.clone(),
             reason: "resume rebuilds the volatile execution layer over durable identities",
         });
-        if task.purpose != harness_contract::agent_action::TaskPurpose::Exploration
-            || !matches!(
-                task.status,
-                crate::AgenticTaskStatus::Published
-                    | crate::AgenticTaskStatus::Rework
-                    | crate::AgenticTaskStatus::Submitted
-            )
-            || !resume_carrier_candidates(program, task).is_empty()
-        {
-            continue;
-        }
-        plan.invites.push(ResumeReviewerInvite {
-            task_id: task.task_id.clone(),
-            team_id: task.team_id.clone(),
-            role: "independent-reviewer",
-            mission: format!(
-                "Independent review carrier {}. Read every cited artifact yourself and call task_review with decision=accept on the carrier, citing your own read receipts as evidence. Do not produce or re-commit any delivered result.",
-                task.task_id
-            ),
-            action_id: format!(
+        // Resume and dispatch share one carrier predicate and one mission;
+        // only the idempotency-key namespace differs.
+        if let Some(mut invite) = reviewer_invite_for_carrier(program, task) {
+            invite.action_id = format!(
                 "resume-readmit-invite:{}:{}:{}:{}",
                 program.program_id,
                 task.task_id,
                 task.claim_generation,
                 task.review_generation
-            ),
-        });
+            );
+            plan.invites.push(invite);
+        }
     }
     plan
 }
@@ -303,6 +288,23 @@ pub(crate) fn reviewer_invite_for_carrier(
     program: &crate::AgenticProgramProjection,
     task: &crate::AgenticTaskProjection,
 ) -> Option<ResumeReviewerInvite> {
+    // This invitation carries the Objective-carrier duty. Never apply it to
+    // an ordinary delivered Task review: that reviewer must evaluate the
+    // deliverable and may accept or rework, not auto-accept a carrier.
+    if !matches!(
+        task.status,
+        crate::AgenticTaskStatus::Published
+            | crate::AgenticTaskStatus::Rework
+            | crate::AgenticTaskStatus::Submitted
+    ) {
+        return None;
+    }
+    if !crate::agentic::order_contract::is_review_carrier(
+        task,
+        program.original_intent_review_wait_reason(),
+    ) {
+        return None;
+    }
     if !resume_carrier_candidates(program, task).is_empty() {
         return None;
     }
@@ -561,6 +563,7 @@ mod tests {
         program.model_lease = "test".into();
         program.permission_ceiling = harness_contract::policy::PermissionMode::ReadOnly;
         program.revision = 1;
+        program.unresolved = vec![crate::agentic::order_contract::ORIGINAL_INTENT_REVIEW_REQUIRED.to_string()];
         let team = harness_contract::agent_action::TeamCreateInput {
             name: "resume team".into(),
             mission: "hold the waiting objective".into(),
@@ -713,10 +716,16 @@ mod tests {
                 .is_none(),
             "an eligible member must not be replaced by an invitation"
         );
+        let mut ordinary = program_with_carrier(false);
+        ordinary.tasks.get_mut("task:carrier").expect("carrier").purpose = Default::default();
+        assert!(
+            reviewer_invite_for_carrier(&ordinary, ordinary.tasks.get("task:carrier").expect("carrier")).is_none(),
+            "an ordinary delivered Task must never receive the Objective-carrier duty",
+        );
     }
 
     #[tokio::test]
-    async fn resume_re_admits_unfinished_work_and_invites_a_reviewer_once() {
+    async fn resume_re_admits_unfinished_work_without_inviting_an_ordinary_exploration_task() {
         let services = std::sync::Arc::new(crate::RuntimeServices::in_memory().expect("services"));
         let actions = services.agent_action_service();
         let team = actions
@@ -793,17 +802,16 @@ mod tests {
             .await
             .expect("re-admit the resumed Program");
         assert_eq!(report.attempted_tasks, 1);
-        assert_eq!(report.invited_reviewers, 1);
+        assert_eq!(report.invited_reviewers, 0, "an ordinary exploration Task is not an Objective review carrier");
         let program = services
             .agent_action_service()
             .project("program-readmit")
             .expect("program");
-        assert_eq!(
-            program.agents.len(),
-            1,
-            "a missing reviewer is invited as a new distinct identity"
-        );
-        assert!(report.still_uncovered.is_empty());
+        assert_eq!(program.agents.len(), 0, "no carrier reviewer is invented without a current Objective review wait");
+        let carrier_id = program.tasks.values()
+            .find(|task| task.purpose == harness_contract::agent_action::TaskPurpose::Exploration)
+            .expect("exploration task").task_id.clone();
+        assert_eq!(report.still_uncovered, vec![carrier_id]);
         // A second re-admission finds an eligible member: no second invitation.
         let again = services
             .readmit_resumed_program("program-readmit")
@@ -817,7 +825,7 @@ mod tests {
                 .expect("program")
                 .agents
                 .len(),
-            1
+            0
         );
         // Do not leave this fixture's background lanes running into other tests.
         services.shutdown_execution().await;

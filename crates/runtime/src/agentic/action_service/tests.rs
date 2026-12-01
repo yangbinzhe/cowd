@@ -4878,6 +4878,103 @@ async fn rework_without_operator_wording_is_refused() {
 }
 
 
+#[tokio::test]
+async fn rework_exhaustion_commits_blocked_note_and_is_idempotent_on_retry() {
+    let services = Arc::new(crate::RuntimeServices::in_memory().expect("runtime"));
+    let store = Arc::clone(services.event_store());
+    let service = services.agent_action_service();
+    let team = service.apply(&root_in_turn(
+        "turn-1",
+        "rework-exhaust-team",
+        AgentAction::TeamCreate(TeamCreateInput {
+            name: "rework exhaustion".into(),
+            mission: "exercise the runtime terminal".into(),
+            objective: None,
+        }),
+    )).expect("team").changed_refs[0].clone();
+    let worker = service.apply(&root_in_turn(
+        "turn-1",
+        "rework-exhaust-worker",
+        AgentAction::AgentInvite(AgentInviteInput {
+            team_ref: team.clone(),
+            role: "worker".into(),
+            mission: "do the work".into(),
+            required_capabilities: vec!["read".into()],
+            existing_agent_ref: None,
+            definition_ref: None,
+            model_profile_ref: None,
+            expertise_hints: Vec::new(),
+            execution_requirements: Vec::new(),
+        }),
+    )).expect("worker").changed_refs[0].clone();
+    let task = service.apply(&root_in_turn(
+        "turn-1",
+        "rework-exhaust-task",
+        AgentAction::TaskPublish(TaskPublishInput {
+            team_ref: team.clone(),
+            title: "rework exhaustion".into(),
+            objective: "produce evidence".into(),
+            acceptance: "the evidence exists".into(),
+            criterion_source: Default::default(),
+            acceptance_checks: Vec::new(),
+            required_capabilities: vec!["read".into()],
+            depends_on: Vec::new(),
+            obligation_refs: Vec::new(),
+            purpose: Default::default(),
+            execution_requirements: Vec::new(),
+            expertise_hints: Vec::new(),
+        }),
+    )).expect("task").changed_refs[0].clone();
+    let claim = managed_with_lease_in_program(
+        &service,
+        &store,
+        "rework-exhaust-claim",
+        &team,
+        &worker,
+        AgentAction::TaskClaim(TaskClaimInput { task_ref: task.clone(), reason: None }),
+    );
+    let claimed = service.apply(&claim).expect("claim receipt");
+    assert_eq!(claimed.status, AgentActionStatus::Applied, "{claimed:?}");
+    let execution_id = claim.actor.execution_id.clone().expect("claim execution");
+    let failed = apply_supervisor(&service, supervisor(
+        "rework-exhaust-fail",
+        &execution_id,
+        AgentAction::TaskAttemptFail(TaskAttemptFailInput {
+            task_ref: task.clone(),
+            execution_id: execution_id.clone(),
+            mode: harness_contract::agent_action::AgentAttemptMode::Execute,
+            reason: "transient test failure".into(),
+            retryable: true,
+        }),
+    ));
+    assert_eq!(failed.status, AgentActionStatus::Applied, "{failed:?}");
+    let before = service.project("program-1").expect("project");
+    assert_eq!(before.tasks[&task].status, AgenticTaskStatus::Rework);
+    let events_before = store.list_stream("agentic-program:program-1").expect("stream").len();
+    service.exhaust_rework_tasks(
+        "program-1",
+        before.revision,
+        &[(task.clone(), "artifact body lists no complete path".to_string())],
+    ).expect("persist rework exhaustion");
+    let blocked = service.project("program-1").expect("project");
+    assert_eq!(blocked.tasks[&task].status, AgenticTaskStatus::Blocked);
+    assert_eq!(
+        blocked.tasks[&task].terminal_note.as_deref(),
+        Some("task_blocked: rework escalation exhausted; acceptance_gap: artifact body lists no complete path"),
+    );
+    let events_after = store.list_stream("agentic-program:program-1").expect("stream").len();
+    assert_eq!(events_after, events_before + 1, "one runtime-owned terminal event");
+    service.exhaust_rework_tasks(
+        "program-1",
+        blocked.revision,
+        &[(task.clone(), "artifact body lists no complete path".to_string())],
+    ).expect("retry after crash is a no-op");
+    assert_eq!(
+        store.list_stream("agentic-program:program-1").expect("stream").len(),
+        events_after,
+        "an already Blocked Task must not be wrapped or recorded again",
+    );
+}
 /// The gap a reopen produces is assembled with an `objective_completion_gap:`
 /// prefix. Matching the bare `original_intent_review_required:` prefix never
 /// fired, so the one sentence naming the tool the model must call was dropped
@@ -6030,6 +6127,21 @@ fn open_resume_program(service: &AgentActionService) {
         .expect("open the Program under its original Turn");
 }
 
+#[test]
+fn rework_exhaustion_refuses_a_stale_program_revision_without_writing() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let service = AgentActionService::new(Arc::clone(&store));
+    open_resume_program(&service);
+    let before = service.project("program-1").expect("project");
+    let events_before = store.list_stream("agentic-program:program-1").expect("stream").len();
+    let error = service.exhaust_rework_tasks(
+        "program-1",
+        before.revision.saturating_add(1),
+        &[("task:missing".to_string(), "gap".to_string())],
+    ).expect_err("stale revision must be refused");
+    assert_eq!(error, "stale_rework_exhaustion_revision");
+    assert_eq!(store.list_stream("agentic-program:program-1").expect("stream").len(), events_before);
+}
 #[test]
 fn program_resumed_projection_advances_turn_and_root_then_stays_idempotent() {
     let store = Arc::new(RuntimeEventStore::for_test());
