@@ -25,6 +25,7 @@ mkdir -p "$CFG/config" "$CFG/run" "$CFG/runtime" "$CFG/storage" "$CFG/logs"
 TOKEN="resume-objective-${RANDOM}-${RANDOM}"
 cat >"$CFG/config/config.yaml" <<EOF
 model: "$COWD_EVAL_MODEL"
+workspace: "$ROOT"
 model_context_windows:
   "$COWD_EVAL_MODEL": 262144
 providers:
@@ -72,7 +73,8 @@ gateway:
         token: "$TOKEN"
 EOF
 BASE="http://127.0.0.1:$PORT"; LOG="$CFG/gateway.log"
-( COWD_CONFIG_HOME="$CFG/config" COWD_TEST_POSTGRES_URL="$URL" COWD_API_TOKEN="$TOKEN" \
+( cd "$ROOT"
+  COWD_CONFIG_HOME="$CFG/config" COWD_TEST_POSTGRES_URL="$URL" COWD_API_TOKEN="$TOKEN" \
   COWD_EVAL_HARNESS=1 COWD_EVAL_CORPUS_ID=live-scenarios-v1 COWD_LOG_STDERR=1 \
   COWD_ISOLATED_EVAL_PROVIDER_API_KEY="$COWD_EVAL_API_KEY" XDG_RUNTIME_DIR="$CFG/run" \
   COWD_RESUME_DRIVE=1 exec "$BIN" gateway run ) >"$LOG" 2>&1 &
