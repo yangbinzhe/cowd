@@ -4198,11 +4198,16 @@ impl AgentActionService {
                 if waiting.as_deref().is_some_and(|reason| {
                     reason.contains("original_intent_review_required")
                 }) {
+                    // The carrier is closed by task_review (decision=accept) on a
+                    // CLAIMED carrier: task_review must accept a claimed exploration
+                    // carrier without a submission, because a review carrier owes no
+                    // deliverable (run129 deadlocked: submit refused, task_review
+                    // refused `task_not_submitted`).
                     return Ok(rejected(
                         envelope,
                         projection.revision,
                         "review_carrier_is_review_only",
-                        "this exploration Task is the Objective's review carrier: do not submit it as work. Read the cited results yourself and call task_review with decision=accept on this Task; the runtime converts that accepted carrier review into the Objective's user_intent review",
+                        "this exploration Task is the Objective's review carrier: do not submit it as work. Read the cited results yourself and call task_review with decision=accept on this Task directly (a claimed carrier needs no submission); the runtime converts that accepted carrier review into the Objective's user_intent review.",
                     ));
                 }
             }

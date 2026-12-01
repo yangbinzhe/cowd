@@ -1062,13 +1062,27 @@ fn validate_task_review(
     let Some(task) = projection.tasks.get(&input.task_ref) else {
         return Some(("task_not_found", input.task_ref.clone()));
     };
-    if task.status != AgenticTaskStatus::Submitted {
+    // A review carrier (purpose=exploration) owes no deliverable: the claiming
+    // reviewer accepts it directly from Claimed. A delivery Task still needs a
+    // submission (run129: the carrier's reviewer deadlocked between a refused
+    // submit and a refused `task_not_submitted` review).
+    let carrier_review = task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+        && matches!(
+            task.status,
+            AgenticTaskStatus::Claimed | AgenticTaskStatus::Submitted
+        );
+    if task.status != AgenticTaskStatus::Submitted && !carrier_review {
         return Some(("task_not_submitted", input.task_ref.clone()));
     }
-    if task.claimant.as_deref() == actor_agent_id(envelope) {
+    if task.purpose != harness_contract::agent_action::TaskPurpose::Exploration
+        && task.claimant.as_deref() == actor_agent_id(envelope)
+    {
         return Some(("self_review_forbidden", input.task_ref.clone()));
     }
-    if task.claim_execution_id.is_some() && task.claim_execution_id == envelope.actor.execution_id {
+    if task.claim_execution_id.is_some()
+        && task.claim_execution_id == envelope.actor.execution_id
+        && task.purpose != harness_contract::agent_action::TaskPurpose::Exploration
+    {
         return Some((
             "self_review_forbidden",
             "producer and reviewer share a physical execution".into(),
