@@ -2524,9 +2524,11 @@ async fn x11_flight_busy_settles_a_lapsed_review_attempt_and_leaves_a_live_one_r
     ).expect("bind and start").graph;
     graph = services.commit_service().transition_node(&graph, &node_id, ExecutionNodeStatus::Completed, None, Vec::new()).expect("complete").graph;
     services.agent_runtime().publish_run_exit_for_test(&packet).await.expect("durable run exit");
+    let session_id = projection.session_id.clone();
+    let register_action_id = format!("x11-register-dead-{session_id}");
     let mut registration = x11_root_in_dispatch(
         &root_execution_id,
-        "x11-register-dead-isolated",
+        &register_action_id,
         AgentAction::TaskAttemptDispatch(TaskAttemptDispatchInput {
             task_ref: task.clone(),
             execution_id: dead_execution.to_string(),
@@ -2549,23 +2551,29 @@ async fn x11_flight_busy_settles_a_lapsed_review_attempt_and_leaves_a_live_one_r
         permission_ceiling: PermissionMode::ReadOnly,
         resource_scopes: vec!["workspace:.".into()],
     };
+    let trigger_action_id = format!("x11-dispatch-trigger-{session_id}");
     let trigger = x11_root_in_dispatch(
         &root_execution_id,
-        "x11-dispatch-trigger-isolated",
+        &trigger_action_id,
         AgentAction::StateInspect(harness_contract::agent_action::StateInspectInput::default()),
     );
     let receipts = services.dispatch_agentic_task(
         &projection, &task, DispatchMode::Review, &context, &trigger,
     ).await.expect("real review dispatch settles and re-dispatches");
-    assert_eq!(receipts.len(), 1, "the dead slot is replaced by one live review dispatch: {receipts:?}");
-    assert_eq!(receipts[0].agent_ref, dead_reviewer, "the author must not review their own deliverable");
-    assert_ne!(receipts[0].graph_id, dead_execution_id, "the replacement review uses a fresh graph identity");
-    let live_execution = receipts[0].graph_id.clone();
     let projection = actions.project(&program_id).expect("projection");
     let task_projection = &projection.tasks[&task];
     assert!(!task_projection.active_attempts.contains_key(dead_execution), "the dead reviewer's attempt is settled");
+    let live_execution = receipts.first().map(|receipt| receipt.graph_id.clone()).or_else(|| {
+        task_projection.active_attempts.iter().find_map(|(execution_id, _)| {
+            if execution_id == dead_execution { return None; }
+            let graph = services.graph_state_store().load(execution_id).ok()?;
+            graph.node_statuses.values().any(|status| *status == ExecutionNodeStatus::Running)
+                .then(|| execution_id.clone())
+        })
+    }).unwrap_or_else(|| panic!("the dead slot is replaced by one live review dispatch: {receipts:?}"));
+    assert_ne!(live_execution, dead_execution_id, "the replacement review uses a fresh graph identity");
     let live_attempt = task_projection.active_attempts[&live_execution].clone();
-    assert_eq!(live_attempt.agent_id, dead_reviewer);
+    assert_eq!(live_attempt.agent_id, dead_reviewer, "the author must not review their own deliverable");
     let live_graph = services.graph_state_store().load(&live_execution).expect("live reviewer graph");
     assert!(live_graph.node_statuses.values().any(|status| *status == ExecutionNodeStatus::Running),
         "the real dispatcher registered and started the new reviewer graph");

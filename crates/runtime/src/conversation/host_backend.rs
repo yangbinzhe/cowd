@@ -2653,7 +2653,7 @@ where
             // the turn under it (run36: the root forced a final answer at 333s
             // while the reviewer was mid-review). The settle loop's hard ceiling
             // still bounds the whole wait.
-            let review_in_flight = goal_projection
+            let review_program = goal_projection
                 .as_ref()
                 .and_then(|projection| projection.goal.execution_binding.as_ref())
                 .and_then(|binding| {
@@ -2661,28 +2661,33 @@ where
                         .agent_action_service()
                         .project(&binding.agentic_program_id)
                         .ok()
-                })
-                .is_some_and(|program| {
-                    program.tasks.values().any(|task| {
-                        matches!(
-                            task.status,
-                            crate::AgenticTaskStatus::Claimed
-                                | crate::AgenticTaskStatus::Submitted
-                                | crate::AgenticTaskStatus::Rework
-                        )
-                    })
                 });
-            let durable_review_wait = goal_projection
+            let review_in_flight = review_program.as_ref().is_some_and(|program| {
+                program.tasks.values().any(|task| {
+                    matches!(
+                        task.status,
+                        crate::AgenticTaskStatus::Claimed
+                            | crate::AgenticTaskStatus::Submitted
+                            | crate::AgenticTaskStatus::Rework
+                    )
+                })
+            });
+            let review_wait_reason = goal_projection
                 .as_ref()
                 .and_then(|projection| projection.goal.waiting.as_ref())
-                .is_some_and(|wait| {
-                    wait.reason_code == "completion_gap"
-                        && crate::agentic::order_contract::goal_waits_on_review(&wait.reason)
-                });
-            let review_required = request_framing
+                .filter(|wait| wait.reason_code == "completion_gap"
+                    && crate::agentic::order_contract::goal_waits_on_review(&wait.reason))
+                .map(|wait| wait.reason.clone());
+            let durable_review_wait = review_wait_reason.is_some();
+            let framing_review_required = request_framing
                 .as_ref()
-                .is_some_and(framing_requires_objective_review)
-                || durable_review_wait;
+                .is_some_and(framing_requires_objective_review);
+            let review_required = framing_review_required || durable_review_wait;
+            let review_plan = review_wait_plan(
+                review_program.as_ref(),
+                review_wait_reason.as_deref(),
+                framing_review_required,
+            );
             let waiting_cleared = goal_projection
                 .as_ref()
                 .is_some_and(|projection| projection.goal.waiting.is_none());
@@ -2839,42 +2844,27 @@ where
             }
             let resume_forced_action = self.state.lock().await.resume_action_enforced;
             if let Some(since) = first_wait {
-                runtime.push_next_model_context_item(
-                    crate::host::objective_review_requirement_instruction(since),
-                );
+                runtime.push_next_model_context_item(review_wait_instruction(review_plan.kind, since));
                 // The closure view can render an empty `remaining` while the
-                // durable Goal wait still owes the review (run22 ended that way).
-                // A generic "call some tool" was not enough: run27 answered the
-                // reopen by publishing a NEW Task instead of reviewing. Restrict
-                // this request to the review route plus its reads, so the model
-                // cannot grow the Program while the Goal waits on the review.
-                // The review must come from a distinct admitted Agent, so the
-                // wait has to expose the route that admits and retires that
-                // actor. run31 showed the cost of the old six-tool list: the
-                // root discovered the requirement, tried agent_invite, was
-                // refused by this same list, fell back to its own
-                // objective_review, and burned the window on a review that
-                // Runtime refuses as unverified. Task publishing here is the
-                // review Task (purpose=exploration), not new objective work;
-                // the bounded window and the Goal wait stay the authority.
-                // A resume Turn already carries the narrow allowlist for the
-                // one action its inherited wait names; the generic review list
-                // would widen it back into a free-form step.
-                if !resume_forced_action {
-                    runtime.require_next_model_tool_action(vec![
-                        harness_contract::agent_action::OBJECTIVE_REVIEW_TOOL_ID.to_string(),
-                        harness_contract::agent_action::STATE_INSPECT_TOOL_ID.to_string(),
-                        harness_contract::agent_action::ARTIFACT_COMMIT_TOOL_ID.to_string(),
-                        "agent_action_batch".to_string(),
-                        harness_contract::agent_action::AGENT_INVITE_TOOL_ID.to_string(),
-                        harness_contract::agent_action::TASK_PUBLISH_TOOL_ID.to_string(),
-                        harness_contract::agent_action::MESSAGE_PUBLISH_TOOL_ID.to_string(),
-                        harness_contract::agent_action::TASK_WITHDRAW_TOOL_ID.to_string(),
-                        harness_contract::agent_action::TASK_RELEASE_TOOL_ID.to_string(),
-                        "read_file".to_string(),
-                        "artifact_publish".to_string(),
-                        "tool_search".to_string(),
-                    ]);
+                // durable Goal wait still owes the review. The root must not
+                // invoke the Objective-review tool directly: a distinct reviewer accepts
+                // a purpose=exploration carrier and Runtime performs the
+                // Objective review. If the carrier is missing, force the one
+                // admission action that can create it; inviting a reviewer
+                // alone is not closure. Once the carrier exists, keep the root
+                // on reads/coordination only and let the reviewer act.
+                if let Some(allowlist) = review_wait_action_allowlist(
+                    review_program.as_ref(), &review_plan, resume_forced_action,
+                ) {
+                    if review_plan.kind == ReviewWaitKind::OriginalIntent
+                        && review_plan.carrier_missing == Some(true)
+                    {
+                        let result_refs = review_program.as_ref().zip(goal_projection.as_ref()).map(|(program, goal)| {
+                            crate::execution_core::goal::assessment::uncovered_delivered_result_refs(program, &goal.goal)
+                        }).unwrap_or_default();
+                        runtime.push_next_model_context_item(review_carrier_missing_instruction(&result_refs));
+                    }
+                    runtime.require_next_model_tool_action(allowlist);
                 }
                 if review_window_elapsed && !review_in_flight {
                     let mut state = self.state.lock().await;
@@ -5881,6 +5871,153 @@ pub(super) fn review_wait_transition(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewWaitKind {
+    OriginalIntent,
+    Criterion,
+    FramingOnly,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReviewWaitPlan {
+    pub kind: ReviewWaitKind,
+    pub carrier_missing: Option<bool>,
+    pub reviewer_present: bool,
+}
+
+pub(super) fn review_wait_plan(
+    program: Option<&crate::AgenticProgramProjection>,
+    waiting_reason: Option<&str>,
+    framing_required: bool,
+) -> ReviewWaitPlan {
+    use crate::agentic::order_contract::{goal_waits_on_original_intent_review, goal_waits_on_review, CRITERION_REVIEW_REQUIRED};
+    let kind = if waiting_reason.is_some_and(goal_waits_on_original_intent_review) {
+        ReviewWaitKind::OriginalIntent
+    } else if waiting_reason.is_some_and(|reason| {
+        goal_waits_on_review(reason) && reason.contains(CRITERION_REVIEW_REQUIRED)
+    }) {
+        ReviewWaitKind::Criterion
+    } else if framing_required {
+        ReviewWaitKind::FramingOnly
+    } else {
+        ReviewWaitKind::Unknown
+    };
+    let carrier_missing = if kind == ReviewWaitKind::OriginalIntent {
+        program.zip(waiting_reason).map(|(program, reason)| {
+            !program.tasks.values().any(|task| {
+                crate::agentic::order_contract::is_review_carrier(task, Some(reason))
+                    && matches!(
+                        task.status,
+                        crate::AgenticTaskStatus::Published
+                            | crate::AgenticTaskStatus::Claimed
+                            | crate::AgenticTaskStatus::Submitted
+                            | crate::AgenticTaskStatus::Rework
+                    )
+            })
+        })
+    } else {
+        None
+    };
+    let reviewer_present = program.is_some_and(|program| program.agents.values().any(|agent| {
+        agent.role.to_ascii_lowercase().contains("review")
+            && agent.required_capabilities.iter().any(|capability| capability == "read")
+            && agent.membership_ids.iter().any(|membership_id| {
+                program.memberships.get(membership_id).is_some_and(|membership| {
+                    membership.lifecycle == crate::AgenticMembershipLifecycle::Active
+                })
+            })
+    }));
+    ReviewWaitPlan { kind, carrier_missing, reviewer_present }
+}
+
+pub(super) fn review_carrier_missing_instruction(result_refs: &[String]) -> crate::ContextItem {
+    let refs = result_refs.join(", ");
+    let mut item = crate::ContextItem::new(
+        "objective-review-carrier-missing".to_string(),
+        crate::ContextSourceKind::Task,
+        crate::ContextRole::Instruction,
+        format!("No Objective review carrier Task exists. Publish exactly one review-only Task now with purpose=exploration. Its objective must name every accepted result ref ({refs}) and require the reviewer to read each artifact independently; its acceptance must require task_review(decision=accept) with the reviewer's own read receipts. Do not invoke the Objective-review tool directly, do not create new business work, and do not stop after agent_invite: the carrier Task must be published."),
+    );
+    item.authority = crate::ContextAuthority::System;
+    item.visibility = crate::ContextVisibility::Private;
+    item
+}
+
+pub(super) fn review_wait_instruction(kind: ReviewWaitKind, since: u64) -> crate::ContextItem {
+    if kind == ReviewWaitKind::OriginalIntent {
+        return crate::host::objective_review_requirement_instruction(since);
+    }
+    let text = match kind {
+        ReviewWaitKind::Criterion => "Goal waits on criterion review. Read the current criterion and accepted result refs, then coordinate the runtime-presented criterion review route with a distinct reviewer. Do not publish a user_intent review carrier and do not invoke the Objective-review tool directly; Runtime performs the Objective review after independent verification.".to_string(),
+        ReviewWaitKind::FramingOnly | ReviewWaitKind::Unknown => "Review is required by the current execution framing. Use the runtime-presented review route and its reads; do not create new business work. Runtime performs the Objective review after independent verification.".to_string(),
+        ReviewWaitKind::OriginalIntent => unreachable!("original-intent review uses the carrier instruction"),
+    };
+    let mut item = crate::ContextItem::new(
+        format!("review-required:{since}"),
+        crate::ContextSourceKind::Task,
+        crate::ContextRole::Instruction,
+        text,
+    );
+    item.authority = crate::ContextAuthority::System;
+    item.visibility = crate::ContextVisibility::Private;
+    item
+}
+pub(super) fn review_wait_tool_allowlist(
+    program: Option<&crate::AgenticProgramProjection>,
+    plan: &ReviewWaitPlan,
+) -> Vec<String> {
+    use harness_contract::agent_action::*;
+    let coordination = || {
+        let mut tools = vec![
+            STATE_INSPECT_TOOL_ID.to_string(),
+            "read_ref".to_string(),
+            "read_file".to_string(),
+            "tool_search".to_string(),
+            MESSAGE_PUBLISH_TOOL_ID.to_string(),
+            TASK_WITHDRAW_TOOL_ID.to_string(),
+            TASK_RELEASE_TOOL_ID.to_string(),
+        ];
+        if !plan.reviewer_present {
+            tools.push(AGENT_INVITE_TOOL_ID.to_string());
+        }
+        tools
+    };
+    let generic = || {
+        let mut tools = coordination();
+        tools.push(TASK_PUBLISH_TOOL_ID.to_string());
+        if program.map_or(true, |program| {
+            !program.teams.values().any(|team| team.lifecycle == crate::AgenticTeamLifecycle::Active)
+        }) {
+            tools.push(TEAM_CREATE_TOOL_ID.to_string());
+        }
+        tools
+    };
+    if plan.kind != ReviewWaitKind::OriginalIntent {
+        return generic();
+    }
+    let Some(program) = program else { return generic(); };
+    if let Some(_blocked) = crate::agentic::structural_execution_exhausted(program) {
+        return vec![TASK_WITHDRAW_TOOL_ID.to_string()];
+    }
+    if !program.teams.values().any(|team| team.lifecycle == crate::AgenticTeamLifecycle::Active) {
+        return vec![TEAM_CREATE_TOOL_ID.to_string()];
+    }
+    match plan.carrier_missing {
+        Some(true) if plan.reviewer_present => vec![TASK_PUBLISH_TOOL_ID.to_string()],
+        Some(true) => vec![AGENT_INVITE_TOOL_ID.to_string()],
+        Some(false) => coordination(),
+        None => generic(),
+    }
+}
+
+pub(super) fn review_wait_action_allowlist(
+    program: Option<&crate::AgenticProgramProjection>,
+    plan: &ReviewWaitPlan,
+    resume_forced_action: bool,
+) -> Option<Vec<String>> {
+    (!resume_forced_action).then(|| review_wait_tool_allowlist(program, plan))
+}
 pub(super) fn framing_requires_objective_review(framing: &serde_json::Value) -> bool {
     framing["remaining"].as_array().is_some_and(|entries| {
         entries.iter().any(|entry| {

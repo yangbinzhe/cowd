@@ -840,6 +840,123 @@ fn framing_names_the_objective_review_route() {
 }
 
 #[test]
+fn review_wait_action_plan_is_contextual_and_never_offers_direct_objective_review() {
+    use super::host_backend::{
+        review_carrier_missing_instruction, review_wait_action_allowlist, review_wait_instruction,
+        review_wait_plan, review_wait_tool_allowlist, ReviewWaitKind,
+    };
+    let original = "original_intent_review_required:user_intent";
+    let add_team = |program: &mut crate::AgenticProgramProjection| {
+        program.teams.insert("team".into(), crate::agentic::AgenticTeamProjection {
+            team_id: "team".into(), name: "Team".into(), mission: "review".into(),
+            objective: None, topic_ref: "topic:team".into(), created_by: "root".into(),
+            member_ids: vec!["agent:reviewer".into()], task_ids: Vec::new(),
+            lifecycle: crate::agentic::AgenticTeamLifecycle::Active,
+        });
+    };
+    let add_reviewer = |program: &mut crate::AgenticProgramProjection| {
+        let agent = crate::agentic::AgentMemberProjection {
+            agent_id: "agent:reviewer".into(), display_name: "Reviewer".into(),
+            role: "Objective Review Carrier Agent".into(), mission: "review independently".into(),
+            required_capabilities: vec!["read".into()], invited_by: "root".into(),
+            membership_ids: vec!["membership:agent:reviewer:team".into()],
+            definition_ref: None, model_profile_ref: None, expertise_hints: Vec::new(),
+            execution_requirements: Vec::new(),
+        };
+        program.agents.insert(agent.agent_id.clone(), agent);
+        program.memberships.insert("membership:agent:reviewer:team".into(),
+            crate::agentic::AgenticMembershipProjection {
+                membership_id: "membership:agent:reviewer:team".into(),
+                agent_id: "agent:reviewer".into(), team_id: "team".into(),
+                lifecycle: crate::agentic::AgenticMembershipLifecycle::Active,
+                delegation_ref: None, reason_ref: None, created_by: "root".into(),
+            });
+    };
+    let mut program = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_team(&mut program);
+    add_reviewer(&mut program);
+    let plan = review_wait_plan(Some(&program), Some(original), false);
+    assert_eq!(plan.kind, ReviewWaitKind::OriginalIntent);
+    assert_eq!(plan.carrier_missing, Some(true));
+    assert!(plan.reviewer_present);
+    assert_eq!(review_wait_tool_allowlist(Some(&program), &plan), vec!["task_publish".to_string()]);
+    assert_eq!(review_wait_action_allowlist(Some(&program), &plan, true), None, "resume keeps its own enforcement");
+
+    let mut no_reviewer = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_team(&mut no_reviewer);
+    let plan = review_wait_plan(Some(&no_reviewer), Some(original), false);
+    assert_eq!(review_wait_tool_allowlist(Some(&no_reviewer), &plan), vec!["agent_invite".to_string()]);
+
+    let mut no_team = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_reviewer(&mut no_team);
+    let plan = review_wait_plan(Some(&no_team), Some(original), false);
+    assert_eq!(review_wait_tool_allowlist(Some(&no_team), &plan), vec!["team_create".to_string()]);
+
+    let mut terminal_carrier = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_team(&mut terminal_carrier);
+    add_reviewer(&mut terminal_carrier);
+    let mut task = projection_task(crate::AgenticTaskStatus::Accepted);
+    task.purpose = harness_contract::agent_action::TaskPurpose::Exploration;
+    terminal_carrier.tasks.insert(task.task_id.clone(), task);
+    let plan = review_wait_plan(Some(&terminal_carrier), Some(original), false);
+    assert_eq!(plan.carrier_missing, Some(true), "terminal exploration Tasks are not live carriers");
+    assert_eq!(review_wait_tool_allowlist(Some(&terminal_carrier), &plan), vec!["task_publish".to_string()]);
+
+    let mut live_carrier = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_team(&mut live_carrier);
+    let mut task = projection_task(crate::AgenticTaskStatus::Published);
+    task.purpose = harness_contract::agent_action::TaskPurpose::Exploration;
+    live_carrier.tasks.insert(task.task_id.clone(), task);
+    let plan = review_wait_plan(Some(&live_carrier), Some(original), false);
+    assert_eq!(plan.carrier_missing, Some(false));
+    let tools = review_wait_tool_allowlist(Some(&live_carrier), &plan);
+    assert!(tools.contains(&"agent_invite".to_string()), "a live carrier still needs a reviewer: {tools:?}");
+    assert!(!tools.contains(&"task_publish".to_string()), "a live carrier must not be republished: {tools:?}");
+    assert!(!tools.contains(&"team_create".to_string()), "an active Team already exists: {tools:?}");
+    assert!(!tools.contains(&"objective_review".to_string()), "{tools:?}");
+
+    let criterion = review_wait_plan(Some(&program), Some("criterion_review_required:user_intent"), false);
+    assert_eq!(criterion.kind, ReviewWaitKind::Criterion);
+    assert_eq!(criterion.carrier_missing, None);
+    let criterion_tools = review_wait_tool_allowlist(Some(&program), &criterion);
+    assert!(criterion_tools.contains(&"task_publish".to_string()), "{criterion_tools:?}");
+    assert!(!criterion_tools.contains(&"team_create".to_string()), "an active Team already exists: {criterion_tools:?}");
+    let criterion_instruction = review_wait_instruction(criterion.kind, 1);
+    assert!(criterion_instruction.content.contains("criterion review"), "{}", criterion_instruction.content);
+    assert!(!criterion_instruction.content.contains("Publish exactly one review-only Task"), "{}", criterion_instruction.content);
+    let framing = review_wait_plan(Some(&program), None, true);
+    assert_eq!(framing.kind, ReviewWaitKind::FramingOnly);
+    assert_eq!(framing.carrier_missing, None);
+    assert!(review_wait_tool_allowlist(Some(&program), &framing).contains(&"task_publish".to_string()));
+    let framing_without_reviewer = review_wait_plan(Some(&no_reviewer), None, true);
+    assert!(review_wait_tool_allowlist(Some(&no_reviewer), &framing_without_reviewer).contains(&"agent_invite".to_string()));
+    let framing_instruction = review_wait_instruction(framing.kind, 1);
+    assert!(framing_instruction.content.contains("current execution framing"), "{}", framing_instruction.content);
+    assert!(!framing_instruction.content.contains("Publish exactly one review-only Task"), "{}", framing_instruction.content);
+    let unknown = review_wait_plan(None, Some(original), false);
+    assert_eq!(unknown.kind, ReviewWaitKind::OriginalIntent);
+    assert_eq!(unknown.carrier_missing, None);
+    let unknown_tools = review_wait_tool_allowlist(None, &unknown);
+    assert!(unknown_tools.contains(&"task_publish".to_string()), "{unknown_tools:?}");
+    assert!(unknown_tools.contains(&"team_create".to_string()), "projection unknown keeps Team relief: {unknown_tools:?}");
+
+    let mut blocked = crate::AgenticProgramProjection::empty("program-review-wait", "objective-review-wait");
+    add_team(&mut blocked);
+    add_reviewer(&mut blocked);
+    for index in 0..2 {
+        let mut task = projection_task(crate::AgenticTaskStatus::Blocked);
+        task.task_id = format!("task:blocked-{index}");
+        task.terminal_note = Some("task_blocked: account=structural".into());
+        blocked.tasks.insert(task.task_id.clone(), task);
+    }
+    let plan = review_wait_plan(Some(&blocked), Some(original), false);
+    assert_eq!(review_wait_tool_allowlist(Some(&blocked), &plan), vec!["task_withdraw".to_string()]);
+
+    let instruction = review_carrier_missing_instruction(&["artifact:a".into(), "artifact:b".into()]);
+    assert!(instruction.content.contains("artifact:a, artifact:b"), "{}", instruction.content);
+    assert!(instruction.content.contains("Do not invoke the Objective-review tool directly"), "{}", instruction.content);
+}
+#[test]
 fn same_state_optional_review_route_is_not_an_immediate_root_mutation() {
     use super::host_backend::owed_action_context;
     let names = ["objective_review", "team_create", "task_publish", "read_ref"]
