@@ -4604,7 +4604,7 @@ impl LiveScenarioRunner {
                         .and_then(Value::as_str)
                         .filter(|value| !value.trim().is_empty())
                         .map(ToString::to_string)
-                        .or_else(|| self.root_execution_turn_id(&execution_id));
+                        .or_else(|| self.root_execution_turn_id(&session_id, &execution_id));
                     (Some(execution_id), turn_id)
                 }
                 Err(error) => {
@@ -5486,7 +5486,7 @@ impl LiveScenarioRunner {
 
     /// Read the turn id bound to a root execution, used to continue a resumed
     /// scenario's acceptance checks without posting a new prompt.
-    fn root_execution_turn_id(&self, execution_id: &str) -> Option<String> {
+    fn root_execution_turn_id(&self, session_id: &str, execution_id: &str) -> Option<String> {
         let path = format!("/api/runtime/executions/{execution_id}?detail_scope=summary");
         let projection = self.get_json(&path).ok()?;
         projection
@@ -5499,6 +5499,20 @@ impl LiveScenarioRunner {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .map(ToString::to_string)
+            .or_else(|| {
+                let index = self
+                    .get_json(&format!("/api/sessions/{session_id}/execution"))
+                    .ok()?;
+                index
+                    .get("executions")?
+                    .as_array()?
+                    .iter()
+                    .find(|entry| entry.get("execution_id").and_then(Value::as_str) == Some(execution_id))
+                    .and_then(|entry| entry.get("turn_id"))
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(ToString::to_string)
+            })
     }
 
     /// A delegated AgentTask shares the parent session's durable message
