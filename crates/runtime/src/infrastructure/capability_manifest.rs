@@ -276,7 +276,7 @@ pub fn render_tool_guidance(present: &std::collections::BTreeSet<String>) -> Str
     let mut lines: Vec<&str> = Vec::new();
     if present.contains("tool_orchestrate") {
         lines.push(
-            "- `tool_orchestrate`: run a bounded PROGRAM of many calls in ONE round. `batch` a known file set, `map` a list, `filter`/`collect` to aggregate (count|first|last|join|sum), `compute` to reduce prior result data (python/javascript, not ambient workspace files). `on_error=collect` returns per-item {ok,output,error,durationMs} instead of aborting.",
+            "- `tool_orchestrate`: run a bounded PROGRAM of many calls in ONE round. `batch` a known file set, `map` a list, `filter`/`collect` to aggregate (count|first|last|join|sum), `compute` to reduce prior result data (python/javascript, not ambient workspace files). `on_error=collect` returns per-item {ok,output,error,durationMs} instead of aborting. Runtime read-only tools (`read_ref`, `evidence_retrieve`, `state_inspect`) must be independent parallel calls and must not be placed inside `tool_orchestrate`.",
         );
     }
     if present.contains("glob_search") {
@@ -324,6 +324,13 @@ pub fn render_tool_guidance(present: &std::collections::BTreeSet<String>) -> Str
     } else {
         format!("## Available tool shapes\n{}", lines.join("\n"))
     }
+}
+
+/// The review-carrier route is defined once in the Agent order contract. This
+/// public accessor lets Gateway tool descriptions reference that same source
+/// without duplicating the route in another crate.
+pub fn objective_review_carrier_route() -> &'static str {
+    crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
 }
 
 #[must_use]
@@ -639,6 +646,19 @@ mod prompt_core_tests {
             assert!(lease.validate_input("execute_code", &input).is_err());
         }
         assert!(!workspace.path().join("result.txt").exists());
+    }
+
+    #[test]
+    fn tool_orchestrate_primer_requires_runtime_reads_as_parallel_calls() {
+        let guidance = render_tool_guidance(&set(&["tool_orchestrate"]));
+        for tool in ["read_ref", "evidence_retrieve", "state_inspect"] {
+            assert!(guidance.contains(&format!("`{tool}`")), "{guidance}");
+        }
+        assert!(guidance.contains("must be independent parallel calls"), "{guidance}");
+        assert!(
+            guidance.contains("must not be placed inside `tool_orchestrate`"),
+            "{guidance}"
+        );
     }
 
     #[test]

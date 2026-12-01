@@ -13,9 +13,15 @@ fn root_delivery_contract_discovers_publication_without_inventing_a_selector() {
 fn review_only_execution_keeps_existing_review_and_retirement_actions() {
     use harness_contract::agent_action::*;
     let actions = worker_closeout_action_ids("execute", TaskPurpose::Exploration);
-    for required in [OBJECTIVE_REVIEW_TOOL_ID, TASK_WITHDRAW_TOOL_ID, TASK_SUBMIT_TOOL_ID] {
+    for required in [
+        TASK_REVIEW_TOOL_ID,
+        MESSAGE_PUBLISH_TOOL_ID,
+        TASK_WITHDRAW_TOOL_ID,
+        TASK_SUBMIT_TOOL_ID,
+    ] {
         assert!(actions.contains(&required));
     }
+    assert!(!actions.contains(&OBJECTIVE_REVIEW_TOOL_ID));
     assert!(objective_review_scope_discipline().contains("distinct"));
     assert!(objective_review_scope_discipline().contains("purpose=exploration"));
     assert!(objective_review_scope_discipline().contains("not redo"));

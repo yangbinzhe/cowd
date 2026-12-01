@@ -1,4 +1,5 @@
 use super::*;
+use crate::agentic::order_contract::REVIEW_CARRIER_DUTY;
 
 pub(super) struct ScopedRuntimeToolExecutor {
     pub(super) tool_batch:
@@ -323,6 +324,15 @@ pub(super) fn agent_autonomy_progress_digest(
     format!("{:x}", hasher.finalize())
 }
 
+fn review_role_contract(review_carrier: bool) -> String {
+    let mut contract = "Resolve only your bound independent review action with native tools. Read the submitted artifact body and relevant evidence, then issue task_review for this Task. Cite the delivered `artifact://` refs for the result and your own `tool://` read receipts for what you actually read. Do not claim, execute, or resubmit the Task, and do not take ownership of Program-level closure.".to_string();
+    if review_carrier {
+        contract.push(' ');
+        contract.push_str(REVIEW_CARRIER_DUTY);
+    }
+    contract
+}
+
 pub(super) fn agent_autonomy_checkpoint(
     services: &Arc<RuntimeServices>,
     packet: &AgentTaskPacket,
@@ -401,6 +411,17 @@ pub(super) fn agent_autonomy_checkpoint(
         .tasks
         .get(task_id)
         .ok_or_else(|| format!("Agent-first Program `{program_id}` has no Task `{task_id}`"))?;
+    let review_carrier_wait = projection
+        .unresolved
+        .iter()
+        .find(|reason| {
+            crate::agentic::order_contract::goal_waits_on_original_intent_review(reason)
+        });
+    let review_carrier = mode == "review"
+        && crate::agentic::order_contract::is_review_carrier(
+            task,
+            review_carrier_wait.map(String::as_str),
+        );
     // Execution ownership is Team-scoped, while review independence is
     // deliberately allowed (and preferentially scheduled) across Teams.  Do
     // not reuse the execution ownership fence for review packets: doing so
@@ -507,8 +528,8 @@ pub(super) fn agent_autonomy_checkpoint(
     let tool_ids =
         autonomy_checkpoint_tool_plan(packet, requires_tool_action, requires_execution_tools);
     let role_contract = match mode {
-        "execute" => "Resolve only your bound execution action with native tools. If the Task fits, actively task_claim it before substantive execution; otherwise use the supplied message_publish decline option so the Team can reassign or replan. After claiming, write the complete report as normal response text and prefer one task_submit with deliverable selecting that report or the latest saved report from this same Task, Agent, and attempt. Use artifact_commit first only for file or multipart deliverables. Submit real evidence and explicit unresolved items.",
-        "review" => "Resolve only your bound independent review action with native tools. Read the submitted artifact body and relevant evidence, then issue task_review for this Task. For objective_review, cite ONLY `tool://` references THIS Session returned to you: a worker's or the root's receipt is a foreign producer and the review is refused (`has no canonical durable receipt in Session` / `foreign original Task/actor`). Cite the delivered `artifact://` refs for the result and your own read receipts for what you actually read. Do not claim, execute, or resubmit the Task, and do not take ownership of Program-level closure.",
+        "execute" => "Resolve only your bound execution action with native tools. If the Task fits, actively task_claim it before substantive execution; otherwise use the supplied message_publish decline option so the Team can reassign or replan. After claiming, write the complete report as normal response text and prefer one task_submit with deliverable selecting that report or the latest saved report from this same Task, Agent, and attempt. Use artifact_commit first only for file or multipart deliverables. Submit real evidence and explicit unresolved items.".to_string(),
+        "review" => review_role_contract(review_carrier),
         _ => unreachable!("checkpoint mode was validated above"),
     };
     Ok(Some(AgentAutonomyCheckpoint {
@@ -1350,6 +1371,15 @@ mod tests {
 
     fn allowed(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    #[test]
+    fn review_role_contract_only_assigns_carrier_duty_to_true_carrier() {
+        let ordinary = review_role_contract(false);
+        assert!(ordinary.contains("task_review"), "{ordinary}");
+        assert!(!ordinary.contains(REVIEW_CARRIER_DUTY), "{ordinary}");
+        let carrier = review_role_contract(true);
+        assert!(carrier.contains(REVIEW_CARRIER_DUTY), "{carrier}");
     }
 
     #[test]

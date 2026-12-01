@@ -616,7 +616,7 @@ fn agent_action_tool_definitions() -> Vec<RuntimeToolDefinition> {
         ),
         agent_action_definition::<action::ObjectiveReviewInput>(
             action::OBJECTIVE_REVIEW_TOOL_ID,
-            "Record an evidence-backed review of one Goal criterion or obligation as satisfied, gapped, or blocked. An independent verdict needs at least one result_refs or evidence_refs entry. The two names are different roles: `result_refs` names the result artifacts this review covers (the artifact references an accepted Task returned), `evidence_refs` names the durable observations you actually read to reach the verdict. Copy the criterion reference from state_inspect into criterion_ref and add a reason; Runtime binds the verdict to the current Objective generation and prevents stale review from finalizing a newer plan. Cite only facts you can prove: a producer read that covers a partial file window is refused as `proof_actual_input_extent_unsupported`; read the file with `read_file` `complete=true` and cite that receipt when you need to certify its content.",
+            &format!("Record an evidence-backed review of one Goal criterion or obligation as satisfied, gapped, or blocked. An independent verdict needs at least one result_refs or evidence_refs entry. The two names are different roles: `result_refs` names the result artifacts this review covers (the artifact references an accepted Task returned), `evidence_refs` names the durable observations you actually read to reach the verdict. Runtime binds the verdict to the current Objective generation and prevents stale review from finalizing a newer plan. Cite only facts you can prove: a producer read that covers a partial file window is refused as `proof_actual_input_extent_unsupported`; read the file with `read_file` `complete=true` and cite that receipt when you need to certify its content. {}", runtime::capability_manifest::objective_review_carrier_route()),
         ),
         agent_action_definition::<action::MembershipUpdateInput>(
             action::MEMBERSHIP_UPDATE_TOOL_ID,
@@ -1091,6 +1091,24 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing runtime tool {tool_name}"));
             assert_eq!(tool.input_schema["type"], "object");
         }
+    }
+
+    #[test]
+    fn objective_review_description_reuses_the_carrier_route() {
+        let mut catalog = tools::ToolCatalog::builtin();
+        catalog = catalog
+            .extend_runtime_tools(runtime_capability_tool_definitions())
+            .expect("runtime capability tools register");
+        let description = catalog
+            .definitions(None)
+            .into_iter()
+            .find(|tool| tool.name == "objective_review")
+            .and_then(|tool| tool.description)
+            .unwrap_or_default();
+        assert!(
+            description.contains(runtime::capability_manifest::objective_review_carrier_route()),
+            "{description}"
+        );
     }
 
     /// Three model-facing paths produce a durable deliverable, and until now

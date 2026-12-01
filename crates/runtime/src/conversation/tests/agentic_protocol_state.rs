@@ -571,7 +571,7 @@ fn worker_closeout_intersects_the_packet_grant_and_preserves_honest_retirement()
     .collect();
     assert_eq!(
         state.closure_tool_ids(),
-        ["task_withdraw", "objective_review", "read_file"]
+        ["task_withdraw", "read_file"]
             .into_iter()
             .map(str::to_string)
             .collect()

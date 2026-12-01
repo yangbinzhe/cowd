@@ -2982,14 +2982,8 @@ pub(crate) fn runtime_capability_context_item(
         .map(|tool| tool.name.as_str())
         .collect::<Vec<_>>();
     let has_tool = |name: &str| tool_names.contains(&name);
-    let batch_tools = [
-        "workspace_snapshot",
-        "tool_orchestrate",
-        "grep_search",
-        "tool_orchestrate",
-        "tool_orchestrate",
-    ]
-    .into_iter()
+    let batch_tools = ["workspace_snapshot", "tool_orchestrate", "grep_search"]
+        .into_iter()
     .filter(|name| has_tool(name))
     .collect::<Vec<_>>();
     let prepared_readonly_tools = tool_definitions

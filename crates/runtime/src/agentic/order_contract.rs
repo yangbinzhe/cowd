@@ -165,7 +165,7 @@ pub(crate) fn worker_closeout_action_ids(
     if mode == "execute" {
         actions.extend([ARTIFACT_COMMIT_TOOL_ID, "artifact_publish"]);
         if purpose == TaskPurpose::Exploration {
-            actions.extend([OBJECTIVE_REVIEW_TOOL_ID, TASK_REVIEW_TOOL_ID, MESSAGE_PUBLISH_TOOL_ID]);
+            actions.extend([TASK_REVIEW_TOOL_ID, MESSAGE_PUBLISH_TOOL_ID]);
         }
     }
     actions

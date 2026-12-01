@@ -2,14 +2,198 @@
 
 use super::*;
 
+/// Durable identity and cancellation facts for one submitted turn. The
+/// supervisor can abort its owned future without polling it again, so `Drop`
+/// must be able to record the interruption without awaiting anything.
+struct TurnEndDiagnostics {
+    store: Arc<crate::RuntimeEventStore>,
+    supervisor: Arc<crate::RuntimeExecutionSupervisor>,
+    session_id: String,
+    turn_id: String,
+    execution_id: String,
+    cancellation: Option<crate::CancellationToken>,
+    turn_control: Option<Arc<crate::execution_core::services::TurnCancellationControl>>,
+}
+
+impl TurnEndDiagnostics {
+    fn new(
+        store: Arc<crate::RuntimeEventStore>,
+        supervisor: Arc<crate::RuntimeExecutionSupervisor>,
+        session_id: String,
+        turn_id: String,
+        execution_id: String,
+    ) -> Self {
+        Self {
+            store,
+            supervisor,
+            session_id,
+            turn_id,
+            execution_id,
+            cancellation: None,
+            turn_control: None,
+        }
+    }
+
+    fn bind_runtime<T: ToolExecutor>(
+        &mut self,
+        runtime: &crate::ConversationRuntime<ProviderRuntimeClient, T>,
+    ) {
+        self.cancellation = Some(runtime.cancellation_token());
+        self.turn_control = runtime.original_turn_control().ok();
+    }
+
+    fn cancellation_requested(&self) -> bool {
+        self.turn_control
+            .as_ref()
+            .is_some_and(|control| control.requested_source().is_some())
+    }
+
+    fn interruption_cause(&self) -> String {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if self.supervisor.health().lifecycle != "open" {
+                "supervisor cancel".to_string()
+            } else if self.cancellation_requested() {
+                "authorized request cancel".to_string()
+            } else if self
+                .cancellation
+                .as_ref()
+                .is_some_and(crate::CancellationToken::is_cancelled)
+            {
+                "provider/turn cancellation".to_string()
+            } else {
+                "turn body returned early".to_string()
+            }
+        }))
+        .unwrap_or_else(|_| "turn interruption cause unavailable".to_string())
+    }
+
+    /// Best-effort synchronous durable append. `Drop` must never propagate a
+    /// panic from diagnostics or storage, and a failed append must not replace
+    /// the cause in the host-facing error.
+    fn record(&self, cause: &str, message: &str) -> Option<String> {
+        let appended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let lifecycle = self.supervisor.health().lifecycle;
+            let turn_cancelled = self
+                .cancellation
+                .as_ref()
+                .is_some_and(crate::CancellationToken::is_cancelled);
+            self.store
+                .append(crate::runtime_event_store::RuntimeEventInput {
+                    stream_id: format!("session:{}", self.session_id),
+                    scope: crate::RuntimeEventScope::Session,
+                    kind: "conversation.turn_ended".to_string(),
+                    status: Some(
+                        if cause.contains("cancel") {
+                            "cancelled"
+                        } else {
+                            "failed"
+                        }
+                        .to_string(),
+                    ),
+                    actor: Some("conversation_host".to_string()),
+                    refs: vec![
+                        crate::runtime_event_store::RuntimeEventRef {
+                            kind: "execution".to_string(),
+                            id: self.execution_id.clone(),
+                        },
+                        crate::runtime_event_store::RuntimeEventRef {
+                            kind: "session".to_string(),
+                            id: self.session_id.clone(),
+                        },
+                        crate::runtime_event_store::RuntimeEventRef {
+                            kind: "turn".to_string(),
+                            id: self.turn_id.clone(),
+                        },
+                    ],
+                    payload: serde_json::json!({
+                        "cause": cause,
+                        "message": message,
+                        "supervisor_lifecycle": lifecycle,
+                        "turn_cancelled": turn_cancelled,
+                        "cancellation_requested": self.cancellation_requested(),
+                    }),
+                })
+        }));
+        match appended {
+            Ok(Ok(event)) => Some(format!("{}:{}", event.kind, event.event_id)),
+            Ok(Err(error)) => {
+                tracing::warn!(%error, cause, "failed to record conversation turn end");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(cause, "conversation turn end diagnostic panicked");
+                None
+            }
+        }
+    }
+}
+
+fn runtime_failure_cause(error: &RuntimeError) -> Option<String> {
+    let message = error.to_string();
+    if message.contains("DeadlineExpired") {
+        Some("provider DeadlineExpired".to_string())
+    } else if message.contains("cancel") {
+        Some("turn cancellation".to_string())
+    } else {
+        None
+    }
+}
+
+async fn await_turn_submit<F, Requested>(
+    mut submit: std::pin::Pin<Box<F>>,
+    cancellation: crate::CancellationToken,
+    cancellation_requested: Requested,
+    result_records_cause: impl FnOnce(&F::Output) -> bool,
+    diagnostics: Option<Arc<TurnEndDiagnostics>>,
+) -> F::Output
+where
+    F: std::future::Future,
+    Requested: Fn() -> bool,
+{
+    let mut interruption = None;
+    let early = tokio::select! {
+        biased;
+        result = &mut submit => Some(result),
+        _ = cancellation.cancelled() => {
+            let cause = if cancellation_requested() {
+                "authorized request cancel"
+            } else {
+                "provider/turn cancellation"
+            };
+            interruption = Some((
+                cause.to_string(),
+                format!("submitted Runtime turn cancelled: {cause}"),
+            ));
+            None
+        }
+    };
+    let result = match early {
+        Some(result) => result,
+        // Cancellation is an observation, not ownership transfer: the submit
+        // future still owns the ConversationRuntime and must be allowed to
+        // return it to the host.
+        None => submit.await,
+    };
+    if let Some((cause, message)) = interruption {
+        // A provider failure that surfaced while draining is more specific
+        // than the cancellation observation and is recorded by the guard.
+        if !result_records_cause(&result) {
+            if let Some(diagnostics) = diagnostics.as_ref() {
+                let _ = diagnostics.record(&cause, &message);
+            }
+        }
+    }
+    result
+}
+
 /// Publishes the conversation turn's outcome exactly once.
 ///
 /// The awaiting host reads `completion_receiver`: if the sender is dropped
 /// without a value, all it can report is `channel closed`, which discards the
 /// reason the turn ended. Every exit path — including a panic while the turn
 /// body is polled — therefore goes through this guard, so the host always sees
-/// the real cause. `Drop` is the last resort: it publishes an explicit error
-/// instead of closing the channel silently.
+/// the real cause. `Drop` is the last resort: it records the interruption in
+/// the durable execution journal and publishes an error that references it.
 struct CompletionSenderGuard<T: ToolExecutor> {
     sender: Option<
         tokio::sync::oneshot::Sender<(
@@ -18,6 +202,7 @@ struct CompletionSenderGuard<T: ToolExecutor> {
         )>,
     >,
     settled: bool,
+    diagnostics: Option<Arc<TurnEndDiagnostics>>,
 }
 
 impl<T: ToolExecutor> CompletionSenderGuard<T> {
@@ -30,7 +215,19 @@ impl<T: ToolExecutor> CompletionSenderGuard<T> {
         Self {
             sender: Some(sender),
             settled: false,
+            diagnostics: None,
         }
+    }
+
+    fn with_diagnostics(mut self, diagnostics: Arc<TurnEndDiagnostics>) -> Self {
+        self.diagnostics = Some(diagnostics);
+        self
+    }
+
+    fn record_end(&self, cause: &str, message: &str) -> Option<String> {
+        self.diagnostics
+            .as_ref()
+            .and_then(|diagnostics| diagnostics.record(cause, message))
     }
 
     fn complete(
@@ -38,6 +235,11 @@ impl<T: ToolExecutor> CompletionSenderGuard<T> {
         runtime: Option<Box<crate::ConversationRuntime<ProviderRuntimeClient, T>>>,
         result: Result<TurnSummary, RuntimeError>,
     ) {
+        if let Err(error) = &result {
+            if let Some(cause) = runtime_failure_cause(error) {
+                let _ = self.record_end(&cause, &error.to_string());
+            }
+        }
         self.settled = true;
         if let Some(sender) = self.sender.take() {
             let _ = sender.send((runtime, result));
@@ -67,13 +269,23 @@ impl<T: ToolExecutor> Drop for CompletionSenderGuard<T> {
         if self.settled {
             return;
         }
+        let cause = self
+            .diagnostics
+            .as_ref()
+            .map(|diagnostics| diagnostics.interruption_cause())
+            .unwrap_or_else(|| "turn body returned early".to_string());
+        let message = if cause == "turn body returned early" {
+            "submitted Runtime turn ended without reporting a result: the turn body returned early"
+                .to_string()
+        } else {
+            format!("submitted Runtime turn ended without reporting a result: {cause}")
+        };
+        let message = match self.record_end(&cause, &message) {
+            Some(reference) => format!("{message}; see durable event {reference}"),
+            None => message,
+        };
         if let Some(sender) = self.sender.take() {
-            let _ = sender.send((
-                None,
-                Err(RuntimeError::new(
-                    "submitted Runtime turn ended without reporting a result: the turn body returned early",
-                )),
-            ));
+            let _ = sender.send((None, Err(RuntimeError::new(message))));
         }
     }
 }
@@ -662,6 +874,17 @@ where
             Option<Box<crate::ConversationRuntime<ProviderRuntimeClient, T>>>,
             Result<TurnSummary, RuntimeError>,
         )>();
+        let turn_diagnostics = ingress.as_ref().map(|(ingress, execution_id)| {
+            let mut diagnostics = TurnEndDiagnostics::new(
+                Arc::clone(services.event_store()),
+                Arc::clone(services.execution_supervisor()),
+                ingress.session_id.clone(),
+                ingress.turn_id.clone(),
+                execution_id.clone(),
+            );
+            diagnostics.bind_runtime(&runtime);
+            Arc::new(diagnostics)
+        });
         let execution_supervisor = Arc::clone(services.execution_supervisor());
         if let Err(error) = execution_supervisor
             .spawn_owned("conversation_turn", Box::pin(async move {
@@ -670,7 +893,11 @@ where
                 // path here must publish the real reason on `completion_sender`
                 // (the sender is moved into `completion_guard` below so a panic
                 // cannot drop it silently either).
+                let cancellation_diagnostics = turn_diagnostics.clone();
                 let mut completion_guard = CompletionSenderGuard::new(completion_sender);
+                if let Some(diagnostics) = turn_diagnostics {
+                    completion_guard = completion_guard.with_diagnostics(diagnostics);
+                }
                 // A panic inside the turn body unwound straight through the
                 // guard, so `Drop` published a generic message and the payload
                 // that `spawn_owned` carries in its `JoinError` was dropped on
@@ -767,14 +994,32 @@ where
                     None => (Ok((runtime, None)), None, None),
                 };
                 let (runtime, result) = match prepared {
-                    Ok((runtime, ingress)) => match submit_owned_conversation_turn_with_ingress(
-                        runtime, services, &content, &prompter, ingress, execution_parent,
-                        execution_lineage, execution_role, recovered_tool_receipt_count,
-                        recovered_tool_receipts_require_text_only,
-                    ).await {
-                        Ok((runtime, result)) => (Some(runtime), result),
-                        Err(error) => (None, Err(error)),
-                    },
+                    Ok((runtime, ingress)) => {
+                        let turn_cancellation = runtime.cancellation_token();
+                        let turn_control = runtime.original_turn_control().ok();
+                        let outcome = await_turn_submit(
+                            Box::pin(submit_owned_conversation_turn_with_ingress(
+                                runtime, services, &content, &prompter, ingress, execution_parent,
+                                execution_lineage, execution_role, recovered_tool_receipt_count,
+                                recovered_tool_receipts_require_text_only,
+                            )),
+                            turn_cancellation,
+                            move || {
+                                turn_control
+                                    .as_ref()
+                                    .is_some_and(|control| control.requested_source().is_some())
+                            },
+                            |outcome: &Result<_, _>| {
+                                matches!(outcome, Ok((_, Err(error))) if runtime_failure_cause(error).is_some())
+                            },
+                            cancellation_diagnostics,
+                        )
+                        .await;
+                        match outcome {
+                            Ok((runtime, result)) => (Some(runtime), result),
+                            Err(error) => (None, Err(error)),
+                        }
+                    }
                     Err((runtime, error)) => (Some(runtime), Err(error)),
                 };
                 drop(execution_scope);
@@ -902,3 +1147,121 @@ where
 #[cfg(test)]
 #[path = "own834_host_control_tests.rs"]
 mod own834_host_control_tests;
+
+#[cfg(test)]
+mod turn_end_diagnostics_tests {
+    use super::*;
+    use crate::StaticToolExecutor;
+
+    fn fixture() -> (
+        Arc<crate::RuntimeServices>,
+        Arc<crate::RuntimeEventStore>,
+        TurnEndDiagnostics,
+    ) {
+        let services = crate::RuntimeServices::in_memory().unwrap();
+        let store = Arc::clone(services.event_store());
+        let diagnostics = TurnEndDiagnostics::new(
+            Arc::clone(&store),
+            Arc::clone(services.execution_supervisor()),
+            "session-1".to_string(),
+            "turn-1".to_string(),
+            "execution-1".to_string(),
+        );
+        (services, store, diagnostics)
+    }
+
+    #[tokio::test]
+    async fn turn_end_drop_records_provider_cancellation_and_references_durable_event() {
+        let (_services, store, mut diagnostics) = fixture();
+        diagnostics.cancellation = Some(crate::CancellationToken::new());
+        diagnostics.cancellation.as_ref().unwrap().cancel();
+        let (sender, receiver) = tokio::sync::oneshot::channel::<(
+            Option<Box<crate::ConversationRuntime<ProviderRuntimeClient, StaticToolExecutor>>>,
+            Result<TurnSummary, RuntimeError>,
+        )>();
+        drop(CompletionSenderGuard::new(sender).with_diagnostics(Arc::new(diagnostics)));
+        let (_runtime, result) = receiver.await.unwrap();
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("provider/turn cancellation"), "{message}");
+        assert!(message.contains("conversation.turn_ended:"), "{message}");
+        let events = store.list_stream("session:session-1").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["cause"], "provider/turn cancellation");
+        assert_eq!(events[0].payload["turn_cancelled"], true);
+    }
+
+    #[tokio::test]
+    async fn turn_end_drop_records_supervisor_cancel_without_masking_it() {
+        let (services, store, diagnostics) = fixture();
+        services.execution_supervisor().shutdown().await;
+        let (sender, receiver) = tokio::sync::oneshot::channel::<(
+            Option<Box<crate::ConversationRuntime<ProviderRuntimeClient, StaticToolExecutor>>>,
+            Result<TurnSummary, RuntimeError>,
+        )>();
+        drop(CompletionSenderGuard::new(sender).with_diagnostics(Arc::new(diagnostics)));
+        let (_runtime, result) = receiver.await.unwrap();
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("supervisor cancel"), "{message}");
+        assert!(message.contains("conversation.turn_ended:"), "{message}");
+        let events = store.list_stream("session:session-1").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["cause"], "supervisor cancel");
+    }
+
+    #[tokio::test]
+    async fn turn_end_failure_preserves_provider_deadline_and_records_it() {
+        let (_services, store, diagnostics) = fixture();
+        let (sender, receiver) = tokio::sync::oneshot::channel::<(
+            Option<Box<crate::ConversationRuntime<ProviderRuntimeClient, StaticToolExecutor>>>,
+            Result<TurnSummary, RuntimeError>,
+        )>();
+        let original = "prepared content capacity unavailable: wait_reason=DeadlineExpired";
+        {
+            let mut guard = CompletionSenderGuard::new(sender).with_diagnostics(Arc::new(diagnostics));
+            guard.fail(RuntimeError::new(original));
+        }
+        let (_runtime, result) = receiver.await.unwrap();
+        assert_eq!(result.unwrap_err().to_string(), original);
+        let events = store.list_stream("session:session-1").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["cause"], "provider DeadlineExpired");
+        assert_eq!(events[0].payload["message"], original);
+    }
+
+    #[tokio::test]
+    async fn in_flight_authorized_cancel_waits_for_submit_and_returns_its_output() {
+        let (_services, store, diagnostics) = fixture();
+        let diagnostics = Arc::new(diagnostics);
+        let cancellation = crate::CancellationToken::new();
+        let requested = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
+        let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
+        let submit = Box::pin(async move {
+            started_sender.send(()).unwrap();
+            release_receiver.await.unwrap()
+        });
+        let requested_for_wait = Arc::clone(&requested);
+        let diagnostics_for_wait = Arc::clone(&diagnostics);
+        let cancellation_for_wait = cancellation.clone();
+        let waiter = tokio::spawn(async move {
+            await_turn_submit(
+                submit,
+                cancellation_for_wait,
+                move || requested_for_wait.load(std::sync::atomic::Ordering::Acquire),
+                |_| false,
+                Some(diagnostics_for_wait),
+            )
+            .await
+        });
+        started_receiver.await.unwrap();
+        cancellation.cancel();
+        requested.store(true, std::sync::atomic::Ordering::Release);
+        // Let the waiter observe cancellation while submit is still pending.
+        tokio::task::yield_now().await;
+        release_sender.send("runtime-returned").unwrap();
+        assert_eq!(waiter.await.unwrap(), "runtime-returned");
+        let events = store.list_stream("session:session-1").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].payload["cause"], "authorized request cancel");
+    }
+}
