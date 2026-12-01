@@ -4598,7 +4598,13 @@ impl LiveScenarioRunner {
                             Value::Null,
                         ));
                     };
-                    let turn_id = self.root_execution_turn_id(&execution_id);
+                    let turn_id = observation
+                        .summary
+                        .get("turn_id")
+                        .and_then(Value::as_str)
+                        .filter(|value| !value.trim().is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| self.root_execution_turn_id(&execution_id));
                     (Some(execution_id), turn_id)
                 }
                 Err(error) => {
@@ -5462,6 +5468,9 @@ impl LiveScenarioRunner {
         let live = response.get("live").unwrap_or(&Value::Null);
         let summary = json!({
             "execution_id": response.get("execution_id"),
+            "turn_id": response.get("turn_id")
+                .or_else(|| live.get("turn_id"))
+                .or_else(|| response.get("identity").and_then(|identity| identity.get("turn_id"))),
             "live_revision": live.get("revision"),
             "live_status": live.get("status"),
             "live_output_bytes": live.get("output_bytes"),
