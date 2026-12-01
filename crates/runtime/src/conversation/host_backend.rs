@@ -14489,6 +14489,10 @@ mod precommitted_tool_publication_tests {
 
     async fn assert_delegated_precommitted_synthesize(case: &str, call: ModelToolCall, answer: &str) {
         let fixture = running_precommitted_synthesize(case, call, answer).await;
+        let turn_id = fixture.state.lock().await.turn_id.clone();
+        let negotiator = fixture.runtime.lock().await.authorization_negotiator().clone();
+        assert!(negotiator.restore_controlled_recovery_claim("fast-path-real-fingerprint", &format!("turn:{turn_id}")));
+        assert!(negotiator.restore_controlled_recovery_claim("foreign-turn-fingerprint", "turn:foreign-turn"));
         let outcome = fixture.services.synthesize_executor().poll_or_await(&fixture.ticket).await.unwrap();
         assert_eq!(outcome.result.status, ExecutionNodeStatus::Completed);
         assert!(outcome.terminal_presentation.is_none());
@@ -14503,6 +14507,15 @@ mod precommitted_tool_publication_tests {
         let document = fixture.services.commit_service().committed_host_transcript(&fixture.ticket).unwrap();
         assert_eq!(document.messages, vec![host_message_value(&ConversationMessage::assistant(vec![ContentBlock::Text { text: answer.into() }]))]);
         assert!(document.terminal_completion.is_some());
+        let (session_id, turn_id) = {
+            let state = fixture.state.lock().await;
+            (state.session_id.clone(), state.turn_id.clone())
+        };
+        let claims = super::super::host_presentation::committed_synthesize_terminal_claims(
+            fixture.services.event_store(), &fixture.ticket, &session_id, &turn_id,
+        ).unwrap();
+        assert_eq!(claims, vec!["fast-path-real-fingerprint".to_string()]);
+        assert_eq!(fixture.state.lock().await.pending_controlled_recovery_claim_fingerprints, claims);
         assert!(fixture.services.event_store().list_stream(&format!("session-terminal:{}", case)).unwrap().is_empty());
     }
     fn tool_result(call: &str, tool: &str, output: &str) -> ConversationMessage {
