@@ -1832,7 +1832,7 @@ impl RecoveryReplies {
                     scripted_tool(
                         "recovery-review-control",
                         "task_publish",
-                        json!({"team_ref":team,"title":"Independent criterion verification","objective":"Claim, independently read the accepted report and physical file, then objective_review user_intent","acceptance":"Record the actual independent criterion verdict without creating another deliverable","required_capabilities":["read"],"purpose":"exploration","depends_on":[task]}),
+                        json!({"team_ref":team,"title":"Independent criterion verification","objective":"Claim, independently read the accepted report and physical file, then accept this carrier with task_review (decision=accept, your own read receipts as evidence)","acceptance":"Record the actual independent criterion verdict without creating another deliverable","required_capabilities":["read"],"purpose":"exploration","depends_on":[task]}),
                         None,
                     )
                 }

@@ -3399,7 +3399,10 @@ impl AgentActionService {
                         envelope,
                         revision,
                         "review_pending_results_frozen",
-                        "The Objective is waiting on the original-intent review (original_intent_review_required). Do not commit more results or publish more delivery Tasks: each new result moves the coverage target the reviewer must reach. Have a distinct admitted Agent read the current result refs (artifact://) and call objective_review, then request completion again.",
+                        format!(
+                        "The Objective is waiting on the original-intent review (original_intent_review_required). Do not commit more results or publish more delivery Tasks: each new result moves the coverage target the reviewer must reach. {} Then request completion again.",
+                        crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
+                    ).as_str(),
                     ));
                 }
             }
@@ -4005,7 +4008,10 @@ impl AgentActionService {
                         envelope,
                         revision,
                         "review_pending_results_frozen",
-                        "The Objective asked to close and is waiting on the original-intent review. Every new result moves the coverage target the reviewer must reach; have a distinct admitted Agent read the current result refs (artifact://) and call objective_review instead of committing more.",
+                        format!(
+                        "The Objective asked to close and is waiting on the original-intent review. Every new result moves the coverage target the reviewer must reach; do not commit more. {}",
+                        crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
+                    ).as_str(),
                     ));
                 }
             }
@@ -8296,8 +8302,9 @@ fn actionable(
             // the order contract, so a change cannot reach one layer and miss
             // the other.
             actions.push(format!(
-                "Use objective_review for the original criterion with the current delivered result and durable evidence. {}",
-                crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
+                "{} {}",
+                crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
+                crate::agentic::order_contract::objective_review_scope_discipline()
             ));
             // Name the exact refs that still have no review, so the model does
             // not have to parse them out of the gap string itself.
@@ -8310,7 +8317,7 @@ fn actionable(
                 .collect::<Vec<_>>();
             if !uncovered.is_empty() {
                 actions.push(format!(
-                    "These delivered results have no review yet: {}. Read each one, then submit exactly one objective_review whose result_refs cover all of them.",
+                    "These delivered results have no review yet: {}. The carrier's result refs and its acceptance must cover all of them.",
                     uncovered.join(", ")
                 ));
             }
@@ -8338,7 +8345,7 @@ fn actionable(
         if projection.artifacts.is_empty() {
             actions.push(super::order_contract::ARTIFACT_CONTENT_REF_CONTRACT.to_string());
         } else {
-            actions.push(super::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE.to_string());
+            actions.push(super::order_contract::objective_review_scope_discipline());
         }
     }
     // Authoring facts recorded when they were created. A model that invented an
@@ -8816,8 +8823,9 @@ fn completion_rejection_guidance(message: &str) -> String {
         || message.contains("criterion_review_required")
     {
         format!(
-            "{message}\n\nBefore requesting completion again, call the objective_review tool for criterion user_intent with the delivered result and durable evidence. {}",
-            super::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
+            "{message}\n\nBefore requesting completion again, settle the review through its carrier. {} {}",
+            super::order_contract::REVIEW_CARRIER_ROUTE,
+            super::order_contract::objective_review_scope_discipline()
         )
     } else {
         message.to_string()

@@ -589,13 +589,15 @@ pub(crate) fn resume_action_enforcement(
             code: "resume-action-review-carrier",
             allowlist: vec![TASK_PUBLISH_TOOL_ID],
             instruction: format!(
-                "Runtime resume gate: the Objective still waits on the independent review ({}). {} Call ONE task_publish with purpose=exploration whose acceptance tells a distinct reviewer to read every cited artifact itself and then accept the carrier with task_review (its own read receipts as evidence). The runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task is frozen and a new delivery report does not satisfy the Objective.",
+                "Runtime resume gate: the Objective still waits on the independent review ({}). {} {} The carrier's acceptance must end with this reviewer duty: \"{}\" A delivery Task is frozen and a new delivery report does not satisfy the Objective.",
                 wait.reason,
+                crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
                 if carrier_exists {
                     "A review carrier already exists; extend it only if it cannot be dispatched to a distinct reviewer."
                 } else {
                     "No review carrier exists yet."
-                }
+                },
+                crate::agentic::order_contract::REVIEW_CARRIER_DUTY,
             ),
         });
     }
@@ -1467,7 +1469,7 @@ pub(super) fn ensure_objective_review_rung(
         "closing_tool": "objective_review",
         "actionability": "requires_explicit_independent_actor",
         "outstanding_gap": format!("objective_completion_gap:{reason}"),
-        "hint": "The bound Goal is waiting on the original-objective review. Have a distinct admitted Agent read the current delivered results itself and call objective_review with complete results, read evidence and a durable reason; then request completion again."
+        "hint": crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
     }));
 }
 
@@ -1530,8 +1532,9 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
         ContextSourceKind::Task,
         ContextRole::Instruction,
         format!(
-            "Completion was reopened because criterion user_intent has no semantic review. Runtime does not accept this review from the root or from any Task producer: a distinct admitted Agent must read the current delivered results in its own execution and then call the objective_review tool for criterion user_intent. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs, and cite delivered `artifact://` refs there (a `task:` reference is work, not a result: read_ref cannot replay one); (3) that Agent claims the Task and reads those artifact refs itself; (4) the Agent accepts the carrier with task_review (decision=accept, its own durable read receipts as evidence) — the runtime converts that accepted carrier review into the Objective's user_intent review, so the Agent does not call objective_review itself; (5) after the review is recorded, withdraw or release the review Task. The root calling objective_review itself is refused as unverified and does not count. {}",
-            crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE
+            "Completion was reopened because criterion user_intent has no semantic review. The root calling objective_review itself is refused as unverified and does not count. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs (the carrier's acceptance must carry the review carrier duty); (3) that Agent claims the Task and reads those artifact refs itself; (4) the Agent accepts the carrier with task_review and the runtime converts it into the Objective review; (5) after the review is recorded, withdraw or release the review Task. {} {}",
+            crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
+            crate::agentic::order_contract::objective_review_scope_discipline()
         ),
     );
     item.authority = ContextAuthority::System;
@@ -4902,12 +4905,28 @@ pub(super) fn agentic_turn_framing(
     }
 }
 
+/// C4: the claimant of an exploration review carrier is the reviewer itself.
+/// The root's `objective_review` rung (the root-side carrier route)
+/// is the one piece of background that contradicts the carrier duty it is
+/// executing (the runtime converts its accepted carrier review). Drop that rung
+/// from the leaf's read-only background; the root's own view keeps it.
+pub(super) fn strip_objective_review_rung_from_background(root_closure: &mut serde_json::Value) {
+    let Some(remaining) = root_closure
+        .get_mut("remaining")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    remaining.retain(|entry| entry["closing_tool"] != "objective_review");
+}
+
 /// Keep the complete Program view available to a delegated leaf while making
 /// ownership explicit. Root closure facts are useful context, but their
 /// `current`/`remaining` fields must never masquerade as the leaf's next action.
 pub(super) fn scope_turn_framing_for_role(
     mut framing: serde_json::Value,
     role: TurnExecutionRole,
+    bound_task_purpose: Option<harness_contract::agent_action::TaskPurpose>,
 ) -> serde_json::Value {
     if !role.is_delegated_leaf() {
         return framing;
@@ -4921,6 +4940,9 @@ pub(super) fn scope_turn_framing_for_role(
                 root_closure[key] = value;
             }
         }
+    }
+    if bound_task_purpose == Some(harness_contract::agent_action::TaskPurpose::Exploration) {
+        strip_objective_review_rung_from_background(&mut root_closure);
     }
     if root_closure.as_object().is_some_and(|object| !object.is_empty()) {
         framing["program_progress"] = serde_json::json!({
@@ -5541,13 +5563,14 @@ fn closure_view_preserves_goal_gap_without_count_derived_synthesis() {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
     assert!(
-        hint.contains("READ the delivered results itself in its own execution"),
-        "the rung must say the reviewer reads first: {hint}"
+        hint.contains(crate::agentic::order_contract::REVIEW_CARRIER_ROUTE),
+        "the rung must carry the single-source carrier route: {hint}"
     );
     assert!(
-        hint.contains("an earlier attempt of the same Agent does not count"),
-        "the rung must name whose read counts: {hint}"
+        hint.contains("read every cited result itself"),
+        "the rung must say the reviewer reads first: {hint}"
     );
+    assert!(hint.contains("task_review (decision=accept"), "{hint}");
 }
 
 #[test]
@@ -11131,7 +11154,7 @@ mod turn_framing_tests {
             },
             "budgets": {"rounds": 4}
         });
-        let scoped = scope_turn_framing_for_role(view, TurnExecutionRole::DelegatedLeaf);
+        let scoped = scope_turn_framing_for_role(view, TurnExecutionRole::DelegatedLeaf, None);
         assert!(scoped.get("closure").is_none());
         assert_eq!(
             scoped["program_progress"]["owner"],
@@ -11156,7 +11179,7 @@ mod turn_framing_tests {
         let view = serde_json::json!({
             "closure": {"current": "independent_review", "remaining": []}
         });
-        let scoped = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::RootTurn);
+        let scoped = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::RootTurn, None);
         assert_eq!(scoped, view);
     }
 }
@@ -11195,7 +11218,7 @@ mod objective_review_instruction_tests {
         assert!(item.content.contains("user_intent"));
         assert!(item
             .content
-            .contains(crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE));
+            .contains(&crate::agentic::order_contract::objective_review_scope_discipline()));
     }
 }
 
@@ -11243,11 +11266,35 @@ mod next_turn_contract_tests {
         let scoped = scope_turn_framing_for_role(serde_json::json!({
             "current":"register_delivery","remaining":[{"step":"artifact_commit"}],
             "exit_ready":false,"blocked":{"reason":"review"},"facts":{"required_teams":0}
-        }), TurnExecutionRole::DelegatedLeaf);
+        }), TurnExecutionRole::DelegatedLeaf, None);
         for key in ["current", "remaining", "exit_ready", "blocked"] {
             assert!(scoped.get(key).is_none());
         }
         assert_eq!(scoped["program_progress"]["root_closure"]["current"], "register_delivery");
+    }
+
+    #[test]
+    fn exploration_carrier_claimant_background_has_no_objective_review_rung() {
+        use harness_contract::agent_action::TaskPurpose;
+        let view = serde_json::json!({
+            "current":"independent_review",
+            "remaining":[
+                {"step":"objective_review","closing_tool":"objective_review","hint":"root route"},
+                {"step":"objective_complete_request","hint":"root only"}
+            ],
+            "exit_ready":false
+        });
+        let carrier = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::DelegatedLeaf, Some(TaskPurpose::Exploration));
+        let remaining = carrier["program_progress"]["root_closure"]["remaining"].as_array().unwrap();
+        assert!(remaining.iter().all(|entry| entry["closing_tool"] != "objective_review"), "{remaining:?}");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["step"], "objective_complete_request");
+
+        // A delivery Task leaf and the root keep the root's rung.
+        let worker = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::DelegatedLeaf, Some(TaskPurpose::Delivery));
+        assert!(worker["program_progress"]["root_closure"]["remaining"].as_array().unwrap().iter().any(|e| e["closing_tool"] == "objective_review"));
+        let root = scope_turn_framing_for_role(view, TurnExecutionRole::RootTurn, Some(TaskPurpose::Exploration));
+        assert_eq!(root["remaining"][0]["closing_tool"], "objective_review");
     }
 
     #[test]

@@ -307,10 +307,12 @@ pub fn render_tool_guidance(present: &std::collections::BTreeSet<String>) -> Str
             "- `read_file`: one bounded window; `complete=true` yields a verifiable EOF receipt. On truncation continue from `nextOffset` instead of re-reading whole files. content is line-rendered, not byte-exact: byteLength, sha256 and endsWithNewline describe the original file bytes.",
         );
     }
+    let objective_review_line = format!(
+        "- `objective_review`: records ONE open Objective criterion verdict with decision `satisfied`, `gap` or `blocked`. It is not a tool for the root or for a result producer: {}. The reviewer's own execution performs the reads with `read_ref` or `evidence_retrieve`; a retry by that same Agent counts, inviting a new one discards the reads it already made. When a completion gap lists `uncovered_result_refs`, those are exactly the refs no current review covers yet. A prose assertion or a re-submitted completion request satisfies nothing.",
+        crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
+    );
     if present.contains("objective_review") {
-        lines.push(
-            "- `objective_review`: settle ONE open Objective criterion with decision `satisfied`, `gap` or `blocked`. It is one of two routes that satisfy the original user-intent criterion: a reviewer Agent that holds an exploration carrier accepts that carrier with `task_review` (decision=accept, its own read receipts as evidence) and the runtime converts it into this review, so the carrier holder does not call `objective_review` itself; a prose assertion or a re-submitted completion request satisfies nothing. Call it under a Runtime-bound Agent identity that is distinct from the producer of every result it reviews: give the review to a reviewer Agent in an EXISTING Team (never a new Team) and let that same Agent read each delivered result with `read_ref` or `evidence_retrieve` before it submits one review whose `result_refs` cover the full current set, with the evidence refs those reads produced and a durable `reason_ref`. A retry by that same Agent counts; inviting a new one discards the reads it already made. When a completion gap lists `uncovered_result_refs`, those are exactly the refs no current review covers yet.",
-        );
+        lines.push(objective_review_line.as_str());
     }
     if present.contains("bash") {
         lines.push(
@@ -502,9 +504,11 @@ mod prompt_core_tests {
         use crate::agentic::order_contract;
         let primer = runtime_capability_primer().to_lowercase();
         let rules = [
-            order_contract::TASK_AUTHORING_DISCIPLINE,
-            order_contract::REVIEWER_SCOPE_DISCIPLINE,
-            order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE,
+            order_contract::TASK_AUTHORING_DISCIPLINE.to_string(),
+            order_contract::REVIEWER_SCOPE_DISCIPLINE.to_string(),
+            order_contract::objective_review_scope_discipline(),
+            order_contract::REVIEW_CARRIER_ROUTE.to_string(),
+            order_contract::REVIEW_CARRIER_DUTY.to_string(),
         ];
         for rule in rules {
             let lowered = rule.to_lowercase();

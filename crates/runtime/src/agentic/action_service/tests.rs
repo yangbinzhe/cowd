@@ -4898,7 +4898,7 @@ fn the_review_guidance_fires_on_the_prefixed_gap_the_runtime_actually_emits() {
     assert!(
         actions
             .iter()
-            .any(|action| action.contains("Use objective_review for the original criterion")),
+            .any(|action| action.contains(crate::agentic::order_contract::REVIEW_CARRIER_ROUTE)),
         "the review how-to must fire on the prefixed gap: {actions:?}"
     );
     assert!(

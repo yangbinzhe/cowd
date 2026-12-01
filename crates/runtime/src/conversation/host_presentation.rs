@@ -4282,31 +4282,23 @@ where
             // The scope discipline is shared with the Program receipt's
             // actionable guidance. Both sites read it from the order
             // contract so a rule change cannot land on one layer only.
-            let scope = crate::agentic::order_contract::OBJECTIVE_REVIEW_SCOPE_DISCIPLINE;
+            let route = crate::agentic::order_contract::REVIEW_CARRIER_ROUTE;
+            let scope = crate::agentic::order_contract::objective_review_scope_discipline();
             format!(
                 "Runtime returned this turn to work because the Objective is not complete yet: {gap}. \
                      The final answer you just wrote is not being delivered. This is an Objective-review \
-                     gap, not a Task-issue classification gap: {scope}. If every current Agent produced one of the delivered result artifacts, \
-                     give the Objective-review Task to a reviewer Agent inside the existing Team (do not create \
-                     another Team). Use the reviewer you already have: a retry by the same Agent after it reads \
+                     gap, not a Task-issue classification gap: {scope} {route} If every current Agent produced one of the delivered result artifacts, \
+                     the root's own review is refused: the reviewer must be a distinct admitted Agent. Use the reviewer you already have: a retry by the same Agent after it reads \
                      counts, while inviting a new one discards the reads it already made and starts over. Only \
-                     invite a different physical reviewer when Runtime explicitly requires one. The reviewer must \
-                     tools such as `read_ref` to inspect each current delivered result and its durable \
-                     evidence, then call `objective_review` under its Runtime-bound Agent identity for the \
-                     exact open criterion with decision `satisfied`, `gap` or `blocked`, current \
-                     `result_refs`, evidence refs produced by those reads, and a durable `reason_ref`. \
-                     For a satisfied verdict, include every result ref in the active completion request \
-                     in one review. When the gap text above lists `uncovered_result_refs`, those are the \
-                     delivered result refs no current review covers yet: read each one with \
-                     `evidence_retrieve`, then submit exactly one `objective_review` whose `result_refs` \
-                     cover that full set, and re-request completion citing the same set - do not add \
+                     invite a different physical reviewer when Runtime explicitly requires one. When the gap text above lists `uncovered_result_refs`, those are the \
+                     delivered result refs no current review covers yet: the carrier's result refs must \
+                     cover that full set, and you re-request completion citing the same set - do not add \
                      newly created review artifacts to the request. Do not resubmit completion or change accepted Tasks/results while \
                      this review is pending unless the reviewer identifies a concrete flaw; if a review \
                      attempt is rejected, follow its exact missing refs and `next_request` instructions \
                      and use a different physical reviewer when Runtime requires one. \
-                     A prior Task review or prose assertion alone does not satisfy the original \
-                     user-intent criterion. Complete any acceptance review required for the new Task. \
-                     After the Goal projection confirms the criterion is current and satisfied, present the \
+                     A prior Task review by the root or a prose assertion alone does not satisfy the original \
+                     user-intent criterion. After the Goal projection confirms the criterion is current and satisfied, present the \
                      final answer again."
             )
         } else {

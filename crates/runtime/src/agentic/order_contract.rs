@@ -17,7 +17,31 @@ pub const TASK_AUTHORING_DISCIPLINE: &str = "Acceptance criteria must restate th
 /// deliverables, never for self-invented standards.
 pub const REVIEWER_SCOPE_DISCIPLINE: &str = "For rework or challenge, quote the exact relevant original operator wording in operator_requirement; copy it from the Goal objective in state_inspect (or the frozen Program objective when no Goal exists). Explain the missing deliverable in reason. Scope discipline: the criteria operationalize the Task objective; rework is permitted only when the submission lacks a deliverable the objective itself requires. Never reject on self-invented standards - if the objective asks for one verifiable fact, do not demand API surveys, line-level hazard scans or structure write-ups; record such observations as notes or post-accept hints instead. Verify an action or state claim against actual durable Runtime receipts and state, not whether a narrative report contains command JSON. Never require simulated tool markup as proof of execution.";
 
-pub const OBJECTIVE_REVIEW_SCOPE_DISCIPLINE: &str = "Preserve accepted work and do not repeat Task reviews: an Objective review settles the open criterion only. The reviewer must be distinct from the Runtime-resolved producer of every result it reviews. Root-authored content is not self-reviewable. After registering the real result, use an existing Team for a reviewer when possible; if none exists, the model may explicitly choose a minimal Team solely as the current production reviewer admission container. Invite a distinct read-capable Agent and publish a review-only Task with purpose=exploration naming the current criterion and exact result refs; do not redo the file work or demand a new delivery report. That Agent must claim through its real execution, read the complete current results and required effect evidence, then accept the carrier with task_review (decision=accept, its own read receipts as evidence) - the runtime converts that accepted carrier review into the Objective review, so the reviewer does NOT call objective_review itself. Keep the same reviewer for a retriable read/review step; after its action settles, retire the exploration execution through its existing lifecycle. This is an available route, never an automatic Team, claim, review or acceptance.";
+/// Route for the ROOT (and any other non-reviewer): the Objective review is
+/// never a tool call of its own. This is the single source for every root-side
+/// rejection, hint and repair route; sites reference it instead of re-wording it.
+pub const REVIEW_CARRIER_ROUTE: &str = "Objective review route: objective_review cannot be called by the root or by any Task producer. Publish or extend ONE review carrier Task (task_publish with purpose=exploration) whose acceptance assigns the review carrier duty to its claimant, cite the actual current result refs (artifact://; a task: reference is work, not a result), and let a distinct admitted member claim it, read every cited result itself and accept the carrier with task_review (decision=accept, its own read receipts as evidence); the runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task does not close this gap and a new delivery report does not satisfy the Objective.";
+
+/// Duty for the REVIEWER that claimed an exploration review carrier. This is
+/// the only instruction channel that reaches the reviewer (its Task packet's
+/// acceptance); the runtime converts its accepted carrier review into the
+/// Objective review, so the reviewer never calls objective_review itself.
+pub const REVIEW_CARRIER_DUTY: &str = "Runtime review duty (this Task is the Objective's review carrier): read the cited results yourself, then call task_review with decision=accept, this Task's ref, and your own tool:// read receipts as evidence. The runtime converts that accepted carrier review into the Objective's user_intent review with the proof your own execution produced, objective_review is never yours to invoke (it is refused for the result producer and for the root). Do not produce a new delivery report.";
+
+/// Root-side scope discipline for the Objective review. Composed from the two
+/// carrier constants so the route and the reviewer duty cannot be re-worded here.
+pub fn objective_review_scope_discipline() -> String {
+    format!(
+        "Preserve accepted work and do not repeat Task reviews: an Objective review settles the open criterion only. \
+         The reviewer must be distinct from the Runtime-resolved producer of every result it reviews. \
+         Root-authored content is not self-reviewable. After registering the real result, use an existing Team for a reviewer when possible; \
+         if none exists, the model may explicitly choose a minimal Team solely as the current production reviewer admission container. \
+         Invite a distinct read-capable Agent and publish a review-only Task with purpose=exploration naming the current criterion and exact result refs; \
+         do not redo the file work or demand a new delivery report. The carrier's acceptance carries this duty: {REVIEW_CARRIER_DUTY} \
+         Keep the same reviewer for a retriable read/review step; after its action settles, retire the exploration execution through its existing lifecycle. \
+         This is an available route, never an automatic Team, claim, review or acceptance. {REVIEW_CARRIER_ROUTE}"
+    )
+}
 
 pub const TASK_REPORT_SUBMISSION_CONTRACT: &str = "For an ordinary Task report, prefer task_submit.deliverable with non-empty normal response Text or the latest saved report from this same Task, Agent, claim and attempt, and leave artifact_refs empty. It is valid to write normal report Text before a subsequent submit call; Text alone is not Task completion. artifact_refs is only for your own deliverables bound to this Task and active claim; non-empty artifact_refs overrides deliverable. Peer-produced dependency artifacts are supporting evidence, not your new deliverable: read their retained content and cite the returned tool:// receipts or artifact:// content selectors in evidence_refs. Cite real tool:// or artifact:// observations, never action receipt: IDs. Use artifact_commit for existing file or multipart artifacts. Explicit current_message_block:<index> selects only a Text block of the current response; out-of-range and empty blocks stay rejected. Never submit hidden reasoning or unrelated content.";
 

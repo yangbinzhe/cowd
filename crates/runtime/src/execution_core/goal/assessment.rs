@@ -979,7 +979,10 @@ fn render_completion_view(
                  completion until this clears."
             )
         } else {
-            "The Goal verifier records a completion gap, so the Objective is not closable yet. Close this gap first; do not re-request completion until it clears. Close it by having an Agent READ the delivered results itself in its own execution and then call objective_review: a read by another Agent, by the root, or by an earlier attempt of the same Agent does not count, and submitting the review before those reads only burns the retry budget. Read the delivered `artifact://` refs: a `task:` reference names work, not a result, and read_ref cannot replay one.".to_string()
+            format!(
+                "The Goal verifier records a completion gap, so the Objective is not closable yet. Close this gap first; do not re-request completion until it clears. {} Reads by the root or by an earlier attempt of another Agent do not count; a read by the reviewer's own current execution does.",
+                crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
+            )
         };
         let needs_independent_actor = kind.closing_tool() == "objective_review";
         let optional_route = needs_independent_actor.then(|| serde_json::json!({
@@ -987,7 +990,7 @@ fn render_completion_view(
             "team_observation":if program.teams.is_empty() {"absent"} else {"present_admission_unverified"},
             "strategy":"Use a suitable existing Team or explicitly choose a minimal reviewer-only Team, subject to user constraints and authorization. Minimum zero Teams is not a prohibition. This is an optional execution carrier, not a new business deliverable.",
             "admission":"If chosen and authorized, team_create only when needed; agent_invite a distinct read-capable Agent; task_publish(purpose=exploration) with the original criterion and actual current registered result refs. Existing membership alone does not prove reviewer eligibility.",
-            "review":"The distinct admitted Agent must really claim the Task and read the current result refs in its own execution, then objective_review with complete current results, read evidence and durable reason.",
+            "review":crate::agentic::order_contract::REVIEW_CARRIER_DUTY,
             "retirement":"After recorded control work, explicitly task_withdraw with truthful reason_ref/evidence_refs, or task_release if work remains. Retired is not Accepted; do not delete the Task or create a redundant report.",
             "completion":"Independent review does not complete the Goal. Preserve original criterion, manifest and real Goal verifier/CAS; objective_complete_request remains governed.",
             "execution":"optional_explicit_authorized_calls_only",

@@ -1652,7 +1652,7 @@ impl ReviewedTurn {
         }), None).await;
         root.tool("recovery-review-control", "task_publish", json!({
             "team_ref":review_team,"title":"Independent criterion verification",
-            "objective":"Claim, independently read the accepted report and physical file, then objective_review user_intent",
+            "objective":"Claim, independently read the accepted report and physical file, then accept this carrier with task_review (decision=accept, your own read receipts as evidence)",
             "acceptance":"Record the actual independent criterion verdict without creating another deliverable",
             "required_capabilities":["read"],"purpose":"exploration","depends_on":[task_ref],
         }), None).await;

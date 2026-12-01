@@ -1805,6 +1805,7 @@ where
                     state.started_at.elapsed().as_millis(),
                 ),
                 state.execution_role,
+                leaf_bound_task_purpose(self.services.as_ref(), ticket, state.execution_role),
             );
             let forced_terminal_presentation_ready = forced_terminal_presentation_allowed(
                 &turn_framing,
@@ -2551,8 +2552,10 @@ where
                                 crate::ContextSourceKind::Task,
                                 crate::ContextRole::Instruction,
                                 format!(
-                                    "Runtime review carrier required: the Objective waits on the original-intent review ({}). Publish ONE Task with purpose=exploration whose acceptance tells the reviewer to read every cited artifact itself and then ACCEPT the carrier with task_review (decision=accept, its own read receipts as evidence). The runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task is refused in this state, and a new delivery report does not satisfy the Objective.",
-                                    wait.reason
+                                    "Runtime review carrier required: the Objective waits on the original-intent review ({}). {} The carrier's acceptance must end with this reviewer duty: \"{}\" A delivery Task is refused in this state.",
+                                    wait.reason,
+                                    crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
+                                    crate::agentic::order_contract::REVIEW_CARRIER_DUTY
                                 ),
                             );
                             item.authority = crate::ContextAuthority::System;
@@ -3577,8 +3580,10 @@ where
                                 ContextSourceKind::Task,
                                 ContextRole::Instruction,
                                 format!(
-                                    "Runtime review gate: your answer ends the turn, but the Objective is still waiting on the original-intent review ({}). Do not finish. Call ONE task_publish with purpose=exploration whose acceptance tells the reviewer to read every cited artifact itself and then accept the carrier with task_review (its own read receipts as evidence); the runtime converts that accepted carrier review into the Objective's user_intent review. A delivery Task is frozen and a new delivery report does not satisfy the Objective.",
-                                    wait_reason
+                                    "Runtime review gate: your answer ends the turn, but the Objective is still waiting on the original-intent review ({}). Do not finish. {} The carrier's acceptance must end with this reviewer duty: \"{}\" A delivery Task is frozen in this state.",
+                                    wait_reason,
+                                    crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
+                                    crate::agentic::order_contract::REVIEW_CARRIER_DUTY
                                 ),
                             );
                             item.authority = ContextAuthority::System;
@@ -3906,6 +3911,7 @@ where
                                     state.started_at.elapsed().as_millis(),
                                 ),
                                 state.execution_role,
+                                leaf_bound_task_purpose(self.services.as_ref(), ticket, state.execution_role),
                             );
                             let mut goal_state = ContextItem::new(
                                 format!("goal-state:{}", ticket.node_id),
@@ -8006,8 +8012,9 @@ impl DelegatedAgenticProtocolState {
                 self.program_id
             ),
             _ if self.purpose == harness_contract::agent_action::TaskPurpose::Exploration => format!(
-                "Runtime collaboration protocol: exploration Task `{}` is still {:?}. {} Program `{}`.{}",
+                "Runtime collaboration protocol: exploration Task `{}` is still {:?}. {} {} Program `{}`.{}",
                 self.task_id, self.status, crate::agentic::order_contract::EXPLORATION_CLOSEOUT_CONTRACT,
+                crate::agentic::order_contract::REVIEW_CARRIER_DUTY,
                 self.program_id, rework_note,
             ),
             _ if self.artifact_refs.is_empty() => format!(
@@ -8095,6 +8102,22 @@ pub(super) fn pending_delegated_action_is_ready(
         && has_successful_tool_evidence
         && !required_effects_pending
         && protocol.is_some_and(|protocol| !protocol.is_terminal())
+}
+
+/// Typed purpose of the bound Task for a delegated leaf, `None` for the root
+/// or for a leaf without a bound Agent-first Task. Used only to shape context.
+pub(super) fn leaf_bound_task_purpose(
+    services: &crate::RuntimeServices,
+    ticket: &NodeExecutionTicket,
+    role: TurnExecutionRole,
+) -> Option<harness_contract::agent_action::TaskPurpose> {
+    if !matches!(role, TurnExecutionRole::DelegatedLeaf) {
+        return None;
+    }
+    delegated_agentic_protocol_state(services, ticket)
+        .ok()
+        .flatten()
+        .map(|protocol| protocol.purpose)
 }
 
 pub(super) fn delegated_agentic_protocol_state(
@@ -12318,6 +12341,7 @@ where
                 state.started_at.elapsed().as_millis(),
             ),
             state.execution_role,
+            leaf_bound_task_purpose(services.as_ref(), ticket, state.execution_role),
         );
         let batch_forced_terminal_ready = forced_terminal_presentation_allowed(
             &batch_terminal_framing,
