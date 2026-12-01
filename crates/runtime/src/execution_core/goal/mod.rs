@@ -2508,7 +2508,13 @@ impl GoalStore {
             // binding) from inventing an obligation they cannot satisfy.
             return Ok((GoalWriteDisposition::Pending, cut));
         };
-        if binding.root_execution_id != ticket.graph_id || ticket.attempt == 0 {
+        if binding.root_execution_id != ticket.graph_id {
+            if task_focus.is_some() {
+                return Ok((GoalWriteDisposition::Pending, cut));
+            }
+            return Err("write recovery Graph binding mismatch".into());
+        }
+        if ticket.attempt == 0 {
             return Err("write recovery Graph binding mismatch".into());
         }
         let satisfied = if let Some((scopes, evidence, unscoped)) = task_focus {
@@ -4121,6 +4127,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_delegated_leaf_does_not_borrow_the_root_write_recovery_binding() {
+        let (_, goals, source, mut ticket) = current_write_goal_fixture();
+        let workspace = tempfile::tempdir().unwrap();
+        let resolver =
+            crate::path_identity::WorkspacePathIdentityResolver::discover(workspace.path())
+                .unwrap();
+        ticket.graph_id = "child-graph".into();
+        let (disposition, _) = goals
+            .assess_write_checkpoint(
+                &source, &ticket, &resolver, GoalWriteCheckpoint::FinalAnswer,
+                Some((&[], &[], false)), &[],
+            )
+            .expect("a delegated leaf keeps its write checkpoint pending");
+        assert!(matches!(disposition, GoalWriteDisposition::Pending));
+        let error = goals
+            .assess_write_checkpoint(
+                &source, &ticket, &resolver, GoalWriteCheckpoint::FinalAnswer, None, &[],
+            )
+            .expect_err("a non-leaf cannot borrow the root binding");
+        assert!(error.contains("write recovery Graph binding mismatch"), "{error}");
+    }
     #[test]
     fn goal_owns_write_checkpoint_effect_budget_and_exhaustion_without_host_verdicts() {
         let (_, goals, source, ticket) = current_write_goal_fixture();
