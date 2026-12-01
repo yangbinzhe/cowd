@@ -685,13 +685,13 @@ pub(crate) fn resume_review_carrier_hold(
         };
     }
     let cause = if carrier.claimed {
-        "it was claimed but the review did not complete".to_string()
+        "after it was claimed the review did not complete".to_string()
     } else {
-        "it was never claimed by a distinct independent member (eligible_members=0)".to_string()
+        "after re-admitting the Program's unfinished work no independent reviewer was attached and the carrier was never claimed by a distinct independent member (eligible_members=0)".to_string()
     };
     ResumeReviewCarrierHold::Partial {
         reason: format!(
-            "resumed Objective closed as a partial terminal: review carrier `{}` (status {:?}) stayed outstanding for {}s and {}. The Program, accepted work and waiting Goal were preserved; provide an eligible independent reviewer or replan with new constraints to continue.",
+            "resumed Objective closed as a partial terminal: review carrier `{}` (status {:?}) stayed outstanding for {}s; {}. The Program, accepted work and waiting Goal were preserved; provide an eligible independent reviewer or replan with new constraints to continue.",
             carrier.task_id,
             carrier.status,
             waited_ms / 1_000,
@@ -2686,6 +2686,28 @@ where
                 )
                 .map_err(RuntimeError::new)?;
         }
+        // Resume = reuse the durable identity and rebuild the volatile execution
+        // layer. The previous turn's in-process executions died with it, so every
+        // unconcluded Task is re-admitted through the existing Program recovery
+        // dispatcher before the settle loop starts waiting; a review carrier no
+        // member can take gets one invited distinct reviewer.
+        if let Some(binding) = resume_binding.as_ref() {
+            match services.readmit_resumed_program(&binding.program_id).await {
+                Ok(report) => tracing::info!(
+                    program = %binding.program_id,
+                    attempted = report.attempted_tasks,
+                    dispatched = report.dispatched,
+                    invited = report.invited_reviewers,
+                    uncovered = ?report.still_uncovered,
+                    "resume re-admitted the Program's unfinished work"
+                ),
+                Err(error) => tracing::warn!(
+                    program = %binding.program_id,
+                    %error,
+                    "resume re-admission failed; the hold gate remains the bound"
+                ),
+            }
+        }
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
             eprintln!("r622_toolbatch phase=drive_begin");
@@ -3694,7 +3716,7 @@ where
                 resumed_binding.as_ref().map(|binding| {
                     if resume_wait_open {
                         format!(
-                            "Resumed Objective ended without a terminal: the inherited wait was not cleared on the resumed Turn. Preserved binding: program={} objective={} turn={} (from turn {}).",
+                            "Resumed Objective ended without a terminal: after re-admitting the Program's unfinished work no independent reviewer attached to the review carrier and the inherited wait was not cleared on the resumed Turn. Preserved binding: program={} objective={} turn={} (from turn {}).",
                             binding.program_id,
                             binding.objective_id,
                             binding.turn_id,
@@ -11781,7 +11803,7 @@ mod resume_objective_adoption_tests {
         let claimed = carrier(crate::AgenticTaskStatus::Claimed, true);
         match resume_review_carrier_hold(true, Some(&claimed), 180_000, 180_000) {
             ResumeReviewCarrierHold::Partial { reason } => {
-                assert!(reason.contains("claimed but the review did not complete"), "{reason}");
+                assert!(reason.contains("the review did not complete"), "{reason}");
             }
             other => panic!("a claimed carrier past the window must close, got {other:?}"),
         }
