@@ -28,6 +28,98 @@ pub const REVIEW_CARRIER_ROUTE: &str = "Objective review route: objective_review
 /// Objective review, so the reviewer never calls objective_review itself.
 pub const REVIEW_CARRIER_DUTY: &str = "Runtime review duty (this Task is the Objective's review carrier): read the cited results yourself, then call task_review with decision=accept, this Task's ref, and your own tool:// read receipts as evidence. The runtime converts that accepted carrier review into the Objective's user_intent review with the proof your own execution produced, objective_review is never yours to invoke (it is refused for the result producer and for the root). Do not produce a new delivery report.";
 
+/// How a review carrier is closed - one source for the root route, the Goal gap
+/// route and the Task packet. The carrier's own accept closes it. An accepted
+/// Task is already closed, so a later task_withdraw or task_release is refused
+/// (task_not_withdrawable / task_not_claimed): no instruction may ask for one.
+/// Three routes used to end with "withdraw or release the review Task".
+macro_rules! carrier_closeout_text {
+    () => {
+        "The carrier closes itself: once its claimant accepts it with task_review, no task_withdraw or task_release is needed or possible (an Accepted Task is already closed; a later withdraw or release is refused as task_not_withdrawable / task_not_claimed)."
+    };
+}
+pub const REVIEW_CARRIER_CLOSEOUT: &str = carrier_closeout_text!();
+
+/// How a review carrier relates to task_submit - one source for the submit
+/// refusal (review_carrier_is_review_only) and the exploration closeout
+/// contract. Only the carrier is review-only; any other exploration Task is
+/// ordinary work and submits the deliverable its objective requires.
+macro_rules! carrier_submission_text {
+    () => {
+        "A review carrier is review-only: never submit it as work and never produce a delivery report for it - its claimant accepts it with task_review straight from Claimed. Any other exploration Task is ordinary work: if its objective requires a deliverable, submit that deliverable normally."
+    };
+}
+pub(crate) const REVIEW_CARRIER_SUBMISSION_RULE: &str = carrier_submission_text!();
+
+/// X3: whether a task_submit must be refused as review-only, and with which
+/// message. Only a true carrier (`is_review_carrier`) is refused; an
+/// exploration Task that is not the carrier submits normally, exactly as
+/// EXPLORATION_CLOSEOUT_CONTRACT (built from the same two texts) says. The
+/// old guard refused every exploration Task while the Goal waited, so a
+/// deliverable-bearing exploration Task could never be submitted.
+pub(crate) fn review_carrier_submit_refusal(
+    task: Option<&crate::AgenticTaskProjection>,
+    goal_waiting_reason: Option<&str>,
+) -> Option<String> {
+    task.filter(|task| is_review_carrier(task, goal_waiting_reason))?;
+    Some(format!(
+        "this Task is the Objective's review carrier. {REVIEW_CARRIER_SUBMISSION_RULE} {REVIEW_CARRIER_DUTY}"
+    ))
+}
+
+/// The single refusal message of `review_pending_results_frozen`. Two apply
+/// paths carried two wordings and two predicates; both now call one guard
+/// (`AgentActionService::review_pending_results_frozen`) and this text.
+pub(crate) fn review_pending_results_frozen_message() -> String {
+    format!(
+        "The Objective is waiting on the original-intent review ({ORIGINAL_INTENT_REVIEW_REQUIRED}). Do not commit more results or publish more delivery Tasks: each new result moves the coverage target the reviewer must reach. {REVIEW_CARRIER_ROUTE} Then request completion again."
+    )
+}
+
+/// Wait-reason marker: the Goal waits on the independent review of the
+/// operator's original intent. The marker is the only thing every layer
+/// matches on; the reason string may be bare or carry the
+/// `objective_completion_gap:` prefix a reopen renders.
+pub(crate) const ORIGINAL_INTENT_REVIEW_REQUIRED: &str = "original_intent_review_required";
+
+/// Wait-reason marker: the Goal waits on the review of one open criterion.
+pub(crate) const CRITERION_REVIEW_REQUIRED: &str = "criterion_review_required";
+
+/// The prefix a reopen puts in front of a Goal wait reason when it renders the
+/// gap into a completion view.
+pub(crate) const COMPLETION_GAP_PREFIX: &str = "objective_completion_gap:";
+
+/// Whether a Goal wait reason (bare or completion-gap prefixed) waits on the
+/// original-intent review. The single `contains` site for that marker.
+pub(crate) fn goal_waits_on_original_intent_review(reason: &str) -> bool {
+    reason.contains(ORIGINAL_INTENT_REVIEW_REQUIRED)
+}
+
+/// Whether a Goal wait reason waits on any independent review.
+pub(crate) fn goal_waits_on_review(reason: &str) -> bool {
+    reason.contains(ORIGINAL_INTENT_REVIEW_REQUIRED) || reason.contains(CRITERION_REVIEW_REQUIRED)
+}
+
+/// A typed purpose=exploration Task. This is only the carrier's precondition,
+/// never the carrier test: a pure control-plane Task is exploration too.
+pub(crate) fn is_exploration_task(task: &crate::AgenticTaskProjection) -> bool {
+    task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+}
+
+/// The one runtime definition of a review carrier: a typed exploration Task
+/// published while the Goal waits on the original-intent review. Every layer
+/// that grants, refuses or instructs on "the carrier" asks this function, so
+/// an exploration Task that is not the carrier never receives the carrier's
+/// duty, review-only submit refusal or self-review exception.
+pub(crate) fn is_review_carrier(
+    task: &crate::AgenticTaskProjection,
+    goal_waiting_reason: Option<&str>,
+) -> bool {
+    is_exploration_task(task)
+        && goal_waiting_reason.is_some_and(|reason| goal_waits_on_original_intent_review(reason))
+}
+
+
 /// Root-side scope discipline for the Objective review. Composed from the two
 /// carrier constants so the route and the reviewer duty cannot be re-worded here.
 pub fn objective_review_scope_discipline() -> String {
@@ -38,7 +130,7 @@ pub fn objective_review_scope_discipline() -> String {
          if none exists, the model may explicitly choose a minimal Team solely as the current production reviewer admission container. \
          Invite a distinct read-capable Agent and publish a review-only Task with purpose=exploration naming the current criterion and exact result refs; \
          do not redo the file work or demand a new delivery report. The carrier's acceptance carries this duty: {REVIEW_CARRIER_DUTY} \
-         Keep the same reviewer for a retriable read/review step; after its action settles, retire the exploration execution through its existing lifecycle. \
+         Keep the same reviewer for a retriable read/review step. {REVIEW_CARRIER_CLOSEOUT} \
          This is an available route, never an automatic Team, claim, review or acceptance. {REVIEW_CARRIER_ROUTE}"
     )
 }
@@ -47,7 +139,7 @@ pub const TASK_REPORT_SUBMISSION_CONTRACT: &str = "For an ordinary Task report, 
 
 pub(crate) const ARTIFACT_CONTENT_REF_CONTRACT: &str = "Select an existing deliverable body with artifact_commit.content_ref. message://current requires non-empty normal Text in this same model response. current_message_block:<zero-based-index> must select a real non-empty Text block in this response; no Text or an out-of-range block stays unresolved and rejected. For a file, read its exact bytes/hash, discover artifact_publish with tool_search if it is deferred, and use its native schema with source=file, path, sha256 and media_type. Copy the returned immutable content_ref into artifact_commit; a file hash is not an artifact selector and must never be prefixed with artifact://. A stored Session Text block may be published using source=message_block and its actual message_id, block_index and block digest. Root artifact_commit opens the existing bound Program without creating a Team or a Task. A file path is not an implicit file read. Never select tool parameters or hidden reasoning as the body. This selection does not require creating a Task report or any deliverable the operator did not request.";
 
-pub const EXPLORATION_CLOSEOUT_CONTRACT: &str = "This Task has typed purpose=exploration. Follow its actual objective and acceptance, not a mandatory report workflow. Execute any required control action through the authorized real tool and inspect its durable result; final prose is not an action. A pure objective_review or control Task need not create an additional report artifact. Once its control work is recorded, explicitly retire your own Task through authorized task_withdraw with a truthful reason_ref and real evidence_refs, or task_release when work must remain available. Withdrawal/release is not acceptance and never satisfies an unmet user obligation. If the actual objective requires a deliverable, submit that deliverable normally. Do not create a report or publish a redundant topic message just to restate an already current objective review: new work evidence changes the reviewed manifest. Preserve unresolved work and stop honestly if authorization or evidence is missing.";
+pub const EXPLORATION_CLOSEOUT_CONTRACT: &str = concat!("This Task has typed purpose=exploration. Follow its actual objective and acceptance, not a mandatory report workflow. Execute any required control action through the authorized real tool and inspect its durable result; final prose is not an action. A control Task need not create an additional report artifact. ", carrier_submission_text!(), " ", carrier_closeout_text!(), " A control Task that has not been accepted is retired explicitly through authorized task_withdraw with a truthful reason_ref and real evidence_refs, or task_release when work must remain available. Withdrawal/release is not acceptance and never satisfies an unmet user obligation. If the actual objective requires a deliverable, submit that deliverable normally. Do not create a report or publish a redundant topic message just to restate an already current objective review: new work evidence changes the reviewed manifest. Preserve unresolved work and stop honestly if authorization or evidence is missing.");
 
 pub(crate) fn worker_terminal_action_ids(
     mode: &str,
@@ -82,3 +174,7 @@ pub(crate) fn worker_closeout_action_ids(
 #[cfg(test)]
 #[path = "order_contract/own823c_tests.rs"]
 mod own823c_tests;
+
+#[cfg(test)]
+#[path = "order_contract/tierb_tests.rs"]
+mod tierb_tests;

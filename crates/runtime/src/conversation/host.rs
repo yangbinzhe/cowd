@@ -561,19 +561,53 @@ pub(crate) struct ResumeActionEnforcement {
 /// is true only when this execution is the admitted reviewer of that carrier.
 /// A root resume therefore publishes/extends the carrier; a reviewer resume
 /// reads the cited results and accepts it.
+/// Tools of the carrier route a resumed root may call, derived from the
+/// intent (publish or extend ONE carrier, invite the distinct reviewer that
+/// can claim it) plus whatever the Program needs before `task_publish` can be
+/// accepted. A forced single tool that authorization is certain to refuse
+/// leaves the resumed Turn no legal move (X1/X2: `agent_invite` was missing
+/// from the allowlist, and a structurally exhausted Program or a retired Team
+/// refuses every publish, so three re-issues ended in a partial terminal).
+pub(crate) fn resume_review_carrier_allowlist(
+    program: Option<&crate::AgenticProgramProjection>,
+) -> (Vec<&'static str>, Option<String>) {
+    use harness_contract::agent_action::*;
+    let mut allowlist = vec![TASK_PUBLISH_TOOL_ID, AGENT_INVITE_TOOL_ID];
+    let mut blocked = None;
+    if let Some(program) = program {
+        if let Some(blocked) = crate::agentic::structural_execution_exhausted(program) {
+            allowlist.push(TASK_WITHDRAW_TOOL_ID);
+            return (
+                allowlist,
+                Some(format!(
+                    "task_publish is refused while these Tasks stay structurally blocked: {blocked}. Withdraw the blocked Task(s) with a truthful reason first, then publish the carrier."
+                )),
+            );
+        }
+        if !program
+            .teams
+            .values()
+            .any(|team| team.lifecycle == crate::AgenticTeamLifecycle::Active)
+        {
+            allowlist.push(TEAM_CREATE_TOOL_ID);
+            blocked = Some(
+                "no active Team accepts work: team_create the minimal reviewer-only Team, agent_invite a distinct read-capable Agent, then publish the carrier."
+                    .to_string(),
+            );
+        }
+    }
+    (allowlist, blocked)
+}
+
 pub(crate) fn resume_action_enforcement(
     waiting: Option<&harness_contract::goal::WaitDescriptor>,
     carrier_exists: bool,
     actor_is_reviewer: bool,
     program_owes_only_exit: bool,
+    program: Option<&crate::AgenticProgramProjection>,
 ) -> Option<ResumeActionEnforcement> {
-    use harness_contract::agent_action::{
-        OBJECTIVE_COMPLETE_REQUEST_TOOL_ID, TASK_PUBLISH_TOOL_ID, TASK_REVIEW_TOOL_ID,
-    };
-    let review_wait = waiting.filter(|wait| {
-        wait.reason.contains("original_intent_review_required")
-            || wait.reason.contains("criterion_review_required")
-    });
+    use harness_contract::agent_action::{OBJECTIVE_COMPLETE_REQUEST_TOOL_ID, TASK_REVIEW_TOOL_ID};
+    let review_wait = waiting.filter(|wait| crate::agentic::order_contract::goal_waits_on_review(&wait.reason));
     if let Some(wait) = review_wait {
         if carrier_exists && actor_is_reviewer {
             return Some(ResumeActionEnforcement {
@@ -585,11 +619,12 @@ pub(crate) fn resume_action_enforcement(
                 ),
             });
         }
+        let (allowlist, publish_blocked) = resume_review_carrier_allowlist(program);
         return Some(ResumeActionEnforcement {
             code: "resume-action-review-carrier",
-            allowlist: vec![TASK_PUBLISH_TOOL_ID],
+            allowlist,
             instruction: format!(
-                "Runtime resume gate: the Objective still waits on the independent review ({}). {} {} The carrier's acceptance must end with this reviewer duty: \"{}\" A delivery Task is frozen and a new delivery report does not satisfy the Objective.",
+                "Runtime resume gate: the Objective still waits on the independent review ({}). {} {} The carrier's acceptance must end with this reviewer duty: \"{}\" A delivery Task is frozen and a new delivery report does not satisfy the Objective.{}",
                 wait.reason,
                 crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
                 if carrier_exists {
@@ -598,6 +633,9 @@ pub(crate) fn resume_action_enforcement(
                     "No review carrier exists yet."
                 },
                 crate::agentic::order_contract::REVIEW_CARRIER_DUTY,
+                publish_blocked
+                    .map(|note| format!(" Before publishing: {note}"))
+                    .unwrap_or_default(),
             ),
         });
     }
@@ -1440,6 +1478,149 @@ pub(super) fn collaboration_tasks_are_concluded<'a>(
     saw_accepted
 }
 
+/// Why the exit gate has not fired for a Program that is not concluded.
+///
+/// run130 spent 65+ minutes with three of four Tasks Accepted and the root
+/// never issuing `objective_complete_request`. The exit gate was correct - the
+/// fourth Task, the exploration carrier, never left `Claimed`/`Submitted`/
+/// `Rework` - but nothing durable said so: the only trace was a stream of
+/// `agentic.program_wait_disposition wait` events with no owner and no
+/// reason, and the question could only be answered by forensic psql. Name the
+/// blocker here, per Task, so the next reader sees it in one query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(super) struct ExitBlocker {
+    pub task_id: String,
+    pub status: &'static str,
+    pub live_attempt: bool,
+    pub live_lease: bool,
+    pub failed_attempts: u8,
+    pub failed_review_attempts: u8,
+}
+
+/// The Tasks that keep `collaboration_tasks_are_concluded` false, with the
+/// facts a reader needs to tell live work (an attempt or a lease) from a
+/// stranded Task. Pure over the projection; the caller supplies `now_ms` so
+/// the test is deterministic.
+pub(super) fn exit_blockers(
+    program: &crate::AgenticProgramProjection,
+    now_ms: u64,
+) -> Vec<ExitBlocker> {
+    let concluded = collaboration_tasks_are_concluded(
+        program.tasks.values().map(|task| (task.terminal_note.is_some(), &task.status)),
+    );
+    if concluded {
+        return Vec::new();
+    }
+    let mut blockers: Vec<ExitBlocker> = program
+        .tasks
+        .values()
+        .filter(|task| {
+            !matches!(
+                task.status,
+                crate::AgenticTaskStatus::Accepted
+                    | crate::AgenticTaskStatus::Withdrawn
+                    | crate::AgenticTaskStatus::Superseded
+            ) && !(task.status == crate::AgenticTaskStatus::Blocked && task.terminal_note.is_some())
+        })
+        .map(|task| ExitBlocker {
+            task_id: task.task_id.clone(),
+            status: agentic_task_status_name(&task.status),
+            live_attempt: !task.active_attempts.is_empty(),
+            live_lease: task.lease_expires_at_ms.is_some_and(|until| until > now_ms),
+            failed_attempts: task.failed_attempts,
+            failed_review_attempts: task.failed_review_attempts,
+        })
+        .collect();
+    blockers.sort_by(|left, right| left.task_id.cmp(&right.task_id));
+    blockers
+}
+
+fn agentic_task_status_name(status: &crate::AgenticTaskStatus) -> &'static str {
+    match status {
+        crate::AgenticTaskStatus::Published => "Published",
+        crate::AgenticTaskStatus::Claimed => "Claimed",
+        crate::AgenticTaskStatus::Submitted => "Submitted",
+        crate::AgenticTaskStatus::Accepted => "Accepted",
+        crate::AgenticTaskStatus::Rework => "Rework",
+        crate::AgenticTaskStatus::Blocked => "Blocked",
+        crate::AgenticTaskStatus::Withdrawn => "Withdrawn",
+        crate::AgenticTaskStatus::Superseded => "Superseded",
+        crate::AgenticTaskStatus::CancelRequested => "CancelRequested",
+    }
+}
+
+/// One durable line per Program revision naming the Tasks that hold the exit
+/// gate shut. Relation-scoped like the completion-drive records, so it can
+/// never re-arm the Program lane, and idempotent per (revision, blocker set),
+/// so the once-per-second settle tick cannot bury it.
+fn record_exit_blockers(
+    services: &crate::RuntimeServices,
+    graph_id: &str,
+    program_revision: u64,
+    blockers: &[ExitBlocker],
+    active_child_graphs: usize,
+) {
+    if blockers.is_empty() {
+        return;
+    }
+    let store = services.event_store();
+    let stream_id = format!("agentic-exit-blockers:{graph_id}");
+    let key = format!(
+        "exit-blocked:{program_revision}:{:x}",
+        Sha256::digest(
+            blockers
+                .iter()
+                .map(|blocker| {
+                    format!(
+                        "{}={}a{}l{}f{}r{};",
+                        blocker.task_id, blocker.status, u8::from(blocker.live_attempt),
+                        u8::from(blocker.live_lease), blocker.failed_attempts, blocker.failed_review_attempts,
+                    )
+                })
+                .collect::<String>()
+                .as_bytes(),
+        )
+    );
+    if store
+        .event_by_idempotency_key(&stream_id, &key)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return;
+    }
+    let expected = store.stream_revision(&stream_id).unwrap_or_default();
+    let payload = serde_json::json!({
+        "graph_id": graph_id,
+        "program_revision": program_revision,
+        "active_child_graphs": active_child_graphs,
+        "blockers": blockers,
+        "note": "the exit gate has not fired because these Tasks are not concluded; a blocker with live_attempt=false and live_lease=false has no worker and nothing durable re-dispatches it, so the wait it causes is not live work",
+    });
+    let request = crate::AppendTransactionRequest {
+        transaction_id: format!("agentic-exit-blockers:{graph_id}:{key}"),
+        expected_streams: vec![crate::ExpectedStreamRevision {
+            stream_id: stream_id.clone(),
+            expected_revision: expected,
+        }],
+        events: vec![crate::RuntimeTransactionEventInput {
+            event: crate::RuntimeEventInput {
+                stream_id,
+                scope: crate::RuntimeEventScope::Relation,
+                kind: "agentic.exit_gate.blocked".to_string(),
+                status: Some("blocked".to_string()),
+                actor: Some("runtime.completion_drive".to_string()),
+                refs: Vec::new(),
+                payload,
+            },
+            idempotency_key: Some(key),
+            schema_version: 1,
+        }],
+    };
+    if let Err(error) = store.append_transaction(request) {
+        tracing::warn!(%error, graph_id, "exit gate blocker record not appended");
+    }
+}
 /// Make the durable review rung visible even when the assessment view cannot
 /// render it (unknown view, empty remaining). Not a completion authority: the
 /// governed completion gate still verifies everything.
@@ -1448,9 +1629,7 @@ pub(super) fn ensure_objective_review_rung(
     waiting_reason: Option<&str>,
 ) {
     let Some(reason) = waiting_reason else { return };
-    if !(reason.contains("original_intent_review_required")
-        || reason.contains("criterion_review_required"))
-    {
+    if !crate::agentic::order_contract::goal_waits_on_review(reason) {
         return;
     }
     let Some(object) = view.as_object_mut() else { return };
@@ -1460,13 +1639,13 @@ pub(super) fn ensure_objective_review_rung(
     let Some(remaining) = remaining.as_array_mut() else { return };
     if remaining
         .iter()
-        .any(|entry| entry["step"] == "objective_review")
+        .any(|entry| entry["closing_tool"] == harness_contract::agent_action::TASK_REVIEW_TOOL_ID)
     {
         return;
     }
     remaining.push(serde_json::json!({
-        "step": "objective_review",
-        "closing_tool": "objective_review",
+        "step": "task_review",
+        "closing_tool": "task_review",
         "actionability": "requires_explicit_independent_actor",
         "outstanding_gap": format!("objective_completion_gap:{reason}"),
         "hint": crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
@@ -1485,7 +1664,8 @@ pub(super) fn review_dispatch_is_due(
     carrier_published_unclaimed: bool,
     distinct_membership_available: bool,
 ) -> bool {
-    waiting_reason.is_some_and(|reason| reason.contains("original_intent_review_required"))
+    waiting_reason
+        .is_some_and(crate::agentic::order_contract::goal_waits_on_original_intent_review)
         && !has_review
         && carrier_published_unclaimed
         && distinct_membership_available
@@ -1500,7 +1680,7 @@ pub(super) fn review_dispatch_carrier(
     waiting_reason: Option<&str>,
 ) -> Option<String> {
     let carrier = program.tasks.values().find(|task| {
-        task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+        crate::agentic::order_contract::is_review_carrier(task, waiting_reason)
             && task.status == crate::AgenticTaskStatus::Published
             && task.active_attempts.is_empty()
     })?;
@@ -1532,7 +1712,8 @@ pub(super) fn objective_review_requirement_instruction(goal_stream_revision: u64
         ContextSourceKind::Task,
         ContextRole::Instruction,
         format!(
-            "Completion was reopened because criterion user_intent has no semantic review. The root calling objective_review itself is refused as unverified and does not count. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs (the carrier's acceptance must carry the review carrier duty); (3) that Agent claims the Task and reads those artifact refs itself; (4) the Agent accepts the carrier with task_review and the runtime converts it into the Objective review; (5) after the review is recorded, withdraw or release the review Task. {} {}",
+            "Completion was reopened because criterion user_intent has no semantic review. The root calling objective_review itself is refused as unverified and does not count. Route: (1) agent_invite a distinct read-capable Agent into the existing Team; do not create a new Team unless the operator constraint requires it; (2) task_publish with purpose=exploration naming the original criterion and the actual current result refs (the carrier's acceptance must carry the review carrier duty); (3) that Agent claims the Task and reads those artifact refs itself; (4) the Agent accepts the carrier with task_review and the runtime converts it into the Objective review; (5) {} {} {}",
+            crate::agentic::order_contract::REVIEW_CARRIER_CLOSEOUT,
             crate::agentic::order_contract::REVIEW_CARRIER_ROUTE,
             crate::agentic::order_contract::objective_review_scope_discipline()
         ),
@@ -2261,8 +2442,9 @@ where
                 // The resuming actor is the root of this Turn (the route always
                 // opens a root Turn), so it publishes/extends the review carrier;
                 // a reviewer execution would take the task_review branch instead.
+                let waiting_reason = goal.goal.waiting.as_ref().map(|wait| wait.reason.as_str());
                 let carrier_exists = program.tasks.values().any(|task| {
-                    task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+                    crate::agentic::order_contract::is_review_carrier(task, waiting_reason)
                         && matches!(
                             task.status,
                             crate::AgenticTaskStatus::Published
@@ -2276,6 +2458,7 @@ where
                     carrier_exists,
                     false,
                     host_backend::program_owes_only_exit(&program),
+                    Some(&program),
                 );
                 // The resumed Goal keeps its frozen collaboration contract; the
                 // resume input never re-authors how many Teams the Objective needs.
@@ -3112,15 +3295,21 @@ where
                         services.as_ref(), &session_id, &turn_id)
                     {
                         if resume_turn {
-                            let review_wait = goal.goal.waiting.as_ref().is_some_and(|wait| {
-                                wait.reason.contains("original_intent_review_required")
-                            });
+                            let review_wait_reason = goal
+                                .goal
+                                .waiting
+                                .as_ref()
+                                .map(|wait| wait.reason.as_str())
+                                .filter(|reason| crate::agentic::order_contract::goal_waits_on_original_intent_review(reason));
+                            let review_wait = review_wait_reason.is_some();
                             let carrier = program
                                 .tasks
                                 .values()
                                 .find(|task| {
-                                    task.purpose
-                                        == harness_contract::agent_action::TaskPurpose::Exploration
+                                    crate::agentic::order_contract::is_review_carrier(
+                                        task,
+                                        review_wait.then_some(review_wait_reason).flatten(),
+                                    )
                                         && matches!(
                                             task.status,
                                             crate::AgenticTaskStatus::Published
@@ -3391,6 +3580,22 @@ where
             ).await.map_err(RuntimeError::new)?;
             let legitimate_wait = !active.is_empty()
                 || services.goal_store().exhausted_program_work_cut(&program).map_err(RuntimeError::new)?.is_none();
+            // run130: three of four Tasks Accepted, the root never asked to complete,
+            // and nothing durable named the fourth. The exit gate was right (the
+            // carrier was never concluded); the gap was that no record said so.
+            // Name the blockers once per (revision, blocker set). This observes
+            // only - it never settles, drives or changes the wait decision.
+            if program.completion_request.is_none() && program.objective_verdict.is_none() {
+                let blockers = exit_blockers(
+                    &program,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis()
+                        .min(u128::from(u64::MAX)) as u64,
+                );
+                record_exit_blockers(&services, &graph_id, program.revision, &blockers, active.len());
+            }
             // Run 3 evidence: the weak production model accepted every Task
             // (4/4 reviewed+accepted) and then never issued an objective
             // completion request, so only the evaluator's hard deadline ended
@@ -3420,7 +3625,7 @@ where
                 ).await.map_err(RuntimeError::new)?;
             }
             let review_waiting = goal.goal.waiting.as_ref().is_some_and(|wait|
-                wait.reason.contains("original_intent_review_required")
+                crate::agentic::order_contract::goal_waits_on_original_intent_review(&wait.reason)
                     || wait.reason.contains("latest review missing"));
             if review_waiting {
                 let generation = goal.goal.waiting.as_ref().map(|wait| wait.generation);
@@ -4905,21 +5110,6 @@ pub(super) fn agentic_turn_framing(
     }
 }
 
-/// C4: the claimant of an exploration review carrier is the reviewer itself.
-/// The root's `objective_review` rung (the root-side carrier route)
-/// is the one piece of background that contradicts the carrier duty it is
-/// executing (the runtime converts its accepted carrier review). Drop that rung
-/// from the leaf's read-only background; the root's own view keeps it.
-pub(super) fn strip_objective_review_rung_from_background(root_closure: &mut serde_json::Value) {
-    let Some(remaining) = root_closure
-        .get_mut("remaining")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        return;
-    };
-    remaining.retain(|entry| entry["closing_tool"] != "objective_review");
-}
-
 /// Keep the complete Program view available to a delegated leaf while making
 /// ownership explicit. Root closure facts are useful context, but their
 /// `current`/`remaining` fields must never masquerade as the leaf's next action.
@@ -4940,9 +5130,6 @@ pub(super) fn scope_turn_framing_for_role(
                 root_closure[key] = value;
             }
         }
-    }
-    if bound_task_purpose == Some(harness_contract::agent_action::TaskPurpose::Exploration) {
-        strip_objective_review_rung_from_background(&mut root_closure);
     }
     if root_closure.as_object().is_some_and(|object| !object.is_empty()) {
         framing["program_progress"] = serde_json::json!({
@@ -5434,7 +5621,7 @@ fn closure_view_blocks_exit_while_the_goal_completion_gap_remains() {
         .filter_map(|step| step.get("step").and_then(serde_json::Value::as_str))
         .collect::<Vec<_>>();
     assert!(
-        steps.contains(&"objective_review"),
+        steps.contains(&"task_review"),
         "the gap must be named as the outstanding rung: {steps:?}"
     );
     assert!(
@@ -5538,7 +5725,7 @@ fn closure_view_preserves_goal_gap_without_count_derived_synthesis() {
         "accepted delivery counts must not invent a synthesis Task: {steps:?}"
     );
     assert!(
-        steps.contains(&"objective_review"),
+        steps.contains(&"task_review"),
         "the Goal gap stays advertised alongside it: {steps:?}"
     );
     assert!(
@@ -5555,9 +5742,9 @@ fn closure_view_preserves_goal_gap_without_count_derived_synthesis() {
         .expect("remaining")
         .iter()
         .find(|step| {
-            step.get("step").and_then(serde_json::Value::as_str) == Some("objective_review")
+            step.get("step").and_then(serde_json::Value::as_str) == Some("task_review")
         })
-        .expect("objective_review rung");
+        .expect("task_review rung");
     let hint = objective_review_rung
         .get("hint")
         .and_then(serde_json::Value::as_str)
@@ -11249,7 +11436,7 @@ mod next_turn_contract_tests {
         let view = agentic_closure_view(&program, Some("original_intent_review_required:user_intent"));
         assert!(view["blocked"].is_null());
         let review = view["remaining"].as_array().unwrap().iter()
-            .find(|entry| entry["closing_tool"] == "objective_review").unwrap();
+            .find(|entry| entry["closing_tool"] == "task_review").unwrap();
         assert_eq!(review["actionability"], "requires_explicit_independent_actor");
         assert_eq!(review["optional_route"]["team_observation"], "absent");
         assert_eq!(review["optional_route"]["execution"], "optional_explicit_authorized_calls_only");
@@ -11274,27 +11461,34 @@ mod next_turn_contract_tests {
     }
 
     #[test]
-    fn exploration_carrier_claimant_background_has_no_objective_review_rung() {
+    fn review_rung_is_the_carrier_task_review_and_is_never_stripped_for_a_leaf() {
+        // The rung names the action that closes the gap on the carrier route
+        // (the reviewer's task_review accept), never an objective_review call.
+        // The rung used to say objective_review and a string patch then removed
+        // it from an exploration leaf's background; with the rung named for
+        // what the carrier's claimant actually does, no stripping is needed and
+        // every leaf reads the same read-only root closure.
         use harness_contract::agent_action::TaskPurpose;
+        let mut view = serde_json::json!({"current":"independent_review","remaining":[],"exit_ready":false});
+        ensure_objective_review_rung(&mut view, Some("review_validation_failed:user_intent:latest review missing; original_intent_review_required:user_intent"));
+        let rung = &view["remaining"][0];
+        assert_eq!(rung["step"], "task_review");
+        assert_eq!(rung["closing_tool"], "task_review");
+        assert!(rung["outstanding_gap"].as_str().unwrap().starts_with("objective_completion_gap:"));
         let view = serde_json::json!({
             "current":"independent_review",
-            "remaining":[
-                {"step":"objective_review","closing_tool":"objective_review","hint":"root route"},
-                {"step":"objective_complete_request","hint":"root only"}
-            ],
+            "remaining":[rung.clone(), {"step":"objective_complete_request","hint":"root only"}],
             "exit_ready":false
         });
-        let carrier = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::DelegatedLeaf, Some(TaskPurpose::Exploration));
-        let remaining = carrier["program_progress"]["root_closure"]["remaining"].as_array().unwrap();
-        assert!(remaining.iter().all(|entry| entry["closing_tool"] != "objective_review"), "{remaining:?}");
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0]["step"], "objective_complete_request");
-
-        // A delivery Task leaf and the root keep the root's rung.
-        let worker = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::DelegatedLeaf, Some(TaskPurpose::Delivery));
-        assert!(worker["program_progress"]["root_closure"]["remaining"].as_array().unwrap().iter().any(|e| e["closing_tool"] == "objective_review"));
+        for purpose in [TaskPurpose::Exploration, TaskPurpose::Delivery] {
+            let leaf = scope_turn_framing_for_role(view.clone(), TurnExecutionRole::DelegatedLeaf, Some(purpose));
+            let remaining = leaf["program_progress"]["root_closure"]["remaining"].as_array().unwrap();
+            assert_eq!(remaining.len(), 2, "{purpose:?}: {remaining:?}");
+            assert_eq!(remaining[0]["closing_tool"], "task_review");
+            assert_eq!(remaining[1]["step"], "objective_complete_request");
+        }
         let root = scope_turn_framing_for_role(view, TurnExecutionRole::RootTurn, Some(TaskPurpose::Exploration));
-        assert_eq!(root["remaining"][0]["closing_tool"], "objective_review");
+        assert_eq!(root["remaining"][0]["closing_tool"], "task_review");
     }
 
     #[test]
@@ -11760,33 +11954,100 @@ mod resume_objective_adoption_tests {
     #[test]
     fn resume_action_enforcement_matches_the_inherited_wait() {
         use harness_contract::agent_action::{
-            OBJECTIVE_COMPLETE_REQUEST_TOOL_ID, TASK_PUBLISH_TOOL_ID, TASK_REVIEW_TOOL_ID,
+            AGENT_INVITE_TOOL_ID, OBJECTIVE_COMPLETE_REQUEST_TOOL_ID, TASK_PUBLISH_TOOL_ID,
+            TASK_REVIEW_TOOL_ID,
         };
         let goal = waiting_goal("objective:resume-host", "program:resume-host");
         let wait = goal.waiting.as_ref().expect("completion_gap wait");
         // A root resume publishes/extends the review carrier.
-        let carrier = resume_action_enforcement(Some(wait), true, false, false)
+        let carrier = resume_action_enforcement(Some(wait), true, false, false, None)
             .expect("review wait forces the carrier route");
-        assert_eq!(carrier.allowlist, vec![TASK_PUBLISH_TOOL_ID]);
+        assert_eq!(carrier.allowlist, vec![TASK_PUBLISH_TOOL_ID, AGENT_INVITE_TOOL_ID]);
         assert!(carrier.instruction.contains("task_publish"));
         assert!(carrier.instruction.contains("review carrier"));
         // The admitted reviewer of that carrier instead accepts it.
-        let review = resume_action_enforcement(Some(wait), true, true, false)
+        let review = resume_action_enforcement(Some(wait), true, true, false, None)
             .expect("reviewer resume forces the verdict route");
         assert_eq!(review.allowlist, vec![TASK_REVIEW_TOOL_ID]);
         assert!(review.instruction.contains("task_review"));
         // No carrier yet: the same route publishes the first one.
-        let publish = resume_action_enforcement(Some(wait), false, false, false)
+        let publish = resume_action_enforcement(Some(wait), false, false, false, None)
             .expect("missing carrier is publishable");
-        assert_eq!(publish.allowlist, vec![TASK_PUBLISH_TOOL_ID]);
+        assert_eq!(publish.allowlist, vec![TASK_PUBLISH_TOOL_ID, AGENT_INVITE_TOOL_ID]);
         assert!(publish.instruction.contains("No review carrier exists yet"));
         // A concluded Program that only owes its completion request.
-        let exit = resume_action_enforcement(None, false, false, true)
+        let exit = resume_action_enforcement(None, false, false, true, None)
             .expect("exit-owed Program forces the request");
         assert_eq!(exit.allowlist, vec![OBJECTIVE_COMPLETE_REQUEST_TOOL_ID]);
         assert!(exit.instruction.contains("objective_complete_request"));
         // Nothing waiting and nothing owed: ordinary turn policy applies.
-        assert!(resume_action_enforcement(None, false, false, false).is_none());
+        assert!(resume_action_enforcement(None, false, false, false, None).is_none());
+    }
+
+    #[test]
+    fn resume_carrier_allowlist_never_pins_a_publish_that_would_be_refused() {
+        use harness_contract::agent_action::{
+            AGENT_INVITE_TOOL_ID, TASK_PUBLISH_TOOL_ID, TASK_WITHDRAW_TOOL_ID, TEAM_CREATE_TOOL_ID,
+        };
+        let goal = waiting_goal("objective:resume-host", "program:resume-host");
+        let wait = goal.waiting.as_ref().expect("completion_gap wait");
+        let mut program = crate::AgenticProgramProjection::empty("program:resume-host", "objective:resume-host");
+        let envelope = harness_contract::agent_action::AgentActionEnvelope {
+            action_id: "publish".to_string(),
+            actor: harness_contract::agent_action::AgentActorBinding {
+                original_execution: None,
+                objective_id: "objective:resume-host".into(),
+                program_id: "program:resume-host".into(),
+                session_id: "session".into(),
+                turn_id: "turn".into(),
+                root_execution_id: Some("graph".into()),
+                required_team_count: 0,
+                exact_team_count: None,
+                objective_summary: "objective".into(),
+                model_lease: "default".into(),
+                permission_ceiling: None,
+                resource_scopes: Vec::new(),
+                actor_id: "root:session".into(),
+                kind: harness_contract::agent_action::AgentActorKind::Root,
+                execution_id: None,
+                team_id: None,
+                agent_id: None,
+            },
+            expected_revision: None,
+            action: harness_contract::agent_action::AgentAction::TaskPublish(
+                serde_json::from_value(serde_json::json!({
+                    "team_ref": "team:resume", "title": "t", "objective": "o", "acceptance": "a"
+                })).expect("publish input"),
+            ),
+        };
+        let blocked_task = |program: &mut crate::AgenticProgramProjection, id: &str| {
+            crate::agentic::work_market::apply_task_publish(program, &envelope, &match &envelope.action {
+                harness_contract::agent_action::AgentAction::TaskPublish(input) => input.clone(),
+                _ => unreachable!("publish"),
+            }, Some(id));
+            let task = program.tasks.get_mut(id).expect("published task");
+            task.status = crate::AgenticTaskStatus::Blocked;
+            task.terminal_note = Some("blocked: account=structural".to_string());
+        };
+        // No active Team: every task_publish is refused (team_not_found /
+        // team_not_accepting_work), so the intent's admission tools join the
+        // allowlist instead of pinning the one call that cannot succeed.
+        let (allowlist, note) = resume_review_carrier_allowlist(Some(&program));
+        assert_eq!(allowlist, vec![TASK_PUBLISH_TOOL_ID, AGENT_INVITE_TOOL_ID, TEAM_CREATE_TOOL_ID]);
+        assert!(note.unwrap().contains("no active Team"));
+        // X1: two structurally blocked Tasks refuse every publish; the resumed
+        // root must be able to withdraw them before publishing the carrier.
+        blocked_task(&mut program, "task:a");
+        blocked_task(&mut program, "task:b");
+        let enforcement = resume_action_enforcement(Some(wait), false, false, false, Some(&program))
+            .expect("review wait forces the carrier route");
+        assert_eq!(enforcement.allowlist, vec![TASK_PUBLISH_TOOL_ID, AGENT_INVITE_TOOL_ID, TASK_WITHDRAW_TOOL_ID]);
+        assert!(enforcement.instruction.contains("structurally blocked: task:a,task:b"));
+        // Without the Program nothing is known to block the publish.
+        assert_eq!(
+            resume_review_carrier_allowlist(None),
+            (vec![TASK_PUBLISH_TOOL_ID, AGENT_INVITE_TOOL_ID], None)
+        );
     }
 
     fn carrier(status: crate::AgenticTaskStatus, claimed: bool) -> ResumeReviewCarrier {

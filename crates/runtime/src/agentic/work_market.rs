@@ -348,10 +348,22 @@ pub(crate) const MAX_TASK_REVIEW_ROUNDS: u8 = 3;
 /// root's runtime instruction (objective_review_requirement_instruction) is
 /// queued to the root's next model step only, which is why run64/run66 recorded
 /// eight accepted Task reviews and zero `objective_review` calls: the reviewer
-/// never saw the duty. Append it to every Exploration carrier at publish time.
-fn task_acceptance_with_review_duty(input: &TaskPublishInput) -> String {
+/// never saw the duty. Append it only to a real carrier: an exploration Task
+/// published while the Program was reopened for the original-intent review
+/// (the reopen is the durable record of that wait; a pure fold cannot read the
+/// Goal). An exploration Task outside that wait is not the carrier and must
+/// not be told to accept instead of doing its own work.
+fn task_acceptance_with_review_duty(
+    projection: &AgenticProgramProjection,
+    input: &TaskPublishInput,
+) -> String {
     let acceptance = input.acceptance.trim().to_string();
-    if input.purpose != harness_contract::agent_action::TaskPurpose::Exploration {
+    if input.purpose != harness_contract::agent_action::TaskPurpose::Exploration
+        || !projection
+            .last_reopen_gaps
+            .iter()
+            .any(|gap| super::order_contract::goal_waits_on_original_intent_review(gap))
+    {
         return acceptance;
     }
     format!(
@@ -379,7 +391,7 @@ pub(crate) fn apply_task_publish(
             team_id: input.team_ref.clone(),
             title: input.title.trim().to_string(),
             objective: input.objective.trim().to_string(),
-            acceptance: task_acceptance_with_review_duty(input),
+            acceptance: task_acceptance_with_review_duty(projection, input),
             acceptance_checks: input.acceptance_checks.clone(),
             criterion_source,
             obligations,
@@ -2727,6 +2739,41 @@ mod criterion_source_tests {
             derived_criterion_source(&program, &input),
             harness_contract::agent_action::CriterionSource::AgentInvented
         );
+    }
+
+    /// Only a real review carrier carries the reviewer duty: an exploration Task
+    /// published while the Goal does not wait on the original-intent review is
+    /// ordinary work and must not be told to accept instead of doing it. The
+    /// publish-time fold cannot read the Goal, so the governed reopen (which is
+    /// what makes the wait durable for the Program) is the marker it reads.
+    #[test]
+    fn review_duty_is_appended_only_to_a_real_carrier() {
+        use harness_contract::agent_action::TaskPurpose;
+        let mut input = publish_input("record the control action");
+        input.purpose = TaskPurpose::Exploration;
+        let mut program = program_with_objective("Run the control action.");
+        apply_task_publish(&mut program, &envelope(), &input, Some("task:plain"));
+        let plain = &program.tasks["task:plain"];
+        assert_eq!(plain.acceptance, "record the control action");
+        assert!(!plain.acceptance.contains(super::super::order_contract::REVIEW_CARRIER_DUTY));
+
+        program.last_reopen_gaps = vec![
+            "original_intent_review_required:user_intent".to_string(),
+            "criterion_unsatisfied:user_intent".to_string(),
+        ];
+        apply_task_publish(&mut program, &envelope(), &input, Some("task:carrier"));
+        let carrier = &program.tasks["task:carrier"];
+        assert!(carrier.acceptance.starts_with("record the control action"));
+        assert!(carrier.acceptance.contains(super::super::order_contract::REVIEW_CARRIER_DUTY));
+        assert!(!crate::agentic::order_contract::is_review_carrier(carrier, None));
+        assert!(crate::agentic::order_contract::is_review_carrier(
+            carrier,
+            program.original_intent_review_wait_reason()
+        ));
+        // The same reopen does not touch a delivery Task.
+        let delivery = publish_input("deliver the report");
+        apply_task_publish(&mut program, &envelope(), &delivery, Some("task:delivery"));
+        assert!(!program.tasks["task:delivery"].acceptance.contains(super::super::order_contract::REVIEW_CARRIER_DUTY));
     }
 
     /// The T2b dead case, pinned: the operator asked for a fact per file, the

@@ -24,6 +24,7 @@ mod delegation;
 #[cfg(test)]
 mod native_effect_history_tests;
 
+pub(crate) use authorization::structural_execution_exhausted;
 #[cfg(test)]
 use authorization::validate_transition;
 use authorization::validate_transition_with_admission_contexts;
@@ -3337,6 +3338,56 @@ impl AgentActionService {
         })
     }
 
+    /// The Goal's current wait reason for the envelope's root execution, if the
+    /// durable Goal exists and is waiting. One reader for every guard that asks
+    /// whether the Objective is waiting on its review.
+    fn goal_waiting_reason(
+        &self,
+        envelope: &AgentActionEnvelope,
+    ) -> Result<Option<String>, AgentActionServiceError> {
+        let Some(root) = envelope.actor.root_execution_id.as_deref() else {
+            return Ok(None);
+        };
+        Ok(crate::execution_core::goal::GoalStore::new(Arc::clone(&self.store))
+            .projection(&format!("goal:{root}"))
+            .map_err(AgentActionServiceError::Corrupt)?
+            .and_then(|goal| goal.goal.waiting.map(|wait| wait.reason)))
+    }
+
+    /// The one freeze guard for result production while the Objective waits on
+    /// its original-intent review: every new result moves the coverage target
+    /// the reviewer must reach (run45: fifteen artifacts after the completion
+    /// request, none reviewed; run57: four more from a delegated Agent). Both
+    /// facts are checked because either alone leaked: the Program's
+    /// completion_request is the durable ask, the Goal wait is the projection
+    /// that can lag it by a commit. Returns the Program revision for the
+    /// refusal. The model path and the lowest locked path share this function
+    /// and its single message.
+    fn review_pending_results_frozen(
+        &self,
+        envelope: &AgentActionEnvelope,
+    ) -> Result<Option<u64>, AgentActionServiceError> {
+        let freezes = matches!(&envelope.action, AgentAction::ArtifactCommit(_))
+            || matches!(&envelope.action, AgentAction::TaskPublish(input)
+                if input.purpose == harness_contract::agent_action::TaskPurpose::Delivery);
+        if !freezes {
+            return Ok(None);
+        }
+        let program_asked = self
+            .project(&envelope.actor.program_id)
+            .ok()
+            .is_some_and(|program| program.completion_request.is_some());
+        let goal_waits = self
+            .goal_waiting_reason(envelope)?
+            .is_some_and(|reason| {
+                crate::agentic::order_contract::goal_waits_on_original_intent_review(&reason)
+            });
+        if !(program_asked || goal_waits) {
+            return Ok(None);
+        }
+        Ok(Some(self.project(&envelope.actor.program_id)?.revision))
+    }
+
     fn apply_with_root_owner(
         &self,
         envelope: &AgentActionEnvelope,
@@ -3359,52 +3410,18 @@ impl AgentActionService {
             ));
         }
         // While the Objective waits on the original-intent review, every new
-        // result moves the coverage target the reviewer must reach. run45
-        // committed fifteen artifacts after its completion request and the
-        // review never covered them (`uncovered_result_refs: artifact:...` x6).
-        // Freeze result production, not the review route itself.
+        // result moves the coverage target the reviewer must reach (run45:
+        // fifteen artifacts committed after the completion request, none
+        // reviewed). One guard, one message, one predicate:
+        // `review_pending_results_frozen`, shared with the lowest apply path.
         if !internal_root_owner && !internal_supervisor {
-            let freezes = matches!(&envelope.action, AgentAction::ArtifactCommit(_))
-                || matches!(&envelope.action, AgentAction::TaskPublish(input)
-                    if input.purpose == harness_contract::agent_action::TaskPurpose::Delivery);
-            if freezes {
-                let goal = envelope
-                    .actor
-                    .root_execution_id
-                    .as_deref()
-                    .map(|root| {
-                        crate::execution_core::goal::GoalStore::new(Arc::clone(&self.store))
-                            .projection(&format!("goal:{root}"))
-                    })
-                    .transpose()
-                    .map_err(AgentActionServiceError::Corrupt)?
-                    .flatten();
-                // The Goal wait is a projection that can lag the request by a
-                // commit; the Program's own completion_request is the durable
-                // fact that the Objective asked to close. run56 kept committing
-                // results while the Goal already waited, so both are checked.
-                let program_asked = self
-                    .project(&envelope.actor.program_id)
-                    .ok()
-                    .is_some_and(|program| program.completion_request.is_some());
-                if program_asked
-                    || goal.as_ref().is_some_and(|goal| {
-                        goal.goal.waiting.as_ref().is_some_and(|wait| {
-                            wait.reason.contains("original_intent_review_required")
-                        })
-                    })
-                {
-                    let revision = self.project(&envelope.actor.program_id)?.revision;
-                    return Ok(rejected(
-                        envelope,
-                        revision,
-                        "review_pending_results_frozen",
-                        format!(
-                        "The Objective is waiting on the original-intent review (original_intent_review_required). Do not commit more results or publish more delivery Tasks: each new result moves the coverage target the reviewer must reach. {} Then request completion again.",
-                        crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
-                    ).as_str(),
-                    ));
-                }
+            if let Some(revision) = self.review_pending_results_frozen(envelope)? {
+                return Ok(rejected(
+                    envelope,
+                    revision,
+                    "review_pending_results_frozen",
+                    &crate::agentic::order_contract::review_pending_results_frozen_message(),
+                ));
             }
         }
         let stream_id = program_stream(&envelope.actor.program_id);
@@ -3990,30 +4007,19 @@ impl AgentActionService {
         }
 
         // Result production is frozen while the Objective waits on the review,
-        // enforced at the lowest apply path: run57's four post-request commits
-        // came from a delegated Agent and bypassed the root-owner check, so the
-        // freeze must not depend on which actor is producing the result.
+        // enforced at the lowest apply path as well: run57's four post-request
+        // commits came from a delegated Agent and bypassed the root-owner check,
+        // so the freeze must not depend on which actor produces the result. The
+        // model path already met the same guard above; this is the same
+        // function and message, so the two layers cannot drift apart again.
         if !internal_supervisor {
-            let freezes = matches!(&envelope.action, AgentAction::ArtifactCommit(_))
-                || matches!(&envelope.action, AgentAction::TaskPublish(input)
-                    if input.purpose == harness_contract::agent_action::TaskPurpose::Delivery);
-            if freezes {
-                let program_asked = self
-                    .project(&envelope.actor.program_id)
-                    .ok()
-                    .is_some_and(|program| program.completion_request.is_some());
-                if program_asked {
-                    let revision = self.project(&envelope.actor.program_id)?.revision;
-                    return Ok(rejected(
-                        envelope,
-                        revision,
-                        "review_pending_results_frozen",
-                        format!(
-                        "The Objective asked to close and is waiting on the original-intent review. Every new result moves the coverage target the reviewer must reach; do not commit more. {}",
-                        crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
-                    ).as_str(),
-                    ));
-                }
+            if let Some(revision) = self.review_pending_results_frozen(envelope)? {
+                return Ok(rejected(
+                    envelope,
+                    revision,
+                    "review_pending_results_frozen",
+                    &crate::agentic::order_contract::review_pending_results_frozen_message(),
+                ));
             }
         }
         // Replays above remain readable after the producer finishes. The
@@ -4179,43 +4185,31 @@ impl AgentActionService {
             }
         }
 
-        // A review carrier published while the Goal waits on the original-intent
-        // review is REVIEW-ONLY. Submitting it as work let the claiming agent
-        // burn the wait by "delivering" instead of reviewing (run124: the
+        // A review carrier is REVIEW-ONLY. Submitting it as work let the claiming
+        // agent burn the wait by "delivering" instead of reviewing (run124: the
         // carrier was committed four times and then submitted, and the Objective
-        // never received its review).
+        // never received its review). Only a true carrier (`is_review_carrier`: an
+        // exploration Task while the Goal waits on the original-intent review) is
+        // refused; every other exploration Task submits its deliverable normally,
+        // exactly as EXPLORATION_CLOSEOUT_CONTRACT says (X3: the old guard refused
+        // every exploration Task while the Goal waited).
         if let AgentAction::TaskSubmit(input) = &envelope.action {
-            if projection
-                .tasks
-                .get(&input.task_ref)
-                .is_some_and(|task| task.purpose == harness_contract::agent_action::TaskPurpose::Exploration)
-            {
-                let waiting = projection
-                    .root_execution_id
-                    .as_ref()
-                    .map(|root| {
-                        crate::execution_core::goal::GoalStore::new(Arc::clone(&self.store))
-                            .projection(&format!("goal:{root}"))
-                    })
-                    .transpose()
-                    .map_err(AgentActionServiceError::Corrupt)?
-                    .flatten()
-                    .and_then(|goal| goal.goal.waiting.map(|wait| wait.reason));
-                if waiting.as_deref().is_some_and(|reason| {
-                    reason.contains("original_intent_review_required")
-                }) {
-                    // The carrier is closed by task_review (decision=accept) on a
-                    // CLAIMED carrier: task_review must accept a claimed exploration
-                    // carrier without a submission, because a review carrier owes no
-                    // deliverable (run129 deadlocked: submit refused, task_review
-                    // refused `task_not_submitted`).
-                    return Ok(rejected(
-                        envelope,
-                        projection.revision,
-                        "review_carrier_is_review_only",
-                        "this exploration Task is the Objective's review carrier: do not submit it as work. Read the cited results yourself and call task_review with decision=accept on this Task directly (a claimed carrier needs no submission); the runtime converts that accepted carrier review into the Objective's user_intent review.",
-                    ));
-                }
+            let waiting = self.goal_waiting_reason(envelope)?;
+            if let Some(message) = crate::agentic::order_contract::review_carrier_submit_refusal(
+                projection.tasks.get(&input.task_ref),
+                waiting.as_deref(),
+            ) {
+                // The carrier is closed by task_review (decision=accept) on a
+                // CLAIMED carrier: task_review accepts a claimed exploration
+                // carrier without a submission, because a review carrier owes no
+                // deliverable (run129 deadlocked: submit refused, task_review
+                // refused `task_not_submitted`).
+                return Ok(rejected(
+                    envelope,
+                    projection.revision,
+                    "review_carrier_is_review_only",
+                    &message,
+                ));
             }
         }
 
@@ -8292,10 +8286,9 @@ fn actionable(
         // without ever issuing a review, because the only instruction it got
         // was a gap string it could not act on. Match the marker wherever it
         // appears in the assembled gap.
-        let review_required = goal_gaps.iter().any(|gap| {
-            gap.contains("original_intent_review_required:")
-                || gap.contains("criterion_review_required:")
-        });
+        let review_required = goal_gaps
+            .iter()
+            .any(|gap| super::order_contract::goal_waits_on_review(gap));
         if review_required {
             // The how-to names the tool and the shape; the scope discipline is
             // shared with the terminal presentation and therefore comes from
@@ -8819,9 +8812,7 @@ pub(crate) const BLOCKED_EXIT_MAX_REMAINING_WORK: usize = 0;
 /// that settles it. The gap marker alone reached the model in live runs and it
 /// cycled completion requests without ever calling `objective_review`.
 fn completion_rejection_guidance(message: &str) -> String {
-    if message.contains("original_intent_review_required")
-        || message.contains("criterion_review_required")
-    {
+    if super::order_contract::goal_waits_on_review(message) {
         format!(
             "{message}\n\nBefore requesting completion again, settle the review through its carrier. {} {}",
             super::order_contract::REVIEW_CARRIER_ROUTE,

@@ -3967,6 +3967,7 @@ fn the_protocol_closure_rule_does_not_re_dispatch_an_action_the_guard_would_refu
         task_id: "task:closure-test".to_string(),
         mode: "review".to_string(),
         purpose: harness_contract::agent_action::TaskPurpose::Delivery,
+        review_carrier: false,
         tool_ceiling: super::host_backend::test_protocol_tool_ceiling(),
         status: crate::AgenticTaskStatus::Submitted,
         artifact_refs: vec!["artifact:closure-test".to_string()],

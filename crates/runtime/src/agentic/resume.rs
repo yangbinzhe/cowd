@@ -294,7 +294,38 @@ pub(crate) fn plan_resume_readmission(
     plan
 }
 
+/// X11: the reviewer invitation a dispatch-declined carrier owes, or None
+/// when some member could take the carrier once the flight frees. Pure, so
+/// the decision is testable without a live Program; the action id is the
+/// invite's idempotency key.
+#[must_use]
+pub(crate) fn reviewer_invite_for_carrier(
+    program: &crate::AgenticProgramProjection,
+    task: &crate::AgenticTaskProjection,
+) -> Option<ResumeReviewerInvite> {
+    if !resume_carrier_candidates(program, task).is_empty() {
+        return None;
+    }
+    Some(ResumeReviewerInvite {
+        task_id: task.task_id.clone(),
+        team_id: task.team_id.clone(),
+        role: "independent-reviewer",
+        mission: format!(
+            "Independent review carrier {}. Read every cited artifact yourself and call task_review with decision=accept on the carrier, citing your own read receipts as evidence. Do not produce or re-commit any delivered result.",
+            task.task_id
+        ),
+        action_id: format!(
+            "dispatch-reviewer-invite:{}:{}:{}:{}",
+            program.program_id,
+            task.task_id,
+            task.claim_generation,
+            task.review_generation
+        ),
+    })
+}
+
 impl crate::RuntimeServices {
+
     /// Rebuild the volatile execution layer of a resumed Program.
     ///
     /// 1. every unconcluded Task goes back through the existing Program recovery
@@ -392,6 +423,26 @@ impl crate::RuntimeServices {
         Ok(report)
     }
 
+    /// X11 (run130): a review carrier whose dispatch was declined while no
+    /// member can take it gets one distinct reviewer invited - the same
+    /// admission the resume path plans, applied from the dispatch path instead
+    /// of silently deferring until the starvation bound. Idempotent per
+    /// (Task, claim generation, review generation): the invite's action id is
+    /// its idempotency key, so repeated ticks never grow the Team. Returns
+    /// whether an invite was submitted.
+    pub(crate) async fn ensure_reviewer_for_carrier(
+        self: &std::sync::Arc<Self>,
+        program: &crate::AgenticProgramProjection,
+        task: &crate::AgenticTaskProjection,
+    ) -> Result<bool, String> {
+        let Some(invite) = reviewer_invite_for_carrier(program, task) else {
+            return Ok(false);
+        };
+        tracing::info!(program_id = %program.program_id, task_ref = %task.task_id,
+            "review carrier has no eligible member: inviting a distinct reviewer");
+        self.invite_resume_reviewer(program, &invite).await?;
+        Ok(true)
+    }
     async fn invite_resume_reviewer(
         self: &std::sync::Arc<Self>,
         program: &crate::AgenticProgramProjection,
@@ -633,6 +684,34 @@ mod tests {
         assert!(
             plan.invites.is_empty(),
             "an eligible member must not be replaced by a second invitation"
+        );
+    }
+
+    /// X11 (run130): a Review dispatch declined with no eligible member must
+    /// not be a silent dead end. The dispatch path plans the same invitation
+    /// the resume path plans: one per (Task, claim generation, review
+    /// generation) - the action id is the idempotency key - and none when a
+    /// member could take the carrier.
+    #[test]
+    fn x11_declined_review_dispatch_plans_one_idempotent_reviewer_invite() {
+        let program = program_with_carrier(false);
+        let task = program.tasks.get("task:carrier").expect("carrier");
+        let first = reviewer_invite_for_carrier(&program, task).expect("no eligible member: invite");
+        let again = reviewer_invite_for_carrier(&program, task).expect("same decision");
+        assert_eq!(first, again, "repeated dispatch ticks plan the same invite");
+        assert_eq!(first.task_id, "task:carrier");
+        assert_eq!(first.team_id, "team-readmit");
+        assert_eq!(first.role, "independent-reviewer");
+        assert!(first.mission.contains("task_review"));
+        assert!(
+            first.action_id.starts_with("dispatch-reviewer-invite:program-readmit:task:carrier:"),
+            "{}",
+            first.action_id
+        );
+        assert!(
+            reviewer_invite_for_carrier(&program_with_carrier(true), program.tasks.get("task:carrier").expect("carrier"))
+                .is_none(),
+            "an eligible member must not be replaced by an invitation"
         );
     }
 

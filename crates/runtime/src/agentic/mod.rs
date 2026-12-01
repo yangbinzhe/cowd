@@ -42,6 +42,7 @@ pub(crate) use action_service::{
 pub use action_service::{AgentActionService, AgentActionServiceError, OriginalCommittedMember, OriginalMemberSubmission, RefusalOutcome, RefusedCall};
 pub(crate) use action_service::{OriginalCommittedConclusion, OriginalCommittedSingle, OriginalReplayedAction};
 pub(crate) use action_service::process_original_member_replay;
+pub(crate) use action_service::structural_execution_exhausted;
 pub(crate) use execution::start_agentic_claim_heartbeat;
 pub use execution::{AgenticDispatchContext, AgenticDispatchReceipt};
 pub(crate) use ingress::agentic_program_completion_gap;

@@ -2251,6 +2251,12 @@ impl RuntimeServices {
         }) {
             // An attempt for this very mode is already in flight, so a second
             // dispatch would be the duplicate the guard exists to prevent.
+            // X11 (run130): when no member could take this review even once
+            // the flight frees, the deferral is a dead end - invite one distinct
+            // reviewer (idempotent) instead of silently declining forever.
+            if mode == DispatchMode::Review {
+                let _ = self.ensure_reviewer_for_carrier(&projection, task).await;
+            }
             return self.decline_dispatch(
                 &projection.program_id,
                 task_ref,

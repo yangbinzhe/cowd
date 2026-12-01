@@ -519,7 +519,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|entry| entry["step"] == "objective_review"),
+                .any(|entry| entry["step"] == "task_review"),
             "the review rung must be visible to the next model step: {view}"
         );
     }
@@ -984,14 +984,14 @@ fn render_completion_view(
                 crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
             )
         };
-        let needs_independent_actor = kind.closing_tool() == "objective_review";
+        let needs_independent_actor = !kind.is_issue_gap();
         let optional_route = needs_independent_actor.then(|| serde_json::json!({
             "status":"requires_explicit_independent_actor",
             "team_observation":if program.teams.is_empty() {"absent"} else {"present_admission_unverified"},
             "strategy":"Use a suitable existing Team or explicitly choose a minimal reviewer-only Team, subject to user constraints and authorization. Minimum zero Teams is not a prohibition. This is an optional execution carrier, not a new business deliverable.",
             "admission":"If chosen and authorized, team_create only when needed; agent_invite a distinct read-capable Agent; task_publish(purpose=exploration) with the original criterion and actual current registered result refs. Existing membership alone does not prove reviewer eligibility.",
             "review":crate::agentic::order_contract::REVIEW_CARRIER_DUTY,
-            "retirement":"After recorded control work, explicitly task_withdraw with truthful reason_ref/evidence_refs, or task_release if work remains. Retired is not Accepted; do not delete the Task or create a redundant report.",
+            "retirement":crate::agentic::order_contract::REVIEW_CARRIER_CLOSEOUT,
             "completion":"Independent review does not complete the Goal. Preserve original criterion, manifest and real Goal verifier/CAS; objective_complete_request remains governed.",
             "execution":"optional_explicit_authorized_calls_only",
             "prohibitions":["no_auto_create","no_self_review","no_auto_accept","no_manifest_rewrite"],

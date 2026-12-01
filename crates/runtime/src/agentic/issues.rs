@@ -155,7 +155,11 @@ impl CompletionGapKind {
         match self {
             CompletionGapKind::IssueRequiresClassification => "classify_issues",
             CompletionGapKind::IssueMustResolve => "resolve_issue",
-            CompletionGapKind::ObjectiveReview | CompletionGapKind::Unknown => "objective_review",
+            // The Objective review closes through its carrier: the reviewer's
+            // task_review accept, never an objective_review call.
+            CompletionGapKind::ObjectiveReview | CompletionGapKind::Unknown => {
+                harness_contract::agent_action::TASK_REVIEW_TOOL_ID
+            }
         }
     }
 
@@ -165,7 +169,9 @@ impl CompletionGapKind {
         match self {
             CompletionGapKind::IssueRequiresClassification
             | CompletionGapKind::IssueMustResolve => "message_publish",
-            CompletionGapKind::ObjectiveReview | CompletionGapKind::Unknown => "objective_review",
+            CompletionGapKind::ObjectiveReview | CompletionGapKind::Unknown => {
+                harness_contract::agent_action::TASK_REVIEW_TOOL_ID
+            }
         }
     }
 
@@ -179,12 +185,16 @@ impl CompletionGapKind {
 
 /// Classify a gap string once, for every layer that has to act on it.
 pub(crate) fn completion_gap_kind(gap: &str) -> CompletionGapKind {
+    // A reopen renders the Goal wait as `objective_completion_gap:<reason>`;
+    // classify the reason, not the prefix, or every prefixed review gap fell
+    // through to Unknown here while every other layer matched it by marker.
+    let gap = gap.trim_start_matches(super::order_contract::COMPLETION_GAP_PREFIX);
     if gap.starts_with("issue_requires_classification") {
         CompletionGapKind::IssueRequiresClassification
     } else if gap.starts_with("issue_must_resolve") {
         CompletionGapKind::IssueMustResolve
-    } else if gap.starts_with("original_intent_review_required")
-        || gap.starts_with("criterion_review_required")
+    } else if gap.starts_with(super::order_contract::ORIGINAL_INTENT_REVIEW_REQUIRED)
+        || gap.starts_with(super::order_contract::CRITERION_REVIEW_REQUIRED)
     {
         CompletionGapKind::ObjectiveReview
     } else {
@@ -477,6 +487,23 @@ mod tests {
     }
 
     #[test]
+    fn a_completion_gap_prefixed_review_gap_is_classified_as_the_review() {
+        // A reopen renders the Goal wait as `objective_completion_gap:<reason>`;
+        // the bare-prefix match used to drop it to Unknown while every other
+        // layer recognised it, so one gap got two different answers.
+        let kind = completion_gap_kind(
+            "objective_completion_gap:original_intent_review_required:user_intent; uncovered_result_refs: artifact:a",
+        );
+        assert_eq!(kind, CompletionGapKind::ObjectiveReview);
+        assert!(!kind.is_issue_gap());
+        assert_eq!(
+            completion_gap_kind("objective_completion_gap:issue_requires_classification:issue:abc"),
+            CompletionGapKind::IssueRequiresClassification
+        );
+        assert_eq!(completion_gap_kind("criterion_unsatisfied:user_intent"), CompletionGapKind::Unknown);
+    }
+
+    #[test]
     fn every_gap_kind_names_the_step_and_tool_that_actually_close_it() {
         // A gap whose rung names an action that cannot close it is worse than no
         // rung: one19 was told to run `objective_review` and `message_publish`
@@ -490,15 +517,15 @@ mod tests {
             ("issue_must_resolve:issue:abc", "resolve_issue", "message_publish"),
             (
                 "criterion_review_required:user_intent",
-                "objective_review",
-                "objective_review",
+                "task_review",
+                "task_review",
             ),
             (
                 "original_intent_review_required:user_intent",
-                "objective_review",
-                "objective_review",
+                "task_review",
+                "task_review",
             ),
-            ("some_unknown_gap", "objective_review", "objective_review"),
+            ("some_unknown_gap", "task_review", "task_review"),
         ] {
             let kind = completion_gap_kind(gap);
             assert_eq!(kind.closure_step(), step, "step for {gap}");

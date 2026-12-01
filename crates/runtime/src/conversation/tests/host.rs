@@ -719,7 +719,7 @@ fn multiple_results_do_not_create_synthesis_debt_or_discharge_goal_review() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|step| step["step"] == "objective_review"));
+        .any(|step| step["step"] == "task_review"));
     assert!(!view["remaining"]
         .as_array()
         .unwrap()
@@ -806,7 +806,7 @@ fn durable_review_wait_names_the_review_rung_even_with_empty_remaining() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|entry| entry["step"] == "objective_review"));
+        .any(|entry| entry["step"] == "task_review"));
     let before = view.clone();
     ensure_objective_review_rung(&mut view, Some("original_intent_review_required:user_intent"));
     assert_eq!(view, before, "the rung is named once");
@@ -827,7 +827,7 @@ fn review_wait_deadline_is_bounded() {
 fn framing_names_the_objective_review_route() {
     use super::host_backend::framing_requires_objective_review;
     let required = serde_json::json!({
-        "remaining": [{"step":"objective_review"}, {"step":"task_publish"}],
+        "remaining": [{"step":"task_review"}, {"step":"task_publish"}],
         "blocked": null
     });
     assert!(framing_requires_objective_review(&required));
@@ -845,7 +845,7 @@ fn same_state_optional_review_route_is_not_an_immediate_root_mutation() {
     let names = ["objective_review", "team_create", "task_publish", "read_ref"]
         .into_iter().map(str::to_string).collect();
     let state = serde_json::json!({"remaining":[{
-        "step":"objective_review","closing_tool":"objective_review",
+        "step":"task_review","closing_tool":"task_review",
         "actionability":"requires_explicit_independent_actor",
         "optional_route":{"execution":"optional_explicit_authorized_calls_only"}
     }]});
@@ -1122,6 +1122,128 @@ fn exit_gate_hands_the_rung_that_can_clear_the_gap() {
     );
 }
 
+/// run130: three of four Tasks Accepted, the root never sent
+/// `objective_complete_request`, and 65 minutes of `program_wait_disposition
+/// wait` events named neither the fourth Task nor why it was open. The exit
+/// gate itself was right; what was missing was a durable owner for the fact.
+/// Pin the classifier that supplies it, and its agreement with the predicate
+/// both gates read.
+#[test]
+fn exit_blockers_name_the_task_that_holds_the_gate_shut() {
+    use super::{collaboration_tasks_are_concluded, exit_blockers, ExitBlocker};
+    use crate::AgenticTaskStatus as S;
+    let task = |id: &str, status: S| crate::AgenticTaskProjection {
+        obligations: Vec::new(),
+        rework_directives: Vec::new(),
+        unsettled_released_attempts: Vec::new(),
+        terminal_note: None,
+        task_id: id.to_string(),
+        team_id: "team".to_string(),
+        title: "title".to_string(),
+        objective: "objective".to_string(),
+        acceptance: "acceptance".to_string(),
+        acceptance_checks: Vec::new(),
+        criterion_source: Default::default(),
+        required_capabilities: Vec::new(),
+        depends_on: Vec::new(),
+        status,
+        claimant: None,
+        claim_generation: 0,
+        claim_execution_id: None,
+        claimed_at_ms: None,
+        lease_expires_at_ms: None,
+        claim_renewal_streak: 0,
+        active_attempts: Default::default(),
+        artifact_refs: Vec::new(),
+        evidence_refs: Vec::new(),
+        unresolved: Vec::new(),
+        review_reason: None,
+        reviewed_by: None,
+        failed_attempts: 0,
+        review_generation: 0,
+        failed_review_attempts: 0,
+        structural_execution_stalls: 0,
+        structural_review_stalls: 0,
+        reviews_applied: 0,
+        review_obligation: None,
+        reviews_accepted: 0,
+        last_failure: None,
+        replacement_task_refs: Vec::new(),
+        supersede_evidence_refs: Vec::new(),
+        superseded_reason: None,
+        superseded_by: None,
+        obligation_refs: Vec::new(),
+        purpose: Default::default(),
+        execution_requirements: Vec::new(),
+        expertise_hints: Vec::new(),
+        cancel_requested_by: None,
+        cancel_requested_at_ms: None,
+        cancel_reason_ref: None,
+        cancel_evidence_refs: Vec::new(),
+        pending_retirement: None,
+    };
+    let now_ms = 1_000u64;
+    let mut program = crate::AgenticProgramProjection::empty("p", "o");
+    for id in ["task:a", "task:b", "task:fc959fd242b4da2f14e4ac9a"] {
+        program.tasks.insert(id.into(), task(id, S::Accepted));
+    }
+    // The exploration carrier exactly as run130 left it at every settle tick
+    // from 01:34 to 02:15: Claimed, a live renewed lease, prior failures.
+    let mut carrier = task("task:831e8a06c0736ff3d374ff97", S::Claimed);
+    carrier.lease_expires_at_ms = Some(now_ms + 60_000);
+    carrier.failed_attempts = 3;
+    carrier.failed_review_attempts = 2;
+    program.tasks.insert(carrier.task_id.clone(), carrier);
+
+    assert!(
+        !collaboration_tasks_are_concluded(
+            program.tasks.values().map(|t| (t.terminal_note.is_some(), &t.status)),
+        ),
+        "the predicate the gates read is false while the carrier is open"
+    );
+    let blockers = exit_blockers(&program, now_ms);
+    assert_eq!(blockers, vec![ExitBlocker {
+        task_id: "task:831e8a06c0736ff3d374ff97".to_string(),
+        status: "Claimed",
+        live_attempt: false,
+        live_lease: true,
+        failed_attempts: 3,
+        failed_review_attempts: 2,
+    }], "only the unconcluded Task is named, with the facts that tell live work from a stranded one");
+
+    // The same carrier once its lease has lapsed: still a blocker, now with
+    // no live work - the shape a reader must be able to see is not waiting on
+    // anything.
+    let expired = exit_blockers(&program, now_ms + 120_000);
+    assert_eq!(expired.len(), 1);
+    assert!(!expired[0].live_lease && !expired[0].live_attempt);
+
+    // Once the carrier is accepted the gate owes only the exit and nothing is
+    // named: classifier and predicate agree in both directions.
+    program.tasks.insert(
+        "task:831e8a06c0736ff3d374ff97".into(),
+        task("task:831e8a06c0736ff3d374ff97", S::Accepted),
+    );
+    assert!(collaboration_tasks_are_concluded(
+        program.tasks.values().map(|t| (t.terminal_note.is_some(), &t.status)),
+    ));
+    assert!(exit_blockers(&program, now_ms).is_empty());
+
+    // A Blocked Task with a durable exhaustion note is concluded and must not
+    // be reported; Blocked without one is still open.
+    program.tasks.insert(
+        "task:831e8a06c0736ff3d374ff97".into(),
+        task("task:831e8a06c0736ff3d374ff97", S::Blocked),
+    );
+    assert_eq!(exit_blockers(&program, now_ms).len(), 1);
+    program.tasks.get_mut("task:831e8a06c0736ff3d374ff97").unwrap().terminal_note = Some("x".into());
+    assert!(exit_blockers(&program, now_ms).is_empty());
+
+    // Withdrawn / Superseded carry no work and are never blockers.
+    program.tasks.insert("task:w".into(), task("task:w", S::Withdrawn));
+    program.tasks.insert("task:s".into(), task("task:s", S::Superseded));
+    assert!(exit_blockers(&program, now_ms).is_empty());
+}
 
 /// 71.1: the watchdog cancels only a stalled model head, and only three times.
 #[test]

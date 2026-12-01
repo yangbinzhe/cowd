@@ -216,6 +216,22 @@ impl AgenticProgramProjection {
             && kind == harness_contract::agent_action::AgentActorKind::Root
     }
 
+    /// The Program-side evidence that the Goal waits on the original-intent
+    /// review, for callers that hold only this projection (the authorization
+    /// fold cannot read the Goal store). The governed reopen is what turns the
+    /// review gap into a durable Goal wait; a recorded Objective verdict ends
+    /// it. Callers that do hold the Goal pass its wait reason to
+    /// `order_contract::is_review_carrier` instead.
+    pub(crate) fn original_intent_review_wait_reason(&self) -> Option<&str> {
+        if self.objective_verdict.is_some() {
+            return None;
+        }
+        self.last_reopen_gaps
+            .iter()
+            .map(String::as_str)
+            .find(|gap| super::order_contract::goal_waits_on_original_intent_review(gap))
+    }
+
     /// Whether a withdraw of `task_ref` must be refused before it is applied.
     ///
     /// A Task with a live attempt can only be withdrawn after the attempt submits,

@@ -4874,6 +4874,34 @@ fn merge_authenticated_result_effect(
     Ok(())
 }
 
+/// The attempt numbers an effect receipt's agent_attempt refs name.
+fn agent_attempt_numbers(event: &DurableRuntimeEvent) -> Vec<u32> {
+    event
+        .refs
+        .iter()
+        .filter(|reference| reference.kind == "agent_attempt")
+        .filter_map(|reference| reference.id.parse::<u32>().ok())
+        .collect()
+}
+
+/// X10 (run130): a result effect receipt belongs to its original physical
+/// producer when its attempt is the producer packet's own attempt OR an
+/// earlier attempt of the same graph node. The node is the Task's execution
+/// binding (the task_ref of this claim): a re-dispatch after a custody failure
+/// starts a new physical execution and a new attempt number on that same
+/// node, while the delivered result - and the receipt the reviewer cites - was
+/// produced by the earlier attempt. Demanding the latest attempt number made
+/// the fence unsatisfiable after every re-dispatch ("result effect receipt
+/// does not belong to its original physical producer" x12 in run130). A receipt
+/// from a later attempt never qualifies: it cannot be the origin of a result
+/// that already exists; the parent-node clause above still pins the node to
+/// the packet's graph.
+fn receipt_attempt_belongs_to_packet(receipt_attempts: &[u32], packet_attempt: u32) -> bool {
+    packet_attempt > 0
+        && receipt_attempts
+            .iter()
+            .any(|attempt| *attempt > 0 && *attempt <= packet_attempt)
+}
 fn authenticate_effect_receipt(
     store: &crate::RuntimeEventStore,
     event: &DurableRuntimeEvent,
@@ -4953,9 +4981,10 @@ fn authenticate_effect_receipt(
             && packet.graph_id().starts_with("session-ingress-graph:"))
     {
         Some("parent_execution_node")
-    } else if !event.refs.iter().any(|reference| {
-        reference.kind == "agent_attempt" && reference.id == packet.attempt.to_string()
-    }) {
+    } else if !receipt_attempt_belongs_to_packet(
+        &agent_attempt_numbers(event),
+        packet.attempt,
+    ) {
         Some("agent_attempt_ref")
     } else if primary.payload["resolved_effect_scope"] != event.payload["resolved_effect_scope"] {
         Some("resolved_effect_scope")
@@ -4982,6 +5011,18 @@ fn authenticate_effect_receipt(
 
 #[cfg(test)]
 mod tests {
+    /// X10: after a re-dispatch the producer packet carries the latest attempt
+    /// number while the cited receipt was produced by an earlier attempt of
+    /// the same Task node; both belong to the original physical producer.
+    #[test]
+    fn x10_receipts_of_earlier_attempts_of_the_same_task_belong_to_the_producer() {
+        assert!(super::receipt_attempt_belongs_to_packet(&[2], 2), "the packet's own attempt");
+        assert!(super::receipt_attempt_belongs_to_packet(&[1], 2), "the earlier attempt of the same Task");
+        assert!(super::receipt_attempt_belongs_to_packet(&[1, 3, 4], 4), "any attempt up to the packet's");
+        assert!(!super::receipt_attempt_belongs_to_packet(&[3], 2), "a later attempt cannot be the origin");
+        assert!(!super::receipt_attempt_belongs_to_packet(&[], 2), "no attempt ref at all");
+        assert!(!super::receipt_attempt_belongs_to_packet(&[1], 0), "a packet without an attempt number");
+    }
     #[test]
     fn p2_review_budget_authority_is_not_created_from_matching_text() {
         use super::{ReviewEvidenceError, ReviewSourceMovement};

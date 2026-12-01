@@ -2526,9 +2526,7 @@ where
                             .goal
                             .waiting
                             .as_ref()
-                            .filter(|wait| {
-                                wait.reason.contains("original_intent_review_required")
-                            })
+                            .filter(|wait| crate::agentic::order_contract::goal_waits_on_original_intent_review(&wait.reason))
                     }) {
                         // A withdrawn/blocked carrier is not a carrier: run72
                         // published its Exploration carrier, a reviewer claimed
@@ -2536,8 +2534,7 @@ where
                         // "a carrier exists" - so the gate never re-forced one and
                         // the turn idled with the Goal waiting forever.
                         let carrier_exists = program.tasks.values().any(|task| {
-                            task.purpose
-                                == harness_contract::agent_action::TaskPurpose::Exploration
+                            crate::agentic::order_contract::is_review_carrier(task, Some(wait.reason.as_str()))
                                 && matches!(
                                     task.status,
                                     crate::AgenticTaskStatus::Published
@@ -2680,8 +2677,7 @@ where
                 .and_then(|projection| projection.goal.waiting.as_ref())
                 .is_some_and(|wait| {
                     wait.reason_code == "completion_gap"
-                        && (wait.reason.contains("original_intent_review_required")
-                            || wait.reason.contains("criterion_review_required"))
+                        && crate::agentic::order_contract::goal_waits_on_review(&wait.reason)
                 });
             let review_required = request_framing
                 .as_ref()
@@ -3526,9 +3522,7 @@ where
                             .and_then(|goal| {
                                 goal.goal.waiting.as_ref().map(|wait| wait.reason.clone())
                             })
-                            .filter(|reason| {
-                                reason.contains("original_intent_review_required")
-                            });
+                            .filter(|reason| crate::agentic::order_contract::goal_waits_on_original_intent_review(reason));
                         let review_carrier_wait = if root_presentation { review_carrier_wait } else { None };
                         if let Some(wait_reason) = review_carrier_wait {
                             // A resumed Turn may re-issue the forced action, but only
@@ -5889,7 +5883,10 @@ pub(super) fn review_wait_transition(
 
 pub(super) fn framing_requires_objective_review(framing: &serde_json::Value) -> bool {
     framing["remaining"].as_array().is_some_and(|entries| {
-        entries.iter().any(|entry| entry["step"] == "objective_review")
+        entries.iter().any(|entry| {
+            entry["step"] == harness_contract::agent_action::TASK_REVIEW_TOOL_ID
+                || entry["closing_tool"] == harness_contract::agent_action::TASK_REVIEW_TOOL_ID
+        })
     })
 }
 
@@ -7073,6 +7070,7 @@ fn protocol_state(mode: &str, artifact_refs: Vec<&str>) -> DelegatedAgenticProto
         task_id: "task-1".to_string(),
         mode: mode.to_string(),
         purpose: harness_contract::agent_action::TaskPurpose::Delivery,
+        review_carrier: false,
         tool_ceiling: test_protocol_tool_ceiling(),
         status: crate::AgenticTaskStatus::Submitted,
         artifact_refs: artifact_refs.into_iter().map(str::to_string).collect(),
@@ -7961,6 +7959,10 @@ pub(super) struct DelegatedAgenticProtocolState {
     pub(super) task_id: String,
     pub(super) mode: String,
     pub(super) purpose: harness_contract::agent_action::TaskPurpose,
+    /// This Task is the Objective's review carrier: its acceptance carries the
+    /// Runtime-written duty (append at publish only while the Goal waits on the
+    /// original-intent review). Any other exploration Task is ordinary work.
+    pub(super) review_carrier: bool,
     pub(super) tool_ceiling: BTreeSet<String>,
     pub(super) status: crate::AgenticTaskStatus,
     pub(super) artifact_refs: Vec<String>,
@@ -8011,10 +8013,15 @@ impl DelegatedAgenticProtocolState {
                 crate::agentic::order_contract::REVIEWER_SCOPE_DISCIPLINE,
                 self.program_id
             ),
-            _ if self.purpose == harness_contract::agent_action::TaskPurpose::Exploration => format!(
+            _ if self.review_carrier => format!(
                 "Runtime collaboration protocol: exploration Task `{}` is still {:?}. {} {} Program `{}`.{}",
                 self.task_id, self.status, crate::agentic::order_contract::EXPLORATION_CLOSEOUT_CONTRACT,
                 crate::agentic::order_contract::REVIEW_CARRIER_DUTY,
+                self.program_id, rework_note,
+            ),
+            _ if self.purpose == harness_contract::agent_action::TaskPurpose::Exploration => format!(
+                "Runtime collaboration protocol: exploration Task `{}` is still {:?}. {} Program `{}`.{}",
+                self.task_id, self.status, crate::agentic::order_contract::EXPLORATION_CLOSEOUT_CONTRACT,
                 self.program_id, rework_note,
             ),
             _ if self.artifact_refs.is_empty() => format!(
@@ -8254,6 +8261,8 @@ pub(super) fn delegated_agentic_protocol_state(
         task_id,
         mode: mode.to_string(),
         purpose: task.purpose,
+        review_carrier: task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+            && task.acceptance.contains(crate::agentic::order_contract::REVIEW_CARRIER_DUTY),
         tool_ceiling: packet.allowed_tools.iter().cloned().collect(),
         status: task.status,
         artifact_refs: artifacts

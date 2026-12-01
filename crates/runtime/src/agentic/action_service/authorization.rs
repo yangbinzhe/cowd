@@ -441,7 +441,7 @@ fn validate_task_withdraw(
 /// work: the missing durable fact will not appear by trying again. Two such
 /// losses are enough to make the condition actor-visible instead of an
 /// endless publish -> dispatch -> fail loop.
-fn structural_execution_exhausted(projection: &AgenticProgramProjection) -> Option<String> {
+pub(crate) fn structural_execution_exhausted(projection: &AgenticProgramProjection) -> Option<String> {
     let blocked: Vec<&str> = projection
         .tasks
         .values()
@@ -471,7 +471,15 @@ fn validate_task_publish(
     {
         return Some((
             "delivery_work_already_accepted",
-            "Every delivery Task is already accepted. Do not publish more delivery work: call objective_complete_request (Runtime verifies the Objective and rejects it if a condition regressed), or publish purpose=exploration for the independent review.".to_string(),
+            // X8: the old text made objective_complete_request the first choice
+            // even while the Objective waited on its review, where that request
+            // is reopened and result production is frozen - the only reachable
+            // route there is the review carrier, so the route constant is the
+            // instruction, not a re-worded copy.
+            format!(
+                "Every delivery Task is already accepted. Do not publish more delivery work. While the Objective still waits on its original-intent review, further completion requests are reopened: take the review route instead. {} Once every result is reviewed, request completion with objective_complete_request (the Runtime verifies the Objective and rejects it if a condition regressed).",
+                crate::agentic::order_contract::REVIEW_CARRIER_ROUTE
+            ),
         ));
     }
     if let Some(blocked) = structural_execution_exhausted(projection) {
@@ -1065,8 +1073,15 @@ fn validate_task_review(
     // A review carrier (purpose=exploration) owes no deliverable: the claiming
     // reviewer accepts it directly from Claimed. A delivery Task still needs a
     // submission (run129: the carrier's reviewer deadlocked between a refused
-    // submit and a refused `task_not_submitted` review).
-    let carrier_review = task.purpose == harness_contract::agent_action::TaskPurpose::Exploration
+    // submit and a refused `task_not_submitted` review). Only a real carrier
+    // (exploration while the Goal waits on the original-intent review) gets
+    // this; any other exploration Task still owes its submission, and its
+    // producer still may not review its own work.
+    let carrier = crate::agentic::order_contract::is_review_carrier(
+        task,
+        projection.original_intent_review_wait_reason(),
+    );
+    let carrier_review = carrier
         && matches!(
             task.status,
             AgenticTaskStatus::Claimed | AgenticTaskStatus::Submitted
@@ -1074,14 +1089,13 @@ fn validate_task_review(
     if task.status != AgenticTaskStatus::Submitted && !carrier_review {
         return Some(("task_not_submitted", input.task_ref.clone()));
     }
-    if task.purpose != harness_contract::agent_action::TaskPurpose::Exploration
-        && task.claimant.as_deref() == actor_agent_id(envelope)
+    if !carrier && task.claimant.as_deref() == actor_agent_id(envelope)
     {
         return Some(("self_review_forbidden", input.task_ref.clone()));
     }
     if task.claim_execution_id.is_some()
         && task.claim_execution_id == envelope.actor.execution_id
-        && task.purpose != harness_contract::agent_action::TaskPurpose::Exploration
+        && !carrier
     {
         return Some((
             "self_review_forbidden",
@@ -1100,84 +1114,55 @@ fn validate_task_review(
             "independent review must cite inspected tool:// or artifact:// evidence".to_string(),
         ));
     }
-    // A rework must name the declared criterion it failed.
-    //
-    // Nothing validated what a reviewer demanded. One live run's reviewer required
-    // "documented domains" the isolated workspace could not supply, and another
-    // required a mathematically correct counterexample construction the operator
-    // never asked for; both were accepted, and the author was sent back to redo work
-    // the operator's own criteria did not require. The rework loop that ended those
-    // runs was manufactured here, not by the author.
-    //
-    // 032 K1 (B1): anchor against the compiled criterion record - the
-    // publish-time single source produced by `compile_task_obligations`. The
-    // old gate ran only when `acceptance_checks` was non-empty, so a prose-only
-    // Task left reviewers free to reject against standards nobody declared;
-    // the authoritative prose is now itself a criterion (`key=acceptance`),
-    // which closes exactly that hole. A hand-built fixture without compiled
-    // obligations keeps the previous checks-only behavior unchanged.
+    // A rework is anchored on ONE thing: the operator's own wording, quoted in
+    // `operator_requirement`. Nothing validated what a reviewer demanded: one
+    // live run's reviewer required "documented domains" the isolated workspace
+    // could not supply, and another required a counterexample construction the
+    // operator never asked for; both were accepted, and the author was sent back
+    // to redo work the operator's criteria did not require. The old guard here
+    // added a second, different anchor - `reason` had to contain the first 12
+    // characters of a Task acceptance criterion - while REVIEWER_SCOPE_DISCIPLINE
+    // and the tool description anchor the operator requirement. One rework had
+    // to satisfy both. The Task criteria are still listed so the reviewer sees
+    // what it may reject against, but the anchor is the requirement quote:
+    // `requirement_cites_objective`, the same function the apply path uses
+    // against the bound Goal objective. Without a Goal the Program objective is
+    // the bound objective, so the same check runs here; with a Goal the apply
+    // path holds the authoritative text and this guard only requires a quote.
     if input.decision == TaskReviewDecision::Rework {
-        // 032 K1b (B1): the authoritative prose is itself a criterion, so a
-        // prose-only Task is never exempt from the anchor. The set below always
-        // carries the prose - the old "no compiled record and no checks => skip
-        // the anchor" path let a reviewer reject against standards nobody
-        // declared, which is the hole the two live runs fell into.
-        // 033 S8: the review duty lives in its own projection slot, so the
-        // anchor reads only the acceptance obligations - a duty the Runtime
-        // owes is never a criterion a reviewer may reject against.
-        let mut criteria: Vec<&str> = if task.obligations.is_empty() {
-            task.acceptance_checks.iter().map(String::as_str).collect()
-        } else {
-            task.obligations.iter().map(|item| item.text.as_str()).collect()
-        };
-        let prose = task.acceptance.trim();
-        if !prose.is_empty() && !criteria.iter().any(|criterion| criterion.trim() == prose) {
-            criteria.push(prose);
-        }
-        if !criteria.is_empty() {
-            let anchored = criteria.iter().any(|criterion| {
-                let needle = criterion.trim();
-                // Criteria are prose, so match on a distinctive run rather
-                // than the whole string: a reviewer paraphrases, but it
-                // cannot paraphrase away the subject of the criterion.
-                // The run is now taken over the authoritative prose too, so
-                // the window cannot assume byte==char: walk down to a char
-                // boundary before slicing.
-                let mut head = needle.len().min(12);
-                while head > 0 && !needle.is_char_boundary(head) {
-                    head -= 1;
-                }
-                needle.len() >= 12 && head > 0 && input.reason.contains(&needle[..head])
-                    || needle.len() < 12 && input.reason.contains(needle)
-            });
-            if !anchored {
-                let declared = if task.obligations.is_empty() {
-                    criteria
-                        .iter()
-                        .map(|criterion| format!("- {criterion}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    task.obligations
-                        .iter()
-                        .map(|item| {
-                            format!("- {} ({})", item.text, if item.authoritative { "authoritative" } else { "hint" })
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
-                return Some((
-                    "rework_without_declared_criterion",
-                    format!(
-                        "a rework must name the declared acceptance criterion it failed. \
-                         This Task declares:\n{declared}\n\
-                         Quote the criterion you are rejecting. If your objection is \
-                         outside these criteria, it may be recorded in `reason` alongside \
-                         an accept as a non-blocking observation - it cannot force the \
-                         author to redo work the operator did not ask for."
-                    ),
-                ));
-            }
+        let quote = input
+            .operator_requirement
+            .as_deref()
+            .map(str::trim)
+            .filter(|quote| !quote.is_empty());
+        let cited = quote.is_some_and(|quote| {
+            projection.root_execution_id.is_some()
+                || super::requirement_cites_objective(&projection.objective_summary, quote)
+        });
+        if !cited {
+            let declared = if task.obligations.is_empty() {
+                task.acceptance_checks
+                    .iter()
+                    .map(|criterion| format!("- {criterion}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            } else {
+                task.obligations
+                    .iter()
+                    .map(|item| {
+                        format!("- {} ({})", item.text, if item.authoritative { "authoritative" } else { "hint" })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            return Some((
+                "rework_without_declared_criterion",
+                format!(
+                    "a rework must be anchored on the operator's own wording: quote the exact relevant                      original operator sentence in operator_requirement (copy it from the Goal objective in                      state_inspect, or the frozen Program objective when no Goal exists) and explain the                      missing deliverable in reason. The Task operationalizes:\n{declared}\n\
+                     If your objection is outside these criteria, record it in `reason` alongside an                      accept as a non-blocking observation - it cannot force the author to redo work the                      operator did not ask for. {}",
+                    crate::agentic::order_contract::REVIEWER_SCOPE_DISCIPLINE
+                ),
+            ));
         }
     }
     if let Some(reference) = input
@@ -1563,9 +1548,90 @@ mod reclaim_discipline_tests {
             .expect("a rework against standards nobody declared must be refused by name");
         assert_eq!(rejection.0, "rework_without_declared_criterion");
         assert!(rejection.1.contains("authoritative"), "the refusal lists the real criteria:\n{}", rejection.1);
-        request.action = unanchored("the answer quotes Cargo.toml exactly is missing at line 12");
+        assert!(rejection.1.contains("operator_requirement"), "the refusal names the one anchor:\n{}", rejection.1);
+    }
+
+    /// X8: while the Objective waits on its review, objective_complete_request
+    /// is reopened and result production is frozen, so the delivery-complete
+    /// refusal must not offer it as the first choice. It references the review
+    /// route constant instead of a re-worded copy of the route.
+    #[test]
+    fn delivery_complete_refusal_routes_to_the_carrier_not_to_completion_first() {
+        let mut projection = projection_with_streak(0);
+        projection.tasks.get_mut("task").unwrap().status = AgenticTaskStatus::Accepted;
+        let mut request = envelope("exec-1");
+        request.action = AgentAction::TaskPublish(
+            serde_json::from_value(serde_json::json!({
+                "team_ref": "team",
+                "title": "more delivery",
+                "objective": "more",
+                "acceptance": "more",
+                "purpose": "delivery"
+            }))
+            .expect("publish input"),
+        );
+        let (code, detail) = validate_transition(&projection, &request, 10_000, None)
+            .expect("a fifth delivery Task after 4/4 accepted must be refused by name");
+        assert_eq!(code, "delivery_work_already_accepted");
+        let route = crate::agentic::order_contract::REVIEW_CARRIER_ROUTE;
+        assert!(detail.contains(route), "the route is referenced, not re-worded:\n{detail}");
+        let route_at = detail.find(route).expect("route position");
+        let completion_at = detail.find("objective_complete_request").expect("completion is still named");
+        assert!(route_at < completion_at, "the reachable route comes first:\n{detail}");
+        assert!(detail.contains("reopened"), "why completion is not first:\n{detail}");
+    }
+
+    /// 僵硬 (cross-layer review 4.3): the rework anchor is the operator's own
+    /// wording quoted in operator_requirement - the same anchor
+    /// REVIEWER_SCOPE_DISCIPLINE and the tool description name. The old guard
+    /// demanded a second, different anchor (the first 12 characters of a Task
+    /// criterion inside reason); a reason that explains the gap in the
+    /// reviewer's own words is no longer refused when the requirement is quoted.
+    #[test]
+    fn rework_anchors_on_operator_requirement_not_on_a_reason_prefix() {
+        use harness_contract::agent_action::{TaskReviewDecision, TaskReviewInput};
+        let acceptance = "the answer quotes Cargo.toml exactly";
+        let mut projection = projection_with_streak(0);
+        projection.objective_summary = format!("Write the report; {acceptance}.");
+        assert!(projection.root_execution_id.is_none(), "fixture: the Program objective is the bound objective");
+        {
+            let task = projection.tasks.get_mut("task").unwrap();
+            task.status = AgenticTaskStatus::Submitted;
+            task.claimant = Some("agent:author".to_string());
+            task.claim_execution_id = Some("exec-author".to_string());
+            task.acceptance = acceptance.to_string();
+            task.acceptance_checks = Vec::new();
+            task.obligations = crate::agentic::work_market::compile_task_obligations(
+                acceptance, &task.acceptance_checks, task.criterion_source,
+            );
+        }
+        let mut request = envelope("exec-1");
+        let review = |reason: &str, requirement: Option<&str>| AgentAction::TaskReview(TaskReviewInput {
+            gaps: Vec::new(),
+            directed_actions: Vec::new(),
+            task_ref: "task".into(),
+            decision: TaskReviewDecision::Rework,
+            reason: reason.into(),
+            operator_requirement: requirement.map(str::to_string),
+            evidence_refs: vec!["tool://call-9-0123456789abcdef".into()],
+        });
+        // No quote at all: refused, and the refusal names the anchor.
+        request.action = review("line 12 is wrong", None);
+        let rejection = validate_transition(&projection, &request, 10_000, None)
+            .expect("a rework without the operator's wording must be refused by name");
+        assert_eq!(rejection.0, "rework_without_declared_criterion");
+        // A quote that is not the operator's wording: refused.
+        request.action = review("line 12 is wrong", Some("every file must carry a hazard scan"));
+        assert_eq!(
+            validate_transition(&projection, &request, 10_000, None).map(|rejection| rejection.0),
+            Some("rework_without_declared_criterion")
+        );
+        // The operator's sentence, quoted with the reviewer's own note, and a
+        // reason that does NOT contain the criterion's 12-character prefix:
+        // accepted - one anchor, the operator requirement.
+        request.action = review("the exact quotation is absent at line 12", Some("the answer quotes Cargo.toml exactly; the quote is missing"));
         assert!(validate_transition(&projection, &request, 10_000, None).is_none(),
-            "quoting the compiled prose anchors the rework");
+            "a quoted operator requirement anchors the rework; reason needs no criterion prefix");
     }
 
     #[test]
