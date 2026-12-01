@@ -6011,7 +6011,10 @@ fn retain_agentic_program_checkpoint(
         ContextRole::TaskState,
         checkpoint,
     );
-    item.authority = ContextAuthority::Tool;
+    // Runtime-owned Program state is a trusted System channel, not a Tool
+    // observation. It must survive context compaction without impersonating an
+    // artifact receipt; the revision remains an explicit source reference.
+    item.authority = ContextAuthority::System;
     item.visibility = ContextVisibility::Private;
     item.source_version = Some(program.revision.to_string());
     item.evidence = vec![format!("program_revision:{}", program.revision)];
@@ -9238,7 +9241,7 @@ fn early_tool_rejection_reason(
     if !call.depends_on.is_empty() {
         return Some("declared_dependency_waits_for_finalized_dag");
     }
-    if !task.can_parallelize
+    if task.has_unknown_resource_footprint()
         || task.safety_category != crate::ToolSafetyCategory::ReadOnly
         || task.purity != crate::governed_tool_plan::ToolPurity::ReadOnlyIdempotent
         || task.resource_scope.unknown
@@ -9659,6 +9662,7 @@ impl<T: ToolExecutor> crate::conversation::EarlyToolDispatcher for HostEarlyTool
                 original_replays: None,
                 idempotency_keys: Some(&idempotency_keys),
                 invocations: Arc::clone(&early_invocations),
+                local_ceiling: 1,
             };
             if context
                 .event_bus
@@ -11672,6 +11676,7 @@ struct HostGovernedToolContext<'a> {
     original_replays: Option<&'a BTreeMap<String, HostOriginalReplay>>,
     idempotency_keys: Option<&'a std::collections::HashMap<String, String>>,
     invocations: Arc<Mutex<HashMap<String, ToolInvocationRecord>>>,
+    local_ceiling: usize,
 }
 
 fn rejected_tool_invocations(

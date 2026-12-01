@@ -328,6 +328,7 @@ mod tests {
 
     fn event(sequence: usize, scope: &str, kind: &str) -> RuntimeEvent {
         RuntimeEvent {
+            event_id: Some(format!("event-{sequence}")),
             sequence: sequence as u64,
             commit_cursor: None,
             transaction_index: None,

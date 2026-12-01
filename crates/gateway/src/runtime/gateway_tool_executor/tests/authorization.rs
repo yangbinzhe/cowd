@@ -186,7 +186,7 @@
             task.resource_scope.kind == "internal_transaction"
                 && task.predecessors.is_empty()
                 && task.conflicts.is_empty()
-                && task.can_parallelize
+                && !task.has_unknown_resource_footprint()
         }));
     }
 

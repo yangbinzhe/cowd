@@ -30,6 +30,8 @@ struct RuntimeTimelineRef {
 
 #[derive(Clone, serde::Serialize)]
 pub(in crate::api_routes) struct RuntimeEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_id: Option<String>,
     sequence: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     commit_cursor: Option<u64>,
@@ -71,6 +73,7 @@ impl From<session::SessionDomainEvent> for RuntimeEvent {
         });
         let kind = event.kind;
         Self {
+            event_id: Some(event.event_id),
             sequence: event.sequence as u64,
             commit_cursor: None,
             transaction_index: None,
@@ -126,6 +129,7 @@ fn runtime_timeline_refs_from_payload(payload: &Value) -> Vec<RuntimeTimelineRef
 impl From<runtime::DurableRuntimeEvent> for RuntimeEvent {
     fn from(event: runtime::DurableRuntimeEvent) -> Self {
         Self {
+            event_id: Some(event.event_id),
             sequence: event.sequence,
             commit_cursor: Some(event.commit_cursor),
             transaction_index: Some(event.transaction_index),
@@ -1518,6 +1522,10 @@ async fn get_runtime_source_repair_plan(AxumState(state): AxumState<Arc<AppState
 #[serde(deny_unknown_fields)]
 pub(super) struct RuntimeTimelineParams {
     session_id: String,
+    /// Exact receipt read used by cursor-only observers. The event is always
+    /// resolved under the supplied session; a foreign id is a not-found.
+    #[serde(default)]
+    event_id: Option<String>,
     #[serde(default)]
     cursor: Option<String>,
     #[serde(default)]
@@ -1537,65 +1545,51 @@ struct RuntimeTimelineCursor {
 }
 
 impl RuntimeTimelineCursor {
-    const VERSION: &'static str = "v2";
-
     fn parse(value: Option<&str>) -> Result<Self, String> {
         let Some(value) = value else {
             return Ok(Self::default());
         };
-        let mut parts = value.split(':');
-        let version = parts.next().unwrap_or_default();
-        let session_position = parts
-            .next()
-            .ok_or_else(|| "timeline cursor is missing session position".to_string())?
-            .parse::<usize>()
-            .map_err(|_| "timeline cursor has invalid session position".to_string())?;
-        let runtime_commit_cursor = parts
-            .next()
-            .ok_or_else(|| "timeline cursor is missing runtime commit cursor".to_string())?;
-        let runtime_transaction_index = parts
-            .next()
-            .ok_or_else(|| "timeline cursor is missing runtime transaction index".to_string())?;
-        if version != Self::VERSION || parts.next().is_some() {
-            return Err("unsupported runtime timeline cursor".to_string());
-        }
-        let runtime_position = match (runtime_commit_cursor, runtime_transaction_index) {
-            ("-", "-") => None,
-            ("-", _) | (_, "-") => {
-                return Err("timeline cursor has an incomplete runtime position".to_string());
-            }
-            (commit_cursor, transaction_index) => Some(RuntimeTimelineRuntimePosition {
-                commit_cursor: commit_cursor
-                    .parse::<u64>()
-                    .map_err(|_| "timeline cursor has invalid runtime commit cursor".to_string())?,
-                transaction_index: transaction_index.parse::<u32>().map_err(|_| {
-                    "timeline cursor has invalid runtime transaction index".to_string()
-                })?,
-            }),
-        };
+        let cursor = runtime::observer_cursor::ObserverCursor::parse_timeline_cursor(value)?;
         Ok(Self {
-            session_position,
-            runtime_position,
+            session_position: usize::try_from(cursor.session_sequence).map_err(|_| {
+                "timeline cursor session position exceeds platform usize".to_string()
+            })?,
+            runtime_position: (cursor.runtime_commit_cursor != 0
+                || cursor.runtime_transaction_index != 0)
+                .then_some(RuntimeTimelineRuntimePosition {
+                    commit_cursor: cursor.runtime_commit_cursor,
+                    transaction_index: cursor.runtime_transaction_index,
+                }),
         })
     }
 
     fn encode(self) -> String {
-        match self.runtime_position {
-            Some(runtime) => format!(
-                "{}:{}:{}:{}",
-                Self::VERSION,
-                self.session_position,
-                runtime.commit_cursor,
-                runtime.transaction_index
-            ),
-            None => format!("{}:{}:-:-", Self::VERSION, self.session_position),
+        runtime::observer_cursor::ObserverCursor {
+            session_sequence: self.session_position as u64,
+            runtime_commit_cursor: self
+                .runtime_position
+                .map_or(0, |position| position.commit_cursor),
+            runtime_transaction_index: self
+                .runtime_position
+                .map_or(0, |position| position.transaction_index),
+            subscription_revision: 0,
         }
+        .encode_timeline_cursor()
     }
 }
 
 #[cfg(test)]
 mod timeline_cursor_tests {
     use super::{RuntimeTimelineCursor, RuntimeTimelineRuntimePosition};
+
+    #[test]
+    fn gateway_and_observer_share_the_same_timeline_cursor_wire_shape() {
+        for wire in ["v2:0:-:-", "v2:9:-:-", "v2:9:12:0", "v2:9:12:3"] {
+            let cursor = RuntimeTimelineCursor::parse(Some(wire)).unwrap();
+            assert_eq!(cursor.encode(), wire);
+        }
+        assert!(RuntimeTimelineCursor::parse(Some("v2:9:12:-")).is_err());
+    }
 
     #[tokio::test]
     async fn r453_byte_short_timeline_and_message_replay_follow_real_continuations() {
@@ -1652,6 +1646,7 @@ mod timeline_cursor_tests {
             super::AxumState(state.clone()),
             super::Query(super::RuntimeTimelineParams {
                 session_id: session.into(),
+                event_id: None,
                 cursor: None,
                 limit: Some(500),
             }),
@@ -1670,11 +1665,61 @@ mod timeline_cursor_tests {
             first["has_more"], true,
             "byte short page must not be advertised as EOF"
         );
+        let receipt = first["events"][0]["event_id"].as_str().unwrap();
+        let exact = super::get_runtime_timeline(
+            super::AxumState(state.clone()),
+            super::Query(super::RuntimeTimelineParams {
+                session_id: session.into(),
+                event_id: Some(receipt.into()),
+                cursor: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .into_response();
+        let exact: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(exact.into_body(), 2 * 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(exact["exact"], true);
+        assert_eq!(exact["events"].as_array().unwrap().len(), 1);
+        assert_eq!(exact["events"][0]["event_id"], receipt);
+        assert_eq!(exact["events"][0]["payload"], first["events"][0]["payload"]);
+        let foreign = super::get_runtime_timeline(
+            super::AxumState(state.clone()),
+            super::Query(super::RuntimeTimelineParams {
+                session_id: "foreign-session".into(),
+                event_id: Some(receipt.into()),
+                cursor: None,
+                limit: None,
+            }),
+        )
+        .await
+        .err()
+        .expect("foreign session exact read must fail closed");
+        assert_eq!(foreign.0, axum::http::StatusCode::NOT_FOUND);
+        let missing = super::get_runtime_timeline(
+            super::AxumState(state.clone()),
+            super::Query(super::RuntimeTimelineParams {
+                session_id: session.into(),
+                event_id: Some("missing-event".into()),
+                cursor: None,
+                limit: None,
+            }),
+        )
+        .await
+        .err()
+        .expect("missing exact read must fail closed");
+        assert_eq!(missing.0, axum::http::StatusCode::NOT_FOUND);
         let next = first["next_cursor"].as_str().unwrap().to_string();
         let second = super::get_runtime_timeline(
             super::AxumState(state.clone()),
             super::Query(super::RuntimeTimelineParams {
                 session_id: session.into(),
+                event_id: None,
                 cursor: Some(next),
                 limit: Some(500),
             }),
@@ -2737,10 +2782,104 @@ pub(super) async fn get_runtime_snapshot(
     }
 }
 
+const MAX_EXACT_TIMELINE_EVENT_PAGES: usize = 64;
+
+fn exact_timeline_event_response(session_id: &str, event: RuntimeEvent) -> Json<Value> {
+    let body_observed = event
+        .payload
+        .pointer("/_timeline_body/status")
+        .and_then(Value::as_str)
+        != Some("unobserved");
+    Json(serde_json::json!({
+        "session_id": session_id,
+        "events": [event],
+        "total": 1,
+        "exact": true,
+        "body_observed": body_observed,
+        "has_more": false,
+        "next_cursor": null,
+    }))
+}
+
+async fn exact_runtime_timeline_event(
+    state: &AppState,
+    session_id: &str,
+    event_id: &str,
+) -> Result<Json<Value>, (StatusCode, Json<ErrorResponse>)> {
+    let domain = state
+        .services
+        .session
+        .stored_session_input_journal(session_id, event_id)
+        .await
+        .map_err(|error| {
+            runtime_event_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read exact Session timeline event: {error}"),
+            )
+        })?;
+    if let Some(event) = domain {
+        return Ok(exact_timeline_event_response(
+            session_id,
+            RuntimeEvent::from(event),
+        ));
+    }
+
+    let mut after = None;
+    for _ in 0..MAX_EXACT_TIMELINE_EVENT_PAGES {
+        let page = state
+            .services
+            .runtime_events
+            .session_timeline_events(session_id, after, 500)
+            .map_err(|error| {
+                runtime_event_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to read exact Runtime timeline event: {error}"),
+                )
+            })?;
+        if let Some(event) = page
+            .events
+            .iter()
+            .find(|event| event.event_id == event_id)
+            .cloned()
+        {
+            return Ok(exact_timeline_event_response(
+                session_id,
+                RuntimeEvent::from(event),
+            ));
+        }
+        if !page.has_more {
+            break;
+        }
+        let Some(last) = page.events.last() else {
+            break;
+        };
+        let next = (last.commit_cursor, last.transaction_index);
+        if after == Some(next) {
+            break;
+        }
+        after = Some(next);
+    }
+    Err(runtime_event_error(
+        StatusCode::NOT_FOUND,
+        "runtime timeline event not found in session",
+    ))
+}
+
 pub(super) async fn get_runtime_timeline(
     AxumState(state): AxumState<Arc<AppState>>,
     Query(params): Query<RuntimeTimelineParams>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorResponse>)> {
+    if let Some(event_id) = params.event_id.as_deref() {
+        if event_id.trim().is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    error: "runtime timeline event_id must not be empty".into(),
+                }),
+            ));
+        }
+        return exact_runtime_timeline_event(&state, &params.session_id, event_id).await;
+    }
     let cursor = RuntimeTimelineCursor::parse(params.cursor.as_deref())
         .map_err(|error| (StatusCode::BAD_REQUEST, Json(ErrorResponse { error })))?;
     let limit = params.limit.unwrap_or(100).min(500);

@@ -66,6 +66,7 @@ pub(crate) fn run_deep_real_provider_review(
         "user_prompt_summary": summarize_text(&prompt, 1200)
     });
     let request = runtime::ApiRequest {
+        prepared_request_audit: None,
         bound_step: None,
         prompt: runtime::PromptAssembly::new(vec![
             "You are the AI reviewer for Cowd AI Harness deep-real evaluation.".to_string(),

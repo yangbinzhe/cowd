@@ -4703,47 +4703,49 @@ impl RuntimeServices {
             &orphan_source,
             Some(crate::agentic::resume::ResumeAdmissionDecision::Rebind { .. })
         );
-        let (from_turn_id, from_root_execution_id) = if let Some(
-            crate::agentic::resume::ResumeAdmissionDecision::Rebind {
+        let (from_turn_id, from_root_execution_id) =
+            if let Some(crate::agentic::resume::ResumeAdmissionDecision::Rebind {
                 from_turn_id,
                 from_root_execution_id,
-            },
-        ) = orphan_source
-        {
-            (from_turn_id, from_root_execution_id)
-        } else {
-            if matches!(
-                orphan_source,
-                Some(crate::agentic::resume::ResumeAdmissionDecision::InputAlreadyAdmitted)
-            ) {
-                return Err("program_resumed_input_admission_pending".into());
-            }
-            if matches!(
-                orphan_source,
-                Some(crate::agentic::resume::ResumeAdmissionDecision::AdmissionUnknown)
-                    | Some(crate::agentic::resume::ResumeAdmissionDecision::ClosureAlreadyAdvanced)
-            ) {
-                return Err("program_resumed_admission_state_unresolved".into());
-            }
-            if already_resumed {
-                let mut from_turn = program
-                    .resumed_from_turns
-                    .last()
-                    .cloned()
-                    .ok_or_else(|| "program_resumed_from_turn_unknown".to_string())?;
-                let mut from_root = program
-                    .resumed_from_roots
-                    .last()
-                    .cloned()
-                    .filter(|root| !root.trim().is_empty())
-                    .ok_or_else(|| "program_resumed_from_root_unknown".to_string())?;
-                // Crash after an orphan-rebind action but before its lookup record:
-                // the journal names the phantom Turn, while the prior binding proves
-                // which real root that phantom reservation had superseded.
-                if let Some(previous) = self.resume_binding_for_turn(session_id, &from_turn)? {
-                    if previous.program_id == program_id && previous.root_execution_id == from_root
-                    {
-                        let graph_exists = match self.graph_state_store.load(&from_root) {
+            }) = orphan_source
+            {
+                (from_turn_id, from_root_execution_id)
+            } else {
+                if matches!(
+                    orphan_source,
+                    Some(crate::agentic::resume::ResumeAdmissionDecision::InputAlreadyAdmitted)
+                ) {
+                    return Err("program_resumed_input_admission_pending".into());
+                }
+                if matches!(
+                    orphan_source,
+                    Some(crate::agentic::resume::ResumeAdmissionDecision::AdmissionUnknown)
+                        | Some(
+                            crate::agentic::resume::ResumeAdmissionDecision::ClosureAlreadyAdvanced
+                        )
+                ) {
+                    return Err("program_resumed_admission_state_unresolved".into());
+                }
+                if already_resumed {
+                    let mut from_turn = program
+                        .resumed_from_turns
+                        .last()
+                        .cloned()
+                        .ok_or_else(|| "program_resumed_from_turn_unknown".to_string())?;
+                    let mut from_root = program
+                        .resumed_from_roots
+                        .last()
+                        .cloned()
+                        .filter(|root| !root.trim().is_empty())
+                        .ok_or_else(|| "program_resumed_from_root_unknown".to_string())?;
+                    // Crash after an orphan-rebind action but before its lookup record:
+                    // the journal names the phantom Turn, while the prior binding proves
+                    // which real root that phantom reservation had superseded.
+                    if let Some(previous) = self.resume_binding_for_turn(session_id, &from_turn)? {
+                        if previous.program_id == program_id
+                            && previous.root_execution_id == from_root
+                        {
+                            let graph_exists = match self.graph_state_store.load(&from_root) {
                             Ok(_) => true,
                             Err(
                                 crate::execution_core::graph::ExecutionStateStoreError::NotFound {
@@ -4754,53 +4756,55 @@ impl RuntimeServices {
                                 return Err(format!("program_resumed_graph_lookup_failed:{error}"))
                             }
                         };
-                        let closure_advanced =
-                            crate::agentic::resume::closure_for_turn(&self.event_store, &previous)?
-                                .is_some();
-                        let input_exists = if graph_exists || closure_advanced {
-                            None
-                        } else {
-                            let query = self
-                                .session_query_port()
-                                .ok_or_else(|| "program_resumed_admission_unknown".to_string())?;
-                            Some(
-                                query
-                                    .runtime_input(&crate::agentic::resume::resume_request_id(
-                                        &previous.objective_id,
-                                        &previous.turn_id,
-                                    ))
-                                    .await
-                                    .map_err(|error| error.to_string())?
-                                    .is_some(),
-                            )
-                        };
-                        if matches!(
-                            crate::agentic::resume::decide_resume_admission(
-                                Some(&previous),
-                                crate::agentic::resume::ResumeAdmissionFacts {
-                                    graph_exists,
-                                    input_exists,
-                                    closure_advanced,
-                                },
-                            ),
-                            crate::agentic::resume::ResumeAdmissionDecision::Rebind { .. }
-                        ) {
-                            from_turn = previous.from_turn_id;
-                            from_root = previous.from_root_execution_id;
+                            let closure_advanced = crate::agentic::resume::closure_for_turn(
+                                &self.event_store,
+                                &previous,
+                            )?
+                            .is_some();
+                            let input_exists = if graph_exists || closure_advanced {
+                                None
+                            } else {
+                                let query = self.session_query_port().ok_or_else(|| {
+                                    "program_resumed_admission_unknown".to_string()
+                                })?;
+                                Some(
+                                    query
+                                        .runtime_input(&crate::agentic::resume::resume_request_id(
+                                            &previous.objective_id,
+                                            &previous.turn_id,
+                                        ))
+                                        .await
+                                        .map_err(|error| error.to_string())?
+                                        .is_some(),
+                                )
+                            };
+                            if matches!(
+                                crate::agentic::resume::decide_resume_admission(
+                                    Some(&previous),
+                                    crate::agentic::resume::ResumeAdmissionFacts {
+                                        graph_exists,
+                                        input_exists,
+                                        closure_advanced,
+                                    },
+                                ),
+                                crate::agentic::resume::ResumeAdmissionDecision::Rebind { .. }
+                            ) {
+                                from_turn = previous.from_turn_id;
+                                from_root = previous.from_root_execution_id;
+                            }
                         }
                     }
+                    (from_turn, from_root)
+                } else {
+                    (
+                        program.turn_id.clone(),
+                        program
+                            .root_execution_id
+                            .clone()
+                            .ok_or_else(|| "program_resumed_root_missing".to_string())?,
+                    )
                 }
-                (from_turn, from_root)
-            } else {
-                (
-                    program.turn_id.clone(),
-                    program
-                        .root_execution_id
-                        .clone()
-                        .ok_or_else(|| "program_resumed_root_missing".to_string())?,
-                )
-            }
-        };
+            };
         if !already_resumed {
             // The projection fold requires the action to start at the current
             // (possibly phantom) Turn. The durable binding below still points

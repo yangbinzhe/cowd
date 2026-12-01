@@ -8,6 +8,9 @@ use std::pin::Pin;
 use futures::stream::FuturesUnordered;
 use futures::{FutureExt, StreamExt};
 
+use crate::execution_core::graph::{
+    now_ms, OverlapObservation, OverlapObserver, TaskLifecycle,
+};
 use crate::governed_tool_plan::{GovernedToolPlanTask, ValidatedGovernedToolDag};
 
 pub type GovernedToolFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -30,6 +33,13 @@ pub trait GovernedToolExecutionContext: Send + Sync {
     type Receipt: Send;
 
     fn local_ceiling(&self) -> usize;
+
+    fn task_lifecycle_identity(&self, task: &GovernedToolPlanTask) -> (String, String) {
+        (
+            task.invocation.invocation_id.clone(),
+            task.idempotency_key.clone(),
+        )
+    }
 
     fn is_cancelled(&self) -> bool {
         false
@@ -77,7 +87,11 @@ pub trait GovernedToolExecutionContext: Send + Sync {
     /// A returned outcome is not itself proof that a refusal was committed.
     /// Owners must authenticate a durable receipt for this exact task before
     /// conflict-only successors can be released.
-    fn refusal_receipt_is_durable(&self, _task: &GovernedToolPlanTask, _receipt: &Self::Receipt) -> bool {
+    fn refusal_receipt_is_durable(
+        &self,
+        _task: &GovernedToolPlanTask,
+        _receipt: &Self::Receipt,
+    ) -> bool {
         false
     }
 
@@ -127,10 +141,15 @@ pub enum GovernedToolTaskTerminal<O> {
 impl<O> GovernedToolTaskTerminal<O> {
     pub(crate) fn undispatched_reason(&self) -> Option<String> {
         match self {
-            Self::Refused { reason } => Some(format!("admission refused before dispatch: {reason}")),
-            Self::Blocked { predecessor_id, reason } => {
-                Some(format!("blocked before dispatch by predecessor `{predecessor_id}`: {reason}"))
+            Self::Refused { reason } => {
+                Some(format!("admission refused before dispatch: {reason}"))
             }
+            Self::Blocked {
+                predecessor_id,
+                reason,
+            } => Some(format!(
+                "blocked before dispatch by predecessor `{predecessor_id}`: {reason}"
+            )),
             _ => None,
         }
     }
@@ -146,18 +165,33 @@ mod undispatched_733_tests {
 
     #[test]
     fn only_scheduler_proven_non_execution_is_a_refusal() {
-        let refused = GovernedToolTaskTerminal::<()>::Refused { reason: "policy".into() };
+        let refused = GovernedToolTaskTerminal::<()>::Refused {
+            reason: "policy".into(),
+        };
         let blocked = GovernedToolTaskTerminal::<()>::Blocked {
-            predecessor_id: "original-call".into(), reason: "ordinary IO failure".into(),
+            predecessor_id: "original-call".into(),
+            reason: "ordinary IO failure".into(),
         };
         assert!(refused.undispatched_reason().unwrap().contains("policy"));
-        assert!(blocked.undispatched_reason().unwrap().contains("original-call"));
+        assert!(blocked
+            .undispatched_reason()
+            .unwrap()
+            .contains("original-call"));
         for terminal in [
             GovernedToolTaskTerminal::Succeeded(()),
-            GovernedToolTaskTerminal::FailedOutput { output: (), error: "IO".into() },
-            GovernedToolTaskTerminal::Failed { error: "unknown".into() },
-            GovernedToolTaskTerminal::Cancelled { reason: "not physical proof".into() },
-            GovernedToolTaskTerminal::Panicked { reason: "may have started".into() },
+            GovernedToolTaskTerminal::FailedOutput {
+                output: (),
+                error: "IO".into(),
+            },
+            GovernedToolTaskTerminal::Failed {
+                error: "unknown".into(),
+            },
+            GovernedToolTaskTerminal::Cancelled {
+                reason: "not physical proof".into(),
+            },
+            GovernedToolTaskTerminal::Panicked {
+                reason: "may have started".into(),
+            },
         ] {
             assert!(terminal.undispatched_reason().is_none());
         }
@@ -185,6 +219,8 @@ pub struct GovernedToolExecutionReport<O, R> {
     pub max_active: usize,
     /// Observed active ceiling per governed safety category.
     pub max_active_by_category: BTreeMap<String, usize>,
+    pub lifecycles: Vec<TaskLifecycle>,
+    pub overlap: OverlapObservation,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -194,6 +230,7 @@ struct WorkerCompletion<O, A> {
     task_index: usize,
     terminal: GovernedToolTaskTerminal<O>,
     admission: A,
+    lifecycle: TaskLifecycle,
 }
 
 type WorkerFuture<'a, O, A> = Pin<Box<dyn Future<Output = WorkerCompletion<O, A>> + Send + 'a>>;
@@ -209,6 +246,7 @@ struct GovernedToolExecutorState<O, R> {
     completion_order: Vec<String>,
     max_active: usize,
     max_active_by_category: BTreeMap<String, usize>,
+    lifecycles: Vec<TaskLifecycle>,
 }
 
 impl<O, R> GovernedToolExecutorState<O, R> {
@@ -237,6 +275,23 @@ impl<O, R> GovernedToolExecutorState<O, R> {
             completion_order: Vec::with_capacity(dag.tasks.len()),
             max_active: 0,
             max_active_by_category: BTreeMap::new(),
+            lifecycles: dag
+                .tasks
+                .iter()
+                .map(|task| TaskLifecycle {
+                    plan_id: dag.plan_id.clone(),
+                    task_id: task.tool_call_id.clone(),
+                    attempt_id: task.invocation.invocation_id.clone(),
+                    admission_id: task.idempotency_key.clone(),
+                    ready_at_ms: now_ms(),
+                    admitted_at_ms: None,
+                    physical_started_at_ms: None,
+                    physical_finished_at_ms: None,
+                    terminal_committed_at_ms: None,
+                    outcome: "pending".into(),
+                    footprints: task.resource_footprints.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -339,6 +394,21 @@ impl GovernedToolExecutor {
             .iter()
             .map(|index| dag.tasks[*index].tool_call_id.clone())
             .collect();
+        let lifecycles = state.lifecycles;
+        let mut conflicts = Vec::new();
+        for left in 0..dag.tasks.len() {
+            for right in (left + 1)..dag.tasks.len() {
+                if let Some(conflict) = crate::execution_core::graph::conflict_graph(
+                    &dag.tasks[left].resource_footprints,
+                    &dag.tasks[right].resource_footprints,
+                    left,
+                    right,
+                ) {
+                    conflicts.push(conflict);
+                }
+            }
+        }
+        let overlap = OverlapObserver.observe(&dag.plan_id, &lifecycles, &conflicts);
         GovernedToolExecutionReport {
             outcomes: state.outcomes.into_iter().flatten().collect(),
             completion_order: state.completion_order,
@@ -346,6 +416,8 @@ impl GovernedToolExecutor {
             blocked_task_ids,
             max_active: state.max_active,
             max_active_by_category: state.max_active_by_category,
+            lifecycles,
+            overlap,
         }
     }
 }
@@ -367,11 +439,16 @@ async fn seed_precompleted<C>(
         };
         state.ready.remove(&(task.original_call_index, *task_index));
         state.lifecycle_started.insert(*task_index);
+        state.lifecycles[*task_index].terminal_committed_at_ms = Some(now_ms());
+        state.lifecycles[*task_index].outcome = lifecycle_outcome(&terminal);
         // Same distinction as in finish_task: a pre-recorded refusal never ran,
         // so it must not take independent conflict-only successors with it.
-        let predecessor_refused = matches!(terminal, GovernedToolTaskTerminal::Refused { .. }
-            | GovernedToolTaskTerminal::Failed { .. } | GovernedToolTaskTerminal::FailedOutput { .. })
-            && context.refusal_receipt_is_durable(task, &receipt);
+        let predecessor_refused = matches!(
+            terminal,
+            GovernedToolTaskTerminal::Refused { .. }
+                | GovernedToolTaskTerminal::Failed { .. }
+                | GovernedToolTaskTerminal::FailedOutput { .. }
+        ) && context.refusal_receipt_is_durable(task, &receipt);
         let succeeded = terminal.succeeded();
         let failure_reason = (!succeeded).then(|| terminal_reason(&terminal));
         state.record(
@@ -437,10 +514,16 @@ where
         match context.try_admit(task).await {
             GovernedToolAdmission::Granted(admission) => {
                 admitted_any = true;
+                state.lifecycles[task_index].admitted_at_ms = Some(now_ms());
+                let (attempt_id, admission_id) = context.task_lifecycle_identity(task);
+                state.lifecycles[task_index].attempt_id = attempt_id;
+                state.lifecycles[task_index].admission_id = admission_id;
                 notify_task_started(context, state, task_index, task);
                 let worker_task = task.clone();
+                let mut lifecycle = state.lifecycles[task_index].clone();
                 workers.push(Box::pin(async move {
                     let mut admission = admission;
+                    lifecycle.physical_started_at_ms = Some(now_ms());
                     let terminal =
                         match AssertUnwindSafe(context.execute(&worker_task, &mut admission))
                             .catch_unwind()
@@ -464,6 +547,7 @@ where
                         task_index,
                         terminal,
                         admission,
+                        lifecycle,
                     }
                 }));
                 state.active.insert(task_index);
@@ -496,8 +580,14 @@ where
             }
             GovernedToolAdmission::Failed(error) => {
                 admitted_any = true;
-                finish_task(dag, context, state, task_index,
-                    GovernedToolTaskTerminal::Failed { error }).await;
+                finish_task(
+                    dag,
+                    context,
+                    state,
+                    task_index,
+                    GovernedToolTaskTerminal::Failed { error },
+                )
+                .await;
             }
         }
     }
@@ -510,25 +600,16 @@ fn task_can_start<O, R>(
     task_index: usize,
 ) -> bool {
     let task = &dag.tasks[task_index];
-    if !task.can_parallelize && !state.active.is_empty() {
-        return false;
-    }
-    if state
-        .active
-        .iter()
-        .any(|index| !dag.tasks[*index].can_parallelize)
-    {
-        return false;
-    }
+    // Admission is the final physical裁决: recompute from the canonical
+    // footprints instead of trusting only compile-time conflict annotations.
     if state.active.iter().any(|index| {
-        let active = &dag.tasks[*index];
-        task.conflicts
-            .iter()
-            .any(|conflict| conflict.tool_call_id == active.tool_call_id)
-            || active
-                .conflicts
-                .iter()
-                .any(|conflict| conflict.tool_call_id == task.tool_call_id)
+        crate::execution_core::graph::conflict_graph(
+            &task.resource_footprints,
+            &dag.tasks[*index].resource_footprints,
+            task_index,
+            *index,
+        )
+        .is_some()
     }) {
         return false;
     }
@@ -538,6 +619,19 @@ fn task_can_start<O, R>(
         .filter(|index| dag.tasks[**index].safety_category == task.safety_category)
         .count();
     active_in_category < task.max_concurrency.max(1)
+}
+
+fn lifecycle_outcome<O>(terminal: &GovernedToolTaskTerminal<O>) -> String {
+    match terminal {
+        GovernedToolTaskTerminal::Succeeded(_) => "succeeded",
+        GovernedToolTaskTerminal::FailedOutput { .. } => "failed_output",
+        GovernedToolTaskTerminal::Failed { .. } => "failed",
+        GovernedToolTaskTerminal::Refused { .. } => "refused",
+        GovernedToolTaskTerminal::Blocked { .. } => "blocked",
+        GovernedToolTaskTerminal::Cancelled { .. } => "cancelled",
+        GovernedToolTaskTerminal::Panicked { .. } => "panicked",
+    }
+    .to_string()
 }
 
 fn safety_category_name(task: &GovernedToolPlanTask) -> &'static str {
@@ -562,9 +656,12 @@ async fn handle_joined<C>(
         task_index,
         terminal,
         admission,
+        mut lifecycle,
     } = completion;
-    state.active.remove(&task_index);
+    lifecycle.physical_finished_at_ms = Some(now_ms());
+    state.lifecycles[task_index] = lifecycle;
     finish_task(dag, context, state, task_index, terminal).await;
+    state.active.remove(&task_index);
     drop(admission);
 }
 
@@ -589,15 +686,25 @@ async fn finish_task<C>(
         Ok(receipt) => (Some(receipt), None),
         Err(error) => (None, Some(error)),
     };
-    let predecessor_refused = matches!(terminal, GovernedToolTaskTerminal::Refused { .. }
-        | GovernedToolTaskTerminal::Failed { .. } | GovernedToolTaskTerminal::FailedOutput { .. })
-        && receipt.as_ref().is_some_and(|proof| context.refusal_receipt_is_durable(task, proof));
+    let predecessor_refused = matches!(
+        terminal,
+        GovernedToolTaskTerminal::Refused { .. }
+            | GovernedToolTaskTerminal::Failed { .. }
+            | GovernedToolTaskTerminal::FailedOutput { .. }
+    ) && receipt
+        .as_ref()
+        .is_some_and(|proof| context.refusal_receipt_is_durable(task, proof));
     let succeeded = terminal.succeeded() && receipt.is_some();
     let failure_reason = (!succeeded).then(|| match &terminal_commit_error {
-        Some(error) => format!("durable terminal commit failed: {error}; original terminal: {}", terminal_reason(&terminal)),
+        Some(error) => format!(
+            "durable terminal commit failed: {error}; original terminal: {}",
+            terminal_reason(&terminal)
+        ),
         None => terminal_reason(&terminal),
     });
     context.on_task_terminal(task, &terminal, receipt.as_ref());
+    state.lifecycles[task_index].terminal_committed_at_ms = receipt.as_ref().map(|_| now_ms());
+    state.lifecycles[task_index].outcome = lifecycle_outcome(&terminal);
     state.record(
         task_index,
         task,
@@ -640,12 +747,22 @@ async fn finish_task<C>(
 /// Only a known compiled conflict without an explicit or unknown edge is safe
 /// to release after an authenticated refusal. Missing edge metadata stays closed.
 fn is_conflict_only_dependency(task: &GovernedToolPlanTask, predecessor_id: &str) -> bool {
-    if task.invocation.explicit_dependencies.iter().any(|dependency| dependency.depends_on == predecessor_id) {
+    if task
+        .invocation
+        .explicit_dependencies
+        .iter()
+        .any(|dependency| dependency.depends_on == predecessor_id)
+    {
         return false;
     }
-    let mut edges = task.invocation.compiled_dependencies.iter()
-        .filter(|dependency| dependency.depends_on == predecessor_id).peekable();
-    edges.peek().is_some() && edges.all(|dependency| dependency.reason.starts_with("compiled_conflict:"))
+    let mut edges = task
+        .invocation
+        .compiled_dependencies
+        .iter()
+        .filter(|dependency| dependency.depends_on == predecessor_id)
+        .peekable();
+    edges.peek().is_some()
+        && edges.all(|dependency| dependency.reason.starts_with("compiled_conflict:"))
 }
 
 /// Propagate a predecessor's failure to its descendants.
@@ -674,7 +791,14 @@ async fn block_descendants<C>(
     let mut pending = dag.tasks[failed_index]
         .successors
         .iter()
-        .map(|index| (*index, failed_id.clone(), reason.clone(), predecessor_refused))
+        .map(|index| {
+            (
+                *index,
+                failed_id.clone(),
+                reason.clone(),
+                predecessor_refused,
+            )
+        })
         .collect::<Vec<_>>();
     while let Some((task_index, predecessor_id, block_reason, directly_refused)) = pending.pop() {
         if state.terminal.contains(&task_index) {
@@ -690,9 +814,7 @@ async fn block_descendants<C>(
             state.remaining_indegree[task_index] =
                 state.remaining_indegree[task_index].saturating_sub(1);
             if state.remaining_indegree[task_index] == 0 {
-                state
-                    .ready
-                    .insert((task.original_call_index, task_index));
+                state.ready.insert((task.original_call_index, task_index));
             }
             continue;
         }
@@ -702,11 +824,14 @@ async fn block_descendants<C>(
             predecessor_id,
             reason: block_reason,
         };
-        let (receipt, terminal_commit_error) = match context.commit_terminal(task, &terminal).await {
+        let (receipt, terminal_commit_error) = match context.commit_terminal(task, &terminal).await
+        {
             Ok(receipt) => (Some(receipt), None),
             Err(error) => (None, Some(error)),
         };
         context.on_task_terminal(task, &terminal, receipt.as_ref());
+        state.lifecycles[task_index].terminal_committed_at_ms = receipt.as_ref().map(|_| now_ms());
+        state.lifecycles[task_index].outcome = lifecycle_outcome(&terminal);
         state.record(
             task_index,
             task,
@@ -750,11 +875,14 @@ async fn cancel_remaining<C>(
         let terminal = GovernedToolTaskTerminal::Cancelled {
             reason: "execution context cancelled before task start".to_string(),
         };
-        let (receipt, terminal_commit_error) = match context.commit_terminal(task, &terminal).await {
+        let (receipt, terminal_commit_error) = match context.commit_terminal(task, &terminal).await
+        {
             Ok(receipt) => (Some(receipt), None),
             Err(error) => (None, Some(error)),
         };
         context.on_task_terminal(task, &terminal, receipt.as_ref());
+        state.lifecycles[task_index].terminal_committed_at_ms = receipt.as_ref().map(|_| now_ms());
+        state.lifecycles[task_index].outcome = lifecycle_outcome(&terminal);
         state.record(
             task_index,
             task,
@@ -794,11 +922,14 @@ async fn mark_unreachable_tasks<C>(
             predecessor_id: "executor".to_string(),
             reason: "validated DAG became unreachable during execution".to_string(),
         };
-        let (receipt, terminal_commit_error) = match context.commit_terminal(task, &terminal).await {
+        let (receipt, terminal_commit_error) = match context.commit_terminal(task, &terminal).await
+        {
             Ok(receipt) => (Some(receipt), None),
             Err(error) => (None, Some(error)),
         };
         context.on_task_terminal(task, &terminal, receipt.as_ref());
+        state.lifecycles[task_index].terminal_committed_at_ms = receipt.as_ref().map(|_| now_ms());
+        state.lifecycles[task_index].outcome = lifecycle_outcome(&terminal);
         state.record(
             task_index,
             task,
@@ -853,9 +984,9 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 mod tests {
     use std::collections::BTreeMap;
     use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
@@ -1047,14 +1178,25 @@ mod tests {
                 if self.commit_failures.contains(&task.tool_call_id) {
                     return Err(format!("{} commit failed", task.tool_call_id));
                 }
-                self.commits.lock().expect("commits lock").push(task.tool_call_id.clone());
+                self.commits
+                    .lock()
+                    .expect("commits lock")
+                    .push(task.tool_call_id.clone());
                 Ok(format!("receipt:{}", task.tool_call_id))
             })
         }
 
-        fn refusal_receipt_is_durable(&self, task: &GovernedToolPlanTask, receipt: &Self::Receipt) -> bool {
+        fn refusal_receipt_is_durable(
+            &self,
+            task: &GovernedToolPlanTask,
+            receipt: &Self::Receipt,
+        ) -> bool {
             receipt == &format!("receipt:{}", task.tool_call_id)
-                && self.commits.lock().expect("commits lock").contains(&task.tool_call_id)
+                && self
+                    .commits
+                    .lock()
+                    .expect("commits lock")
+                    .contains(&task.tool_call_id)
         }
 
         fn precompleted(
@@ -1098,6 +1240,11 @@ mod tests {
                 .push(task_id.to_string());
             self.active_cancellation_notify.notify_waiters();
         }
+    }
+
+    fn request_with_input(id: &str, name: &str, input: &str, dependencies: &[&str]) -> ToolRequest {
+        ToolRequest { tool_use_id: id.into(), tool_name: name.into(), input: input.into(),
+            depends_on: dependencies.iter().map(|value| (*value).into()).collect() }
     }
 
     fn request(id: &str, dependencies: &[&str]) -> ToolRequest {
@@ -1336,7 +1483,10 @@ mod tests {
             commit_report.outcomes[0].terminal,
             GovernedToolTaskTerminal::Succeeded(_)
         ));
-        assert!(commit_report.outcomes[0].terminal_commit_error.as_deref().is_some_and(|error| error.contains("commit-fails commit failed")));
+        assert!(commit_report.outcomes[0]
+            .terminal_commit_error
+            .as_deref()
+            .is_some_and(|error| error.contains("commit-fails commit failed")));
         assert!(commit_report.outcomes[0].receipt.is_none());
         assert!(matches!(
             commit_report.outcomes[1].terminal,
@@ -1385,6 +1535,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_pairs_have_real_physical_overlap_and_conflicting_pairs_do_not() {
+        let reads = dag(&[request("read-a", &[]), request("read-b", &[])]);
+        let read_report = GovernedToolExecutor.execute(&reads, &TestContext::new(2).delay("read-a", 40).delay("read-b", 40)).await;
+        assert_eq!(read_report.max_active, 2);
+        assert_eq!(read_report.overlap.realized_overlap_pairs.len(), 1);
+        assert!(read_report.overlap.overlap_ms > 0);
+        assert_eq!(read_report.overlap.forbidden_overlap_count, 0);
+        assert!(read_report.lifecycles.iter().all(|life| life.terminal_committed_at_ms.is_some()));
+
+        let mixed = dag(&[
+            request_with_input("read", "read_file", r#"{"path":"src/lib.rs"}"#, &[]),
+            request_with_input("write", "edit", r#"{"path":"src/lib.rs","content":"x"}"#, &[]),
+        ]);
+        let mixed_report = GovernedToolExecutor.execute(&mixed, &TestContext::new(2)).await;
+        assert_eq!(mixed_report.max_active, 1);
+        assert_eq!(mixed_report.overlap.forbidden_overlap_count, 0);
+        assert!(!mixed_report.overlap.serialized_reason.is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_ceiling_one_serializes_independent_reads() {
+        let reads = dag(&[request("read-a", &[]), request("read-b", &[])]);
+        let report = GovernedToolExecutor
+            .execute(&reads, &TestContext::new(1).delay("read-a", 20).delay("read-b", 20))
+            .await;
+        assert_eq!(report.max_active, 1);
+        assert_eq!(report.overlap.realized_overlap_pairs.len(), 0);
+        assert_eq!(report.overlap.forbidden_overlap_count, 0);
+    }
+    #[tokio::test]
+    async fn unknown_footprints_are_conservatively_serialized() {
+        let mut unknown = dag(&[request("unknown-a", &[]), request("unknown-b", &[])]);
+        for task in &mut unknown.tasks {
+            task.resource_footprints = vec![crate::execution_core::graph::ResourceFootprint {
+                resource_key: "unknown:workspace".into(),
+                mode: crate::execution_core::graph::ResourceFootprintMode::Write,
+                idempotency: harness_contract::tool::ToolIdempotency::Unknown,
+                generation: "fixture".into(),
+            }];
+        }
+        let report = GovernedToolExecutor.execute(&unknown, &TestContext::new(2)).await;
+        assert_eq!(report.max_active, 1);
+        assert_eq!(report.overlap.forbidden_overlap_count, 0);
+        assert_eq!(report.overlap.serialized_reason.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn independent_tasks_overlap_even_beside_destructive_effect() {
+        let mut mixed = dag(&[
+            request_with_input("read-a", "read_file", r#"{"path":"a"}"#, &[]),
+            request_with_input("read-b", "read_file", r#"{"path":"b"}"#, &[]),
+            request_with_input("destructive", "rm", r#"{"path":"other"}"#, &[]),
+        ]);
+        mixed.tasks[2].resource_footprints.clear();
+        let report = GovernedToolExecutor.execute(&mixed, &TestContext::new(3).delay("read-a", 40).delay("read-b", 40)).await;
+        assert_eq!(report.max_active, 2);
+        assert_eq!(report.overlap.realized_overlap_pairs.len(), 1);
+        assert_eq!(report.overlap.forbidden_overlap_count, 0);
+    }
+
+    #[tokio::test]
     async fn pre_cancelled_execution_never_starts_an_effect() {
         let dag = dag(&[request("first", &[]), request("second", &[])]);
         let context = Arc::new(TestContext::new(2));
@@ -1393,12 +1604,10 @@ mod tests {
         let report = GovernedToolExecutor.execute(&dag, context.as_ref()).await;
 
         assert!(context.starts.lock().expect("starts lock").is_empty());
-        assert!(
-            report.outcomes.iter().all(|outcome| matches!(
-                outcome.terminal,
-                GovernedToolTaskTerminal::Cancelled { .. }
-            ))
-        );
+        assert!(report
+            .outcomes
+            .iter()
+            .all(|outcome| matches!(outcome.terminal, GovernedToolTaskTerminal::Cancelled { .. })));
     }
 
     #[tokio::test]
@@ -1430,5 +1639,59 @@ mod tests {
             outcome.terminal,
             GovernedToolTaskTerminal::Cancelled { .. } | GovernedToolTaskTerminal::Blocked { .. }
         )));
+    }
+
+    #[tokio::test]
+    async fn panic_timeout_cancel_retain_admission_until_after_terminal_commit() {
+        struct RetainGuard(Arc<Mutex<Vec<&'static str>>>);
+        impl Drop for RetainGuard {
+            fn drop(&mut self) { self.0.lock().unwrap().push("release"); }
+        }
+        struct RetainContext {
+            mode: &'static str,
+            events: Arc<Mutex<Vec<&'static str>>>,
+            cancelled: AtomicBool,
+            notify: tokio::sync::Notify,
+        }
+        impl GovernedToolExecutionContext for RetainContext {
+            type Output = ();
+            type Admission = RetainGuard;
+            type Receipt = ();
+            fn local_ceiling(&self) -> usize { 1 }
+            fn is_cancelled(&self) -> bool { self.cancelled.load(Ordering::SeqCst) }
+            fn wait_for_cancellation<'a>(&'a self) -> GovernedToolFuture<'a, ()> {
+                Box::pin(async move { if !self.is_cancelled() { self.notify.notified().await; } })
+            }
+            fn try_admit<'a>(&'a self, _: &'a GovernedToolPlanTask) -> GovernedToolFuture<'a, GovernedToolAdmission<Self::Admission>> {
+                Box::pin(async { GovernedToolAdmission::Granted(RetainGuard(Arc::clone(&self.events))) })
+            }
+            fn execute<'a>(&'a self, _: &'a GovernedToolPlanTask, _: &'a mut Self::Admission) -> GovernedToolFuture<'a, Result<(), String>> {
+                Box::pin(async move {
+                    match self.mode {
+                        "panic" => panic!("physical panic"),
+                        "timeout" => Err("physical timeout".into()),
+                        "cancel" => {
+                            self.cancelled.store(true, Ordering::SeqCst);
+                            self.notify.notify_waiters();
+                            Err("physical cancel".into())
+                        }
+                        _ => unreachable!(),
+                    }
+                })
+            }
+            fn commit_terminal<'a>(&'a self, _: &'a GovernedToolPlanTask, _: &'a GovernedToolTaskTerminal<()>) -> GovernedToolFuture<'a, Result<(), String>> {
+                Box::pin(async move { self.events.lock().unwrap().push("commit"); Ok(()) })
+            }
+        }
+        for mode in ["panic", "timeout", "cancel"] {
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let context = RetainContext { mode, events: Arc::clone(&events), cancelled: AtomicBool::new(false), notify: tokio::sync::Notify::new() };
+            let dag = dag(&[request("task", &[])]);
+            let report = GovernedToolExecutor.execute(&dag, &context).await;
+            assert_eq!(*events.lock().unwrap(), vec!["commit", "release"], "{mode}");
+            assert!(report.lifecycles[0].physical_finished_at_ms.is_some(), "{mode}");
+            assert!(report.lifecycles[0].terminal_committed_at_ms.is_some(), "{mode}");
+            assert_eq!(report.outcomes[0].task_id, "task");
+        }
     }
 }

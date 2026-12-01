@@ -130,18 +130,14 @@ mod tests {
         let projection = CowdProjection::for_surface(&registry, CowdSurface::Webui);
 
         assert_eq!(projection.capability_count, registry.capabilities.len());
-        assert!(
-            projection
-                .capabilities
-                .iter()
-                .any(|capability| capability.id == "cowd.matrix.engine")
-        );
-        assert!(
-            !projection
-                .capabilities
-                .iter()
-                .any(|capability| capability.id == "cowd.matrix.runtime")
-        );
+        assert!(projection
+            .capabilities
+            .iter()
+            .any(|capability| capability.id == "cowd.matrix.engine"));
+        assert!(!projection
+            .capabilities
+            .iter()
+            .any(|capability| capability.id == "cowd.matrix.runtime"));
         assert!(projection.capabilities.iter().all(|capability| {
             capability
                 .management_fields
@@ -179,12 +175,10 @@ mod tests {
         let projection = CowdProjection::for_surface(&registry, CowdSurface::Cli);
 
         assert_eq!(projection.capability_count, registry.capabilities.len());
-        assert!(
-            !projection
-                .capabilities
-                .iter()
-                .any(|capability| capability.id == "cowd.matrix.runtime")
-        );
+        assert!(!projection
+            .capabilities
+            .iter()
+            .any(|capability| capability.id == "cowd.matrix.runtime"));
         assert!(projection.capabilities.iter().all(|capability| {
             capability.surface_mode == CowdSurfaceMode::Minimal
                 && capability.management_fields

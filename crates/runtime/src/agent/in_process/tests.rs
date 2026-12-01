@@ -1393,6 +1393,7 @@ fn discovery_assert_receipt_revision(
 
 fn discovery_request() -> crate::conversation::ApiRequest {
     crate::conversation::ApiRequest {
+        prepared_request_audit: None,
         bound_step: None,
         prompt: crate::PromptAssembly::new(vec!["discovery".into()]),
         messages: Vec::<crate::ConversationMessage>::new().into(),

@@ -746,17 +746,29 @@ where
             .get(provider_invocation_id)
             .filter(|source| source.call.name == tool_name)
             .cloned();
-        let has_nested = matches!(tool_name, "tool_orchestrate" | "grep_search") && source.as_ref()
-            .and_then(|source| source.call.binding.as_ref())
-            .and_then(|binding| {
-                let key = binding.effect_idempotency_key();
-                self.runtime_event_store.as_ref()?.event_by_idempotency_key(
-                    &format!("execution-effect:{key}"), &format!("{key}:read-receipt"))
-                    .ok().flatten()
-            })
-            .is_some_and(|event| event.payload[crate::context_evidence::CHILD_READ_ACQUISITIONS_FIELD]
-                .as_array().is_some_and(|children| !children.is_empty()));
-        if !requirement.is_exact() && read_body.is_none() && !has_nested { return Ok(()); }
+        let has_nested = matches!(tool_name, "tool_orchestrate" | "grep_search")
+            && source
+                .as_ref()
+                .and_then(|source| source.call.binding.as_ref())
+                .and_then(|binding| {
+                    let key = binding.effect_idempotency_key();
+                    self.runtime_event_store
+                        .as_ref()?
+                        .event_by_idempotency_key(
+                            &format!("execution-effect:{key}"),
+                            &format!("{key}:read-receipt"),
+                        )
+                        .ok()
+                        .flatten()
+                })
+                .is_some_and(|event| {
+                    event.payload[crate::context_evidence::CHILD_READ_ACQUISITIONS_FIELD]
+                        .as_array()
+                        .is_some_and(|children| !children.is_empty())
+                });
+        if !requirement.is_exact() && read_body.is_none() && !has_nested {
+            return Ok(());
+        }
         let generated = GeneratedModelReceipt {
             provider_invocation_id: provider_invocation_id.to_string(),
             tool_name: tool_name.to_string(),
@@ -809,32 +821,53 @@ where
     /// Capture root calls only from the original provider-result path.
     /// Replays and downstream consumers must not mint this producer handle.
     pub(super) fn remember_original_root_calls(
-        &self, calls: &[ModelToolCall],
+        &self,
+        calls: &[ModelToolCall],
     ) -> Result<(), RuntimeError> {
-        let Some(bus) = self.cowd_bus.as_ref() else { return Ok(()); };
-        let Some(execution) = bus.current_execution_context() else { return Ok(()); };
+        let Some(bus) = self.cowd_bus.as_ref() else {
+            return Ok(());
+        };
+        let Some(execution) = bus.current_execution_context() else {
+            return Ok(());
+        };
         if let Some(owner) = bus.current_activity_binding().filter(|owner| {
-            owner.agent_run_id.is_none() && owner.root_execution_id == execution.execution_id
-                && owner.session_id == execution.session_id && owner.turn_id == execution.turn_id
+            owner.agent_run_id.is_none()
+                && owner.root_execution_id == execution.execution_id
+                && owner.session_id == execution.session_id
+                && owner.turn_id == execution.turn_id
         }) {
-            let mut originals = self.turn_original_root_calls.lock()
+            let mut originals = self
+                .turn_original_root_calls
+                .lock()
                 .map_err(|_| RuntimeError::new("original root tool source projection poisoned"))?;
             for call in calls {
-                let Some(binding) = call.binding.as_ref() else { continue; };
+                let Some(binding) = call.binding.as_ref() else {
+                    continue;
+                };
                 if binding.snapshot.identity.session_id != self.session_id()
                     || binding.snapshot.identity.turn_id != execution.turn_id
-                    || binding.snapshot.identity.execution_id.as_deref() != Some(execution.execution_id.as_str())
+                    || binding.snapshot.identity.execution_id.as_deref()
+                        != Some(execution.execution_id.as_str())
                     || binding.origin.origin_step_id != binding.snapshot.identity.step_id
-                    || binding.origin.call_id != call.id || binding.origin.catalog_digest != binding.snapshot.catalog_digest
+                    || binding.origin.call_id != call.id
+                    || binding.origin.catalog_digest != binding.snapshot.catalog_digest
                     || !matches!(&binding.origin.source, harness_contract::step::CallSource::Provider { attempt_id }
-                        if attempt_id == &binding.snapshot.provider_attempt.attempt_id) {
+                        if attempt_id == &binding.snapshot.provider_attempt.attempt_id)
+                {
                     continue;
                 }
-                let original = OriginalRootCall { call:call.clone(), execution:execution.clone(), owner:owner.clone() };
+                let original = OriginalRootCall {
+                    call: call.clone(),
+                    execution: execution.clone(),
+                    owner: owner.clone(),
+                };
                 let original_key = binding.effect_idempotency_key();
-                if originals.get(&original_key).is_some_and(|existing|
-                    existing.call != original.call || existing.execution != original.execution) {
-                    return Err(RuntimeError::new("original root tool call identity conflict"));
+                if originals.get(&original_key).is_some_and(|existing| {
+                    existing.call != original.call || existing.execution != original.execution
+                }) {
+                    return Err(RuntimeError::new(
+                        "original root tool call identity conflict",
+                    ));
                 }
                 originals.entry(original_key).or_insert(original);
             }
@@ -958,20 +991,31 @@ where
         context: &crate::CowdExecutionContext,
         owner: &harness_contract::projection::RuntimeActivityBinding,
     ) -> Result<OriginalRootCall, RuntimeError> {
-        let original = self.turn_original_root_calls.lock()
+        let original = self
+            .turn_original_root_calls
+            .lock()
             .map_err(|_| RuntimeError::new("original root tool source projection poisoned"))?
-            .get(&request.idempotency_key).cloned()
+            .get(&request.idempotency_key)
+            .cloned()
             .ok_or_else(|| RuntimeError::new("original root tool call unavailable"))?;
         let effective = harness_contract::step::parse_strict_json(&request.input)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
         let initial = harness_contract::step::parse_strict_json(&original.call.input)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
-        let invocation = request.compiled_invocation.as_ref()
+        let invocation = request
+            .compiled_invocation
+            .as_ref()
             .ok_or_else(|| RuntimeError::new("original root call invocation missing"))?;
-        if !original.matches_owner(context, owner) || original.call.name != request.tool_name
-            || original.call.binding != request.step_binding || initial != effective
+        if !original.matches_owner(context, owner)
+            || original.call.name != request.tool_name
+            || original.call.binding != request.step_binding
+            || initial != effective
             || effective != invocation.intent.normalized_input
-            || request.step_binding.as_ref().is_none_or(|binding| binding.effect_idempotency_key() != request.idempotency_key) {
+            || request
+                .step_binding
+                .as_ref()
+                .is_none_or(|binding| binding.effect_idempotency_key() != request.idempotency_key)
+        {
             return Err(RuntimeError::new("original root call binding mismatch"));
         }
         Ok(original)
@@ -1064,8 +1108,15 @@ where
     }
 
     #[cfg(test)]
-    pub(crate) fn native_root_owner_for_test(&self, effect_key: &str) -> Option<crate::context_evidence::RootReadOwner> {
-        self.turn_native_root_owners.lock().unwrap().get(effect_key).cloned()
+    pub(crate) fn native_root_owner_for_test(
+        &self,
+        effect_key: &str,
+    ) -> Option<crate::context_evidence::RootReadOwner> {
+        self.turn_native_root_owners
+            .lock()
+            .unwrap()
+            .get(effect_key)
+            .cloned()
     }
 
     /// Restore the original producer's durable lifecycle for an authenticated
@@ -1077,25 +1128,49 @@ where
         receipt: &crate::conversation::EarlyToolExecutionReceipt,
     ) -> Result<(), RuntimeError> {
         use sha2::{Digest, Sha256};
-        let crate::conversation::ToolLifecycleReuse::DurableEffectReplay { original_lifecycle: Some(original) } = &receipt.lifecycle else {
+        let crate::conversation::ToolLifecycleReuse::DurableEffectReplay {
+            original_lifecycle: Some(original),
+        } = &receipt.lifecycle
+        else {
             return Ok(());
         };
-        if !crate::context_evidence::native_read_candidate_tool(&call.name) { return Ok(()); }
-        let Some(store) = self.runtime_event_store.as_ref() else { return Ok(()); };
-        let Some(binding) = call.binding.as_ref() else { return Ok(()); };
-        let source = self.turn_native_tool_sources.lock()
+        if !crate::context_evidence::native_read_candidate_tool(&call.name) {
+            return Ok(());
+        }
+        let Some(store) = self.runtime_event_store.as_ref() else {
+            return Ok(());
+        };
+        let Some(binding) = call.binding.as_ref() else {
+            return Ok(());
+        };
+        let source = self
+            .turn_native_tool_sources
+            .lock()
             .map_err(|_| RuntimeError::new("Native tool source projection poisoned"))?
-            .get(&call.id).cloned();
-        let Some(source) = source else { return Ok(()); };
-        let Some(consumer) = source.activity_owner.as_ref() else { return Ok(()); };
+            .get(&call.id)
+            .cloned();
+        let Some(source) = source else {
+            return Ok(());
+        };
+        let Some(consumer) = source.activity_owner.as_ref() else {
+            return Ok(());
+        };
         let Some(producer) = original.activity_binding() else {
-            return Err(RuntimeError::new("replayed lifecycle has no original producer"));
+            return Err(RuntimeError::new(
+                "replayed lifecycle has no original producer",
+            ));
         };
         if source.call != *call
             || receipt.call != *call
             || receipt.outcome.tool_use_id != call.id
             || receipt.outcome.tool_name != call.name
-            || !native_root_continuation_matches(&producer, consumer, self.session_id(), &source.execution.execution_id, &source.execution.turn_id)
+            || !native_root_continuation_matches(
+                &producer,
+                consumer,
+                self.session_id(),
+                &source.execution.execution_id,
+                &source.execution.turn_id,
+            )
             || producer.tool_call_id.as_deref() != Some(call.id.as_str())
             || producer.tool_contract_id.as_deref() != Some(call.name.as_str())
             || original.stream_id != format!("session:{}", self.session_id())
@@ -1106,7 +1181,9 @@ where
             || original.payload["tool_call_id"] != call.id
             || original.payload["tool_name"] != call.name
         {
-            return Err(RuntimeError::new("replayed lifecycle crosses its original source owner"));
+            return Err(RuntimeError::new(
+                "replayed lifecycle crosses its original source owner",
+            ));
         }
         // The effect contract accepts canonically equivalent JSON.  If its
         // original byte-level lifecycle hash differs, keep provenance unknown
@@ -1115,13 +1192,21 @@ where
             return Ok(());
         }
         let Some(invocation_id) = original.payload["invocation_id"].as_str() else {
-            return Err(RuntimeError::new("replayed lifecycle invocation identity missing"));
+            return Err(RuntimeError::new(
+                "replayed lifecycle invocation identity missing",
+            ));
         };
         let key = format!("tool-lifecycle:{invocation_id}:tool.invocation.completed");
         if original.idempotency_key.as_deref() != Some(key.as_str())
-            || store.event_by_idempotency_key(&original.stream_id, &key).map_err(|error| RuntimeError::new(error.to_string()))?.as_ref() != Some(original)
+            || store
+                .event_by_idempotency_key(&original.stream_id, &key)
+                .map_err(|error| RuntimeError::new(error.to_string()))?
+                .as_ref()
+                != Some(original)
         {
-            return Err(RuntimeError::new("replayed lifecycle is not the original durable event"));
+            return Err(RuntimeError::new(
+                "replayed lifecycle is not the original durable event",
+            ));
         }
         let raw = &original.payload["runtime_raw_content_v1"];
         let body = receipt.outcome.output.as_deref().unwrap_or_default();
@@ -1130,46 +1215,88 @@ where
             || raw["tool_call_id"] != call.id
             || raw["visibility_scope"] != format!("session:{}", self.session_id())
             || raw["byte_count"] != body.len() as u64
-            || raw["sha256"].as_str().map(|hash| hash.strip_prefix("sha256:").unwrap_or(hash)) != Some(body_hash.as_str())
+            || raw["sha256"]
+                .as_str()
+                .map(|hash| hash.strip_prefix("sha256:").unwrap_or(hash))
+                != Some(body_hash.as_str())
         {
-            return Err(RuntimeError::new("replayed lifecycle raw output conflicts with the original receipt"));
+            return Err(RuntimeError::new(
+                "replayed lifecycle raw output conflicts with the original receipt",
+            ));
         }
         // When a same-process retry rehydrates this effect on another Graph
         // node, keep the source of the already generated original receipt.
         // The current node is its consumer, never its producer. The original
         // lifecycle and its raw bytes were authenticated above; do not accept
         // an unrelated cached source as the original owner.
-        let prior_source = self.turn_generated_model_receipts.lock()
+        let prior_source = self
+            .turn_generated_model_receipts
+            .lock()
             .map_err(|_| RuntimeError::new("generated model receipt ledger is poisoned"))?
-            .iter().find(|item| item.provider_invocation_id == call.id && item.tool_name == call.name)
+            .iter()
+            .find(|item| item.provider_invocation_id == call.id && item.tool_name == call.name)
             .and_then(|item| item.source.clone());
         if let Some(prior) = prior_source {
-            let prior_owner = prior.activity_owner.as_ref().ok_or_else(|| RuntimeError::new("original receipt source has no activity"))?;
-            let prior_tool = prior.tool_owner.as_ref().ok_or_else(|| RuntimeError::new("original receipt source has no tool activity"))?;
-            if prior.call != *call || prior.execution != source.execution || prior_tool != &producer
-                || !native_root_continuation_matches(prior_owner, consumer, self.session_id(), &source.execution.execution_id, &source.execution.turn_id)
+            let prior_owner = prior
+                .activity_owner
+                .as_ref()
+                .ok_or_else(|| RuntimeError::new("original receipt source has no activity"))?;
+            let prior_tool = prior
+                .tool_owner
+                .as_ref()
+                .ok_or_else(|| RuntimeError::new("original receipt source has no tool activity"))?;
+            if prior.call != *call
+                || prior.execution != source.execution
+                || prior_tool != &producer
+                || !native_root_continuation_matches(
+                    prior_owner,
+                    consumer,
+                    self.session_id(),
+                    &source.execution.execution_id,
+                    &source.execution.turn_id,
+                )
                 || !native_root_activity_is_original(store, prior_owner)?
                 || producer.parent_activity_id.as_deref() != Some(prior_owner.activity_id.as_str())
-                || producer.initiator_activity_id.as_deref() != Some(prior_owner.activity_id.as_str())
-                || producer.revision != prior_owner.revision || producer.fence != prior_owner.fence
+                || producer.initiator_activity_id.as_deref()
+                    != Some(prior_owner.activity_id.as_str())
+                || producer.revision != prior_owner.revision
+                || producer.fence != prior_owner.fence
                 || producer.generation != prior_owner.generation
-            { return Err(RuntimeError::new("replayed lifecycle conflicts with original receipt source")); }
-            let mut sources = self.turn_native_tool_sources.lock()
+            {
+                return Err(RuntimeError::new(
+                    "replayed lifecycle conflicts with original receipt source",
+                ));
+            }
+            let mut sources = self
+                .turn_native_tool_sources
+                .lock()
                 .map_err(|_| RuntimeError::new("Native tool source projection poisoned"))?;
-            let current = sources.get_mut(&call.id).ok_or_else(|| RuntimeError::new("replayed source disappeared"))?;
-            if current != &source { return Err(RuntimeError::new("replayed source changed during authentication")); }
+            let current = sources
+                .get_mut(&call.id)
+                .ok_or_else(|| RuntimeError::new("replayed source disappeared"))?;
+            if current != &source {
+                return Err(RuntimeError::new(
+                    "replayed source changed during authentication",
+                ));
+            }
             *current = prior;
         }
         let owner = crate::context_evidence::RootReadOwner {
-            stream_id: original.stream_id.clone(), sequence: original.sequence,
-            event_id: original.event_id.clone(), payload_digest: crate::context_evidence::read_payload_digest(&original.payload),
+            stream_id: original.stream_id.clone(),
+            sequence: original.sequence,
+            event_id: original.event_id.clone(),
+            payload_digest: crate::context_evidence::read_payload_digest(&original.payload),
             binding: producer,
         };
-        let mut owners = self.turn_native_root_owners.lock()
+        let mut owners = self
+            .turn_native_root_owners
+            .lock()
             .map_err(|_| RuntimeError::new("Native Root owner projection poisoned"))?;
         let key = binding.effect_idempotency_key();
         if owners.get(&key).is_some_and(|existing| existing != &owner) {
-            return Err(RuntimeError::new("replayed Native read has conflicting original owners"));
+            return Err(RuntimeError::new(
+                "replayed Native read has conflicting original owners",
+            ));
         }
         owners.insert(key, owner);
         Ok(())
@@ -1379,51 +1506,110 @@ where
         &self,
         source: &NativeToolSource,
     ) -> Result<Option<(NativeReadAcquisition, Vec<serde_json::Value>)>, RuntimeError> {
-        if !matches!(source.call.name.as_str(), "tool_orchestrate" | "grep_search") { return Ok(None); }
-        let Some(store) = self.runtime_event_store.as_ref() else { return Ok(None); };
-        let Some(binding) = source.call.binding.as_ref() else { return Ok(None); };
+        if !matches!(
+            source.call.name.as_str(),
+            "tool_orchestrate" | "grep_search"
+        ) {
+            return Ok(None);
+        }
+        let Some(store) = self.runtime_event_store.as_ref() else {
+            return Ok(None);
+        };
+        let Some(binding) = source.call.binding.as_ref() else {
+            return Ok(None);
+        };
         let key = binding.effect_idempotency_key();
         let primary_stream = format!("execution-effect:{key}");
         let primary_key = format!("{key}:read-receipt");
-        let Some(primary) = store.event_by_idempotency_key(&primary_stream, &primary_key)
-            .map_err(|e| RuntimeError::new(e.to_string()))? else { return Ok(None); };
-        let Some(children) = primary.payload[crate::context_evidence::CHILD_READ_ACQUISITIONS_FIELD].as_array()
-            .filter(|items| !items.is_empty()) else { return Ok(None); };
+        let Some(primary) = store
+            .event_by_idempotency_key(&primary_stream, &primary_key)
+            .map_err(|e| RuntimeError::new(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let Some(children) = primary.payload
+            [crate::context_evidence::CHILD_READ_ACQUISITIONS_FIELD]
+            .as_array()
+            .filter(|items| !items.is_empty())
+        else {
+            return Ok(None);
+        };
         let delegated = !primary.payload["replay"]["parent_execution"].is_null();
         let (graph_id, node_id, attempt_value) = if delegated {
             let parent = &primary.payload["replay"]["parent_execution"];
-            let Some(graph_id) = parent["execution_id"].as_str() else { return Ok(None); };
-            let Some(node_id) = parent["node_id"].as_str() else { return Ok(None); };
-            (graph_id.to_string(), node_id.to_string(), &primary.payload["replay"]["parent_execution_attempt"])
+            let Some(graph_id) = parent["execution_id"].as_str() else {
+                return Ok(None);
+            };
+            let Some(node_id) = parent["node_id"].as_str() else {
+                return Ok(None);
+            };
+            (
+                graph_id.to_string(),
+                node_id.to_string(),
+                &primary.payload["replay"]["parent_execution_attempt"],
+            )
         } else {
             let owner: harness_contract::projection::RuntimeActivityBinding =
                 serde_json::from_value(primary.payload["root_effect_owner"]["binding"].clone())
                     .map_err(|e| RuntimeError::new(e.to_string()))?;
-            let Some(node_id) = owner.node_id else { return Ok(None); };
-            (owner.root_execution_id, node_id, &primary.payload["root_effect_owner"]["attempt"])
+            let Some(node_id) = owner.node_id else {
+                return Ok(None);
+            };
+            (
+                owner.root_execution_id,
+                node_id,
+                &primary.payload["root_effect_owner"]["attempt"],
+            )
         };
-        let Some(attempt) = attempt_value.as_u64()
-            .and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0) else { return Ok(None); };
+        let Some(attempt) = attempt_value
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0)
+        else {
+            return Ok(None);
+        };
         let index_stream = format!("execution-agent-receipts:{graph_id}:{node_id}:{attempt}");
         let index_key = format!("agent-tool-receipt:{key}");
-        let Some(index) = store.event_by_idempotency_key(&index_stream, &index_key)
-            .map_err(|e| RuntimeError::new(e.to_string()))? else { return Ok(None); };
-        let body: crate::context_evidence::ReadBodySeal = serde_json::from_value(children[0]["body"].clone())
-            .map_err(|e| RuntimeError::new(e.to_string()))?;
+        let Some(index) = store
+            .event_by_idempotency_key(&index_stream, &index_key)
+            .map_err(|e| RuntimeError::new(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let body: crate::context_evidence::ReadBodySeal =
+            serde_json::from_value(children[0]["body"].clone())
+                .map_err(|e| RuntimeError::new(e.to_string()))?;
         // This local parent identity is used only for existing parent-owner
         // validation. It is never persisted as a child or ordinary read seal.
         let seal = crate::context_evidence::ReadAcquisitionSeal {
-            schema_version: 1, primary_stream, primary_key, index_stream, index_key,
-            session_id: binding.snapshot.identity.session_id.clone(), invocation_id: source.call.id.clone(),
-            tool_name: source.call.name.clone(), graph_id, node_id,
-            attempt, step: binding.snapshot.identity.clone(),
-            origin: serde_json::to_value(&binding.origin).map_err(|e| RuntimeError::new(e.to_string()))?,
-            input_sha256: primary.payload["input_sha256"].as_str().unwrap_or_default().to_string(), body,
+            schema_version: 1,
+            primary_stream,
+            primary_key,
+            index_stream,
+            index_key,
+            session_id: binding.snapshot.identity.session_id.clone(),
+            invocation_id: source.call.id.clone(),
+            tool_name: source.call.name.clone(),
+            graph_id,
+            node_id,
+            attempt,
+            step: binding.snapshot.identity.clone(),
+            origin: serde_json::to_value(&binding.origin)
+                .map_err(|e| RuntimeError::new(e.to_string()))?,
+            input_sha256: primary.payload["input_sha256"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            body,
         };
-        if primary.kind != "execution.read.receipt" || index.kind != "execution.agent_tool.receipt"
-            || primary.actor.as_deref() != Some("governed_tool") || index.actor != primary.actor
-            || primary.status.as_deref() != Some("completed") || index.status != primary.status
-            || primary.scope != RuntimeEventScope::ExecutionNode || index.scope != primary.scope
+        if primary.kind != "execution.read.receipt"
+            || index.kind != "execution.agent_tool.receipt"
+            || primary.actor.as_deref() != Some("governed_tool")
+            || index.actor != primary.actor
+            || primary.status.as_deref() != Some("completed")
+            || index.status != primary.status
+            || primary.scope != RuntimeEventScope::ExecutionNode
+            || index.scope != primary.scope
             || primary.payload["outcome"]["status"] != "executed"
             || primary.payload[crate::context_evidence::CHILD_READ_ACQUISITIONS_FIELD]
                 != index.payload[crate::context_evidence::CHILD_READ_ACQUISITIONS_FIELD]
@@ -1434,33 +1620,67 @@ where
             || primary.payload["replay"]["invocation"]["intent"]["tool_name"] != seal.tool_name
             || primary.payload["replay"]["call_id"] != seal.invocation_id
             || primary.payload["replay"]["session_id"] != seal.session_id
-            || primary.transaction_id != index.transaction_id || primary.commit_cursor != index.commit_cursor
+            || primary.transaction_id != index.transaction_id
+            || primary.commit_cursor != index.commit_cursor
             || index.transaction_index <= primary.transaction_index
             || primary.payload["outcome"] != index.payload["outcome"]
             || primary.payload["resolved_effect_scope"] != index.payload["resolved_effect_scope"]
             || primary.payload["effect"] != index.payload["effect"]
-            || !primary.refs.iter().any(|r| r.kind == "execution_graph" && r.id == seal.graph_id)
-            || !primary.refs.iter().any(|r| r.kind == "execution_node" && r.id == seal.node_id)
-            || !index.refs.iter().any(|r| r.kind == "agent_attempt" && r.id == seal.attempt.to_string())
-        { return Ok(None); }
+            || !primary
+                .refs
+                .iter()
+                .any(|r| r.kind == "execution_graph" && r.id == seal.graph_id)
+            || !primary
+                .refs
+                .iter()
+                .any(|r| r.kind == "execution_node" && r.id == seal.node_id)
+            || !index
+                .refs
+                .iter()
+                .any(|r| r.kind == "agent_attempt" && r.id == seal.attempt.to_string())
+        {
+            return Ok(None);
+        }
         let input = harness_contract::step::parse_strict_json(&source.call.input)
             .map_err(|e| RuntimeError::new(e.to_string()))?;
         let digest = harness_contract::step::canonical_digest("tool-effect-payload", &input)
             .map_err(|e| RuntimeError::new(e.to_string()))?;
-        if primary.payload["replay"]["payload_digest"] != digest { return Ok(None); }
-        crate::context_evidence::native_acquisition_descriptor(&primary, &seal).map_err(RuntimeError::new)?;
-        if !delegated {
-            let Some(intent) = store.event_by_idempotency_key(&seal.primary_stream, &format!("{key}:read-intent"))
-                .map_err(|e| RuntimeError::new(e.to_string()))? else { return Ok(None); };
-            crate::context_evidence::authenticate_root_read_intent(&intent, &primary, &index, &seal)
-                .map_err(RuntimeError::new)?;
-            let graph = store.transaction_stream_revision_exact(&intent.transaction_id, &seal.graph_id)
-                .map_err(|e| RuntimeError::new(e.to_string()))?;
-            if graph.is_none_or(|g| Some(g.expected_revision) != intent.payload["root_effect_owner"]["graph_revision"].as_u64()
-                || g.committed_revision != g.expected_revision) { return Ok(None); }
+        if primary.payload["replay"]["payload_digest"] != digest {
+            return Ok(None);
         }
-        Ok(Some((NativeReadAcquisition { seal, event_id: primary.event_id, cursor: primary.commit_cursor,
-            index_event_id: index.event_id }, children.clone())))
+        crate::context_evidence::native_acquisition_descriptor(&primary, &seal)
+            .map_err(RuntimeError::new)?;
+        if !delegated {
+            let Some(intent) = store
+                .event_by_idempotency_key(&seal.primary_stream, &format!("{key}:read-intent"))
+                .map_err(|e| RuntimeError::new(e.to_string()))?
+            else {
+                return Ok(None);
+            };
+            crate::context_evidence::authenticate_root_read_intent(
+                &intent, &primary, &index, &seal,
+            )
+            .map_err(RuntimeError::new)?;
+            let graph = store
+                .transaction_stream_revision_exact(&intent.transaction_id, &seal.graph_id)
+                .map_err(|e| RuntimeError::new(e.to_string()))?;
+            if graph.is_none_or(|g| {
+                Some(g.expected_revision)
+                    != intent.payload["root_effect_owner"]["graph_revision"].as_u64()
+                    || g.committed_revision != g.expected_revision
+            }) {
+                return Ok(None);
+            }
+        }
+        Ok(Some((
+            NativeReadAcquisition {
+                seal,
+                event_id: primary.event_id,
+                cursor: primary.commit_cursor,
+                index_event_id: index.event_id,
+            },
+            children.clone(),
+        )))
     }
 
     fn native_read_acquisition(
@@ -1846,27 +2066,63 @@ where
             else {
                 continue;
             };
-            if matches!(receipt.tool_name.as_str(), "tool_orchestrate" | "grep_search") {
-                let Some(source) = receipt.source.as_ref() else { continue; };
-                if crate::context_evidence::read_sha256(receipt.presentation.as_bytes()) != candidate.model_receipt_sha256
+            if matches!(
+                receipt.tool_name.as_str(),
+                "tool_orchestrate" | "grep_search"
+            ) {
+                let Some(source) = receipt.source.as_ref() else {
+                    continue;
+                };
+                if crate::context_evidence::read_sha256(receipt.presentation.as_bytes())
+                    != candidate.model_receipt_sha256
                     || receipt.presentation.len() as u64 != receipt.presentation_bytes
-                    || !wire.results.iter().any(|result| result.invocation_id == candidate.provider_invocation_id
-                        && !result.is_error && result.presentation_sha256 == candidate.model_receipt_sha256
-                        && result.presentation_bytes == receipt.presentation_bytes) { continue; }
-                let Some((parent, children)) = self.native_child_parent_acquisition(source)? else { continue; };
-                let Some(recipient) = self.native_read_recipient(source, &parent, &candidate.raw_ref, context)? else { continue; };
+                    || !wire.results.iter().any(|result| {
+                        result.invocation_id == candidate.provider_invocation_id
+                            && !result.is_error
+                            && result.presentation_sha256 == candidate.model_receipt_sha256
+                            && result.presentation_bytes == receipt.presentation_bytes
+                    })
+                {
+                    continue;
+                }
+                let Some((parent, children)) = self.native_child_parent_acquisition(source)? else {
+                    continue;
+                };
+                let Some(recipient) =
+                    self.native_read_recipient(source, &parent, &candidate.raw_ref, context)?
+                else {
+                    continue;
+                };
                 let stream_id = format!("session:{}", self.session_id());
                 for child in children {
                     let Some(extent) = crate::context_evidence::child_read_presented_extent(
-                        &source.call.input, &receipt.presentation, &child) else { continue; };
-                    let Some(step_index) = child["step_index"].as_u64() else { continue; };
-                    let Some(position) = child["position"].as_u64() else { continue; };
+                        &source.call.input,
+                        &receipt.presentation,
+                        &child,
+                    ) else {
+                        continue;
+                    };
+                    let Some(step_index) = child["step_index"].as_u64() else {
+                        continue;
+                    };
+                    let Some(position) = child["position"].as_u64() else {
+                        continue;
+                    };
                     let suffix = if child["tool_name"] == "grep_search" {
                         format!(":grep:{}:{}", child["batch_index"], child["window_index"])
-                    } else { String::new() };
-                    let key = format!("native-child-read:{}:{}:{step_index}:{position}{suffix}", wire.request_id, candidate.provider_invocation_id);
-                    let mut parent_identity = serde_json::to_value(&parent.seal).map_err(|e| RuntimeError::new(e.to_string()))?;
-                    parent_identity.as_object_mut().ok_or_else(|| RuntimeError::new("nested parent identity invalid"))?.remove("body");
+                    } else {
+                        String::new()
+                    };
+                    let key = format!(
+                        "native-child-read:{}:{}:{step_index}:{position}{suffix}",
+                        wire.request_id, candidate.provider_invocation_id
+                    );
+                    let mut parent_identity = serde_json::to_value(&parent.seal)
+                        .map_err(|e| RuntimeError::new(e.to_string()))?;
+                    parent_identity
+                        .as_object_mut()
+                        .ok_or_else(|| RuntimeError::new("nested parent identity invalid"))?
+                        .remove("body");
                     let payload = serde_json::json!({"schema_version":1,"parent":parent_identity,"source_input":source.call.input,
                         "parent_event_id":parent.event_id,"parent_cursor":parent.cursor,
                         "index_event_id":parent.index_event_id,"recipient":recipient,
@@ -1877,38 +2133,87 @@ where
                             "wire_body_sha256":wire.wire_sha256,"wire_artifact":wire.wire_artifact,
                             "packed_sequence":wire.packed_sequence,"outcome_sequence":wire.outcome_sequence,
                             "model":effective_model,"raw_ref":candidate.raw_ref}});
-                    if let Some(existing) = store.event_by_idempotency_key(&stream_id, &key)
-                        .map_err(|e| RuntimeError::new(e.to_string()))? {
-                        if existing.kind != "context.nested_read_model_observed" || existing.payload != payload
-                            || existing.actor.as_deref() != Some("conversation_runtime") {
+                    if let Some(existing) = store
+                        .event_by_idempotency_key(&stream_id, &key)
+                        .map_err(|e| RuntimeError::new(e.to_string()))?
+                    {
+                        if existing.kind != "context.nested_read_model_observed"
+                            || existing.payload != payload
+                            || existing.actor.as_deref() != Some("conversation_runtime")
+                        {
                             return Err(RuntimeError::new("conflicting nested read delivery"));
                         }
                         continue;
                     }
                     let mut expected_streams = Vec::new();
-                    for source_stream in [&stream_id, &parent.seal.primary_stream, &parent.seal.index_stream, &parent.seal.graph_id] {
-                        if expected_streams.iter().any(|item: &crate::runtime_event_store::ExpectedStreamRevision| &item.stream_id == source_stream) { continue; }
+                    for source_stream in [
+                        &stream_id,
+                        &parent.seal.primary_stream,
+                        &parent.seal.index_stream,
+                        &parent.seal.graph_id,
+                    ] {
+                        if expected_streams.iter().any(
+                            |item: &crate::runtime_event_store::ExpectedStreamRevision| {
+                                &item.stream_id == source_stream
+                            },
+                        ) {
+                            continue;
+                        }
                         expected_streams.push(crate::runtime_event_store::ExpectedStreamRevision {
-                            stream_id: source_stream.clone(), expected_revision: store.stream_revision(source_stream)
+                            stream_id: source_stream.clone(),
+                            expected_revision: store
+                                .stream_revision(source_stream)
                                 .map_err(|e| RuntimeError::new(e.to_string()))?,
                         });
                     }
-                    let mut refs = vec![RuntimeEventRef { kind:"read_acquisition".into(), id:parent.event_id.clone() },
-                        RuntimeEventRef { kind:"read_acquisition_index".into(), id:parent.index_event_id.clone() },
-                        RuntimeEventRef { kind:"tool_invocation".into(), id:candidate.provider_invocation_id.clone() }];
-                    if let crate::context_evidence::ReadDeliveryRecipient::Root { owner, .. } = &recipient {
-                        refs.push(RuntimeEventRef { kind:"root_read_owner".into(), id:owner.event_id.clone() });
+                    let mut refs = vec![
+                        RuntimeEventRef {
+                            kind: "read_acquisition".into(),
+                            id: parent.event_id.clone(),
+                        },
+                        RuntimeEventRef {
+                            kind: "read_acquisition_index".into(),
+                            id: parent.index_event_id.clone(),
+                        },
+                        RuntimeEventRef {
+                            kind: "tool_invocation".into(),
+                            id: candidate.provider_invocation_id.clone(),
+                        },
+                    ];
+                    if let crate::context_evidence::ReadDeliveryRecipient::Root { owner, .. } =
+                        &recipient
+                    {
+                        refs.push(RuntimeEventRef {
+                            kind: "root_read_owner".into(),
+                            id: owner.event_id.clone(),
+                        });
                     }
-                    store.append_transaction(crate::runtime_event_store::AppendTransactionRequest {
-                        transaction_id: format!("native-child-read:{}", crate::context_evidence::read_sha256(key.as_bytes())),
-                        expected_streams,
-                        events: vec![crate::runtime_event_store::RuntimeTransactionEventInput {
-                            event: crate::runtime_event_store::RuntimeEventInput { stream_id:stream_id.clone(),
-                                scope:RuntimeEventScope::Session,kind:"context.nested_read_model_observed".into(),
-                                status:Some("confirmed".into()),actor:Some("conversation_runtime".into()), refs, payload },
-                            idempotency_key:Some(key),schema_version:1,
-                        }],
-                    }).map_err(|e| RuntimeError::new(format!("nested delivery confirmation unknown: {e}")))?;
+                    store
+                        .append_transaction(crate::runtime_event_store::AppendTransactionRequest {
+                            transaction_id: format!(
+                                "native-child-read:{}",
+                                crate::context_evidence::read_sha256(key.as_bytes())
+                            ),
+                            expected_streams,
+                            events: vec![
+                                crate::runtime_event_store::RuntimeTransactionEventInput {
+                                    event: crate::runtime_event_store::RuntimeEventInput {
+                                        stream_id: stream_id.clone(),
+                                        scope: RuntimeEventScope::Session,
+                                        kind: "context.nested_read_model_observed".into(),
+                                        status: Some("confirmed".into()),
+                                        actor: Some("conversation_runtime".into()),
+                                        refs,
+                                        payload,
+                                    },
+                                    idempotency_key: Some(key),
+                                    schema_version: 1,
+                                },
+                            ],
+                        })
+                        .map_err(|e| {
+                            RuntimeError::new(format!("nested delivery confirmation unknown: {e}"))
+                        })?;
                 }
                 continue;
             }
@@ -2661,10 +2966,11 @@ where
     pub(super) async fn finalize_context_prompt(
         &self,
         user_input: &str,
-        envelope: ContextEnvelope,
+        mut envelope: ContextEnvelope,
         knowledge: Option<KnowledgeTurnReport>,
         clock_stamp: &crate::prompt::RuntimeClockStamp,
     ) -> Result<PromptAssembly, RuntimeError> {
+        envelope = self.apply_artifact_first_context(envelope).await?;
         let fact_decision = self
             .runtime_fact_decision_for_context(user_input, &envelope)
             .await;
@@ -3214,7 +3520,7 @@ where
         prompt: &PromptAssembly,
         messages: &HistoryView,
         model: &str,
-        inventory: ProviderContextInventory,
+        inventory: &ProviderContextInventory,
     ) -> Result<ApiRequest, RuntimeError> {
         let policy_revision = self
             .permission_policy
@@ -3245,15 +3551,12 @@ where
         } else {
             (context_window_tokens / 100).clamp(128, 2_048)
         };
+        let permission_fingerprint = model_protocol::fingerprint::hash_serializable(&(
+            self.permission_fingerprint,
+            policy_revision,
+        ));
         let prepared = self.request_compiler.prepare(
-            prompt,
-            messages,
-            inventory,
-            model_protocol::fingerprint::hash_serializable(&(
-                self.permission_fingerprint,
-                policy_revision,
-            )),
-            model,
+            prompt, messages, inventory, permission_fingerprint, model,
         );
         let fixed_input_tokens = prepared.fixed_input_tokens;
         let required_input_tokens = prompt.required_packet_token_estimate();
@@ -3314,6 +3617,9 @@ where
                 "provider candidate `{model}` exceeded its hard request budget after context packing"
             )));
         }
+        let prepared_request_audit = self.request_compiler.final_audit(
+            &packed_prompt, messages, inventory, permission_fingerprint, model,
+        );
         Ok(ApiRequest {
             bound_step: None,
             prompt: packed_prompt,
@@ -3321,6 +3627,7 @@ where
             model: model.to_string(),
             reasoning_effort_override: None,
             request_compiler_cache_hit: prepared.cache_hit,
+            prepared_request_audit: Some(prepared_request_audit),
             budget,
             preparation: Default::default(),
             provider_evidence_context: None,
@@ -4246,15 +4553,23 @@ mod immutable_native_acquisition_tests {
                 turn_id: "scope2-turn".into(),
             });
             let input = crate::host::normalize_native_read_input(
-                "evidence_retrieve", r#"{"evidence_ref":"artifact:original"}"#,
+                "evidence_retrieve",
+                r#"{"evidence_ref":"artifact:original"}"#,
             );
             assert_eq!(input, request.input);
             let original = ModelToolCall {
-                id: request.tool_use_id.clone(), name: request.tool_name.clone(), input,
-                depends_on: vec![], binding: request.step_binding.clone(),
+                id: request.tool_use_id.clone(),
+                name: request.tool_name.clone(),
+                input,
+                depends_on: vec![],
+                binding: request.step_binding.clone(),
             };
-            runtime.remember_native_tool_calls(std::slice::from_ref(&original)).unwrap();
-            runtime.remember_native_tool_calls(std::slice::from_ref(&original)).unwrap();
+            runtime
+                .remember_native_tool_calls(std::slice::from_ref(&original))
+                .unwrap();
+            runtime
+                .remember_native_tool_calls(std::slice::from_ref(&original))
+                .unwrap();
             let mut foreign = original.clone();
             foreign.input = r#"{"evidence_ref":"artifact://foreign"}"#.into();
             assert!(runtime.remember_native_tool_calls(&[foreign]).is_err());
@@ -4341,7 +4656,10 @@ mod immutable_native_acquisition_tests {
                  model observation can ever be confirmed for a root-turn read (live_tool_evidence on 0.10.49: \
                  every read_file candidate ended as no_source_or_body)"
             );
-            assert_eq!(runtime.turn_native_tool_sources.lock().unwrap()[&original.id].call, original);
+            assert_eq!(
+                runtime.turn_native_tool_sources.lock().unwrap()[&original.id].call,
+                original
+            );
             let source = NativeToolSource {
                 call: ModelToolCall {
                     id: request.tool_use_id.clone(),

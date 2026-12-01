@@ -35,6 +35,260 @@ impl ToolExposureState {
     }
 }
 
+/// Immutable mission/turn intent. Retries, provider fallback and compaction
+/// borrow this value; only an explicitly admitted revision may replace it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntentProfile {
+    pub profile_id: String,
+    pub schema_version: u32,
+    pub policy_revision: u64,
+    pub mission_kind: String,
+    pub capability_ceiling: ToolPermissionMode,
+    pub risk_class: String,
+    pub evidence_policy_id: String,
+    pub exposure_policy_id: String,
+    pub parallel_policy_id: String,
+    pub fallback_id: String,
+    pub digest: String,
+}
+
+impl IntentProfile {
+    pub fn new(
+        profile_id: String,
+        mission_kind: String,
+        capability_ceiling: ToolPermissionMode,
+        risk_class: String,
+        evidence_policy_id: String,
+        exposure_policy_id: String,
+        parallel_policy_id: String,
+        fallback_id: String,
+    ) -> Result<Self, String> {
+        if profile_id.is_empty()
+            || mission_kind.is_empty()
+            || risk_class.is_empty()
+            || evidence_policy_id.is_empty()
+            || exposure_policy_id.is_empty()
+            || parallel_policy_id.is_empty()
+            || fallback_id != SERIAL_READ_ONLY_MINIMAL
+        {
+            return Err("intent profile requires nonempty policy identities and SerialReadOnlyMinimal fallback".into());
+        }
+        let mut profile = Self {
+            profile_id,
+            schema_version: 1,
+            policy_revision: 1,
+            mission_kind,
+            capability_ceiling,
+            risk_class,
+            evidence_policy_id,
+            exposure_policy_id,
+            parallel_policy_id,
+            fallback_id,
+            digest: String::new(),
+        };
+        profile.digest = profile.compute_digest()?;
+        Ok(profile)
+    }
+
+    pub fn compute_digest(&self) -> Result<String, String> {
+        let mut value = serde_json::to_value(self).map_err(|error| error.to_string())?;
+        value
+            .as_object_mut()
+            .ok_or("intent profile must be an object")?
+            .remove("digest");
+        harness_contract::step::canonical_digest("cowd.intent-profile/v1", &value)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != 1
+            || self.fallback_id != SERIAL_READ_ONLY_MINIMAL
+            || self.compute_digest()? != self.digest
+        {
+            return Err("intent profile digest, schema or fallback is invalid".into());
+        }
+        Ok(())
+    }
+}
+
+pub const SERIAL_READ_ONLY_MINIMAL: &str = "SerialReadOnlyMinimal";
+/// The complete fallback ceiling. It is deliberately not derived from the
+/// normal catalog, hot tools, role grants or a request overlay.
+pub const SERIAL_READ_ONLY_MINIMAL_TOOLS: &[&str] = &[
+    "read_file",
+    "grep_search",
+    "glob_search",
+    "read_ref",
+    "evidence_retrieve",
+    "state_inspect",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolExposureRole {
+    Root,
+    Delegated,
+}
+
+/// Pure request-local narrowing. Overlays never mutate persistent exposure.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolExposureOverlay {
+    pub allowed_ids: Option<BTreeSet<String>>,
+    pub denied_ids: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExposurePlan {
+    pub state: ToolExposureState,
+    pub schema_ids: BTreeSet<String>,
+    pub omitted: Vec<ToolActivationDecision>,
+    pub fallback: Option<FallbackPolicy>,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FallbackPolicy {
+    pub mode: &'static str,
+    pub serial: bool,
+    pub read_only: bool,
+    pub maximum_tools: usize,
+}
+
+impl FallbackPolicy {
+    pub const fn serial_read_only_minimal() -> Self {
+        Self {
+            mode: SERIAL_READ_ONLY_MINIMAL,
+            serial: true,
+            read_only: true,
+            maximum_tools: SERIAL_READ_ONLY_MINIMAL_TOOLS.len(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ToolExposureResolver;
+
+impl ToolExposureResolver {
+    /// Resolve root/delegated role, catalog/permission and request overlay in one
+    /// place. The returned schema_ids are the exact provider-visible active set.
+    pub fn resolve(
+        profile: &IntentProfile,
+        discovery: &ToolDiscoveryReceipt,
+        state: ToolExposureState,
+        permission_policy: &ToolExposurePolicy,
+        role: ToolExposureRole,
+        overlay: &ToolExposureOverlay,
+        fallback: bool,
+    ) -> Result<ExposurePlan, String> {
+        profile.validate()?;
+        if state.catalog_revision != discovery.catalog_revision {
+            return Err("exposure catalog revision mismatch".into());
+        }
+        let mut maximum_permission = permission_policy.maximum_permission;
+        if permission_rank(profile.capability_ceiling) < permission_rank(maximum_permission) {
+            maximum_permission = profile.capability_ceiling;
+        }
+        let fallback_policy = fallback.then(FallbackPolicy::serial_read_only_minimal);
+        let mut active = BTreeSet::new();
+        let mut omitted = Vec::new();
+        for descriptor in &discovery.descriptors {
+            let id = &descriptor.canonical_id;
+            let (status, reason) = activation_decision(
+                descriptor,
+                &ToolExposurePolicy {
+                    maximum_permission,
+                    ..permission_policy.clone()
+                },
+            );
+            if status != ToolActivationStatus::Activated {
+                omitted.push(decision(id, status, reason));
+                continue;
+            }
+            if !state.active.contains(id) {
+                omitted.push(decision(
+                    id,
+                    ToolActivationStatus::Unavailable,
+                    "not active in persistent exposure",
+                ));
+                continue;
+            }
+            if role == ToolExposureRole::Delegated && ROOT_ONLY_TOOLS.contains(&id.as_str()) {
+                omitted.push(decision(
+                    id,
+                    ToolActivationStatus::Denied,
+                    "root-only tool in delegated role",
+                ));
+                continue;
+            }
+            if overlay.denied_ids.contains(id)
+                || overlay
+                    .allowed_ids
+                    .as_ref()
+                    .is_some_and(|allowed| !allowed.contains(id))
+            {
+                omitted.push(decision(
+                    id,
+                    ToolActivationStatus::Denied,
+                    "request overlay narrowed exposure",
+                ));
+                continue;
+            }
+            if fallback_policy.is_some_and(|_| {
+                permission_rank(descriptor.required_permission)
+                    > permission_rank(ToolPermissionMode::ReadOnly)
+                    || !SERIAL_READ_ONLY_MINIMAL_TOOLS.contains(&id.as_str())
+            }) {
+                omitted.push(decision(
+                    id,
+                    ToolActivationStatus::Denied,
+                    "SerialReadOnlyMinimal fallback ceiling",
+                ));
+                continue;
+            }
+            active.insert(id.clone());
+        }
+        let schema_ids = active.clone();
+        let mut state = state;
+        state.bootstrap = active.clone();
+        state.active = active;
+        state.deferred = discovery
+            .descriptors
+            .iter()
+            .filter(|descriptor| !schema_ids.contains(&descriptor.canonical_id))
+            .map(|descriptor| descriptor.canonical_id.clone())
+            .collect();
+        state.reason = if fallback {
+            "SerialReadOnlyMinimal fallback".into()
+        } else {
+            state.reason
+        };
+        state.fallback_full = false;
+        let digest = harness_contract::step::canonical_digest(
+            "cowd.exposure-plan/v1",
+            &serde_json::json!({
+                "profile_digest":profile.digest, "catalog_revision":discovery.catalog_revision,
+                "schema_ids":schema_ids, "role":format!("{role:?}"), "fallback":fallback,
+            }),
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(ExposurePlan {
+            state,
+            schema_ids,
+            omitted,
+            fallback: fallback_policy,
+            digest,
+        })
+    }
+}
+
+pub(crate) const ROOT_ONLY_TOOLS: &[&str] = &[
+    "objective_complete_request",
+    "team_create",
+    "team_update",
+    "membership_update",
+    "agent_invite",
+    "objective_update",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolExposurePolicy {
     pub allowed_ids: BTreeSet<String>,
@@ -230,6 +484,96 @@ mod tests {
             permission_source: "builtin".to_string(),
             health: ToolDescriptorHealth::Healthy,
         }
+    }
+
+    fn profile() -> IntentProfile {
+        IntentProfile::new("mission-turn-v1".into(), "implementation".into(),
+            ToolPermissionMode::WorkspaceWrite, "standard".into(), "evidence-v1".into(),
+            "exposure-v1".into(), "parallel-v1".into(), SERIAL_READ_ONLY_MINIMAL.into()).unwrap()
+    }
+
+    fn resolver_discovery() -> ToolDiscoveryReceipt {
+        ToolDiscoveryReceipt { query: String::new(), catalog_revision: 1,
+            descriptors: vec![
+                descriptor("read_file", ToolPermissionMode::ReadOnly),
+                descriptor("grep_search", ToolPermissionMode::ReadOnly),
+                descriptor("edit", ToolPermissionMode::WorkspaceWrite),
+                descriptor("team_create", ToolPermissionMode::WorkspaceWrite),
+                descriptor("web_fetch", ToolPermissionMode::ReadOnly),
+            ], activation_candidates: Vec::new() }
+    }
+
+    #[test]
+    fn intent_profile_is_stable_across_retry_provider_fallback_and_compaction() {
+        let admitted = profile();
+        for lifecycle in ["retry", "provider_fallback", "compaction", "resume"] {
+            let borrowed = admitted.clone();
+            assert_eq!(borrowed.profile_id, admitted.profile_id);
+            assert_eq!(borrowed.digest, admitted.digest);
+            borrowed.validate().unwrap();
+            assert_eq!(lifecycle.len(), lifecycle.trim().len());
+        }
+        let mut changed = admitted.clone();
+        changed.policy_revision += 1;
+        assert!(changed.validate().is_err(), "policy changes require explicit re-admission and a new digest");
+    }
+
+    #[test]
+    fn resolver_merges_role_and_overlay_without_mutating_persistent_exposure() {
+        let discovery = resolver_discovery();
+        let policy = ToolExposurePolicy { allowed_ids: BTreeSet::new(),
+            maximum_permission: ToolPermissionMode::DangerFullAccess,
+            supports_dynamic_exposure: true };
+        let persistent = ToolExposurePlanner.plan(&discovery,
+            ["read_file".into(), "edit".into(), "team_create".into(), "web_fetch".into()], &policy);
+        let before = persistent.clone();
+        let delegated = ToolExposureResolver::resolve(&profile(), &discovery, persistent.clone(),
+            &policy, ToolExposureRole::Delegated,
+            &ToolExposureOverlay { allowed_ids: None, denied_ids: BTreeSet::from(["web_fetch".into()]) },
+            false).unwrap();
+        assert!(delegated.schema_ids.contains("read_file"));
+        assert!(delegated.schema_ids.contains("edit"));
+        assert!(!delegated.schema_ids.contains("team_create"));
+        assert!(!delegated.schema_ids.contains("web_fetch"));
+        assert_eq!(persistent, before);
+        let root = ToolExposureResolver::resolve(&profile(), &discovery, persistent.clone(),
+            &policy, ToolExposureRole::Root, &ToolExposureOverlay::default(), false).unwrap();
+        assert!(root.schema_ids.contains("team_create"));
+        assert!(root.schema_ids.contains("web_fetch"));
+        let empty = ToolExposureResolver::resolve(&profile(), &discovery, persistent,
+            &policy, ToolExposureRole::Root,
+            &ToolExposureOverlay { allowed_ids: Some(BTreeSet::new()), denied_ids: BTreeSet::new() },
+            false).unwrap();
+        assert!(empty.schema_ids.is_empty());
+    }
+
+    #[test]
+    fn serial_read_only_minimal_fallback_never_expands_or_exposes_writes() {
+        let discovery = resolver_discovery();
+        let policy = ToolExposurePolicy { allowed_ids: BTreeSet::new(),
+            maximum_permission: ToolPermissionMode::DangerFullAccess,
+            supports_dynamic_exposure: true };
+        let persistent = ToolExposurePlanner.plan(&discovery,
+            ["read_file".into(), "edit".into(), "team_create".into(), "web_fetch".into()], &policy);
+        let plan = ToolExposureResolver::resolve(&profile(), &discovery, persistent,
+            &policy, ToolExposureRole::Root, &ToolExposureOverlay::default(), true).unwrap();
+        let fallback = plan.fallback.unwrap();
+        assert_eq!(fallback.mode, SERIAL_READ_ONLY_MINIMAL);
+        assert!(fallback.serial && fallback.read_only);
+        assert_eq!(fallback.maximum_tools, SERIAL_READ_ONLY_MINIMAL_TOOLS.len());
+        assert_eq!(plan.schema_ids, BTreeSet::from(["read_file".into(), "grep_search".into()]));
+        assert!(!plan.schema_ids.contains("edit"));
+        assert!(!plan.schema_ids.contains("web_fetch"));
+        assert!(!plan.omitted.is_empty());
+
+        let mut forged = resolver_discovery();
+        forged.descriptors[0].required_permission = ToolPermissionMode::WorkspaceWrite;
+        let persistent = ToolExposurePlanner.plan(&forged,
+            ["read_file".into(), "edit".into()], &policy);
+        let forged_plan = ToolExposureResolver::resolve(&profile(), &forged, persistent,
+            &policy, ToolExposureRole::Root, &ToolExposureOverlay::default(), true).unwrap();
+        assert!(!forged_plan.schema_ids.contains("read_file"),
+            "fallback enforces ReadOnly even for an allowlisted tool id");
     }
 
     #[test]

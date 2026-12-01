@@ -1295,7 +1295,7 @@ fn attach_original_owner(
         normalized_input: model_input,
         idempotency_key: request.idempotency_key.clone(),
         model_visible_name: request.tool_name.clone(),
-        can_parallelize: false,
+        resource_footprints: Vec::new(),
         safety_category: request.category,
         purity: crate::governed_tool_plan::ToolPurity::Unknown,
         resource_scope: crate::governed_tool_plan::ToolResourceScope {

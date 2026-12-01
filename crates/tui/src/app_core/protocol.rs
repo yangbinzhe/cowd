@@ -285,6 +285,7 @@ pub enum SessionStreamConnectionState {
 #[derive(Debug, Clone, Default)]
 pub struct ExecutionProjectionReducer {
     projection: Option<ExecutionProjection>,
+    gate: crate::gateway_client_routes::observer::ExecutionProjectionGate,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,23 +298,78 @@ impl ExecutionProjectionReducer {
     pub fn install_snapshot(&mut self, projection: &ExecutionProjection) -> ProjectionDeltaApply {
         if validate_execution_projection_schema(projection).is_err() {
             self.projection = None;
+            self.gate = crate::gateway_client_routes::observer::ExecutionProjectionGate::new(None)
+                .expect("empty projection gate");
+            return ProjectionDeltaApply::ResyncRequired;
+        }
+        if self.projection.as_ref().is_some_and(|current| {
+            projection.cursor < current.cursor || projection.revision < current.revision
+        }) {
+            self.gate.require_resync();
+            return ProjectionDeltaApply::ResyncRequired;
+        }
+        if !self.gate.apply_snapshot(projection).unwrap_or(false) {
             return ProjectionDeltaApply::ResyncRequired;
         }
         self.projection = Some(projection.clone());
         ProjectionDeltaApply::Applied
     }
 
-    pub fn apply_delta(&mut self, delta: &ProjectionDelta) -> ProjectionDeltaApply {
-        let Some(current) = self.projection.as_ref() else {
+    /// Install a canonical snapshot fetched by an explicit resync request. The
+    /// refresh establishes a new verified baseline; ordinary live snapshots
+    /// must use `install_snapshot` and cannot skip unobserved deltas.
+    pub fn install_resync_snapshot(
+        &mut self,
+        projection: &ExecutionProjection,
+    ) -> ProjectionDeltaApply {
+        if validate_execution_projection_schema(projection).is_err() {
+            self.projection = None;
+            self.gate = crate::gateway_client_routes::observer::ExecutionProjectionGate::new(None)
+                .expect("empty projection gate");
+            return ProjectionDeltaApply::ResyncRequired;
+        }
+        if self.projection.as_ref().is_some_and(|current| {
+            projection.cursor < current.cursor || projection.revision < current.revision
+        }) {
+            self.gate.require_resync();
+            return ProjectionDeltaApply::ResyncRequired;
+        }
+        let Ok(gate) = crate::gateway_client_routes::observer::ExecutionProjectionGate::new(Some(
+            projection.cursor,
+        )) else {
             return ProjectionDeltaApply::ResyncRequired;
         };
-        match harness_contract::projection::reduce_projection_delta(current, delta) {
-            Ok(next) => {
-                self.projection = Some(next);
-                ProjectionDeltaApply::Applied
-            }
-            Err(_) => ProjectionDeltaApply::ResyncRequired,
+        self.gate = gate;
+        self.projection = Some(projection.clone());
+        ProjectionDeltaApply::Applied
+    }
+
+    pub fn apply_delta(&mut self, delta: &ProjectionDelta) -> ProjectionDeltaApply {
+        if validate_projection_delta_schema(delta).is_err() {
+            self.gate.require_resync();
+            return ProjectionDeltaApply::ResyncRequired;
         }
+        let Some(current) = self.projection.as_ref() else {
+            self.gate.require_resync();
+            return ProjectionDeltaApply::ResyncRequired;
+        };
+        let next = match harness_contract::projection::reduce_projection_delta(current, delta) {
+            Ok(next) => next,
+            Err(_) => {
+                self.gate.require_resync();
+                return ProjectionDeltaApply::ResyncRequired;
+            }
+        };
+        if !self.gate.apply_delta(delta).unwrap_or(false) {
+            return ProjectionDeltaApply::ResyncRequired;
+        }
+        self.projection = Some(next);
+        ProjectionDeltaApply::Applied
+    }
+
+    #[must_use]
+    pub fn can_terminalize(&self) -> bool {
+        self.projection.is_some() && self.gate.can_terminalize()
     }
 
     #[must_use]
@@ -823,6 +879,44 @@ mod tests {
         );
         assert_eq!(reducer.cursor(), 11);
         assert_eq!(reducer.projection().map(|value| value.revision), Some(1));
+    }
+
+    #[test]
+    fn projection_reducer_rejects_stale_and_ahead_live_snapshots_until_explicit_resync() {
+        let initial = snapshot();
+        let mut reducer = ExecutionProjectionReducer::default();
+        assert_eq!(
+            reducer.install_snapshot(&initial),
+            ProjectionDeltaApply::Applied
+        );
+        assert!(reducer.can_terminalize());
+
+        let mut stale = initial.clone();
+        stale.cursor = 9;
+        stale.revision = 2;
+        assert_eq!(
+            reducer.install_snapshot(&stale),
+            ProjectionDeltaApply::ResyncRequired
+        );
+        assert_eq!(reducer.projection(), Some(&initial));
+        assert!(!reducer.can_terminalize());
+
+        let mut ahead = initial.clone();
+        ahead.cursor = 11;
+        ahead.revision = 2;
+        assert_eq!(
+            reducer.install_snapshot(&ahead),
+            ProjectionDeltaApply::ResyncRequired
+        );
+        assert_eq!(reducer.projection(), Some(&initial));
+        assert!(!reducer.can_terminalize());
+
+        assert_eq!(
+            reducer.install_resync_snapshot(&ahead),
+            ProjectionDeltaApply::Applied
+        );
+        assert_eq!(reducer.projection(), Some(&ahead));
+        assert!(reducer.can_terminalize());
     }
 
     #[test]

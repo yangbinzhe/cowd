@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 pub(crate) const MAX_DRAIN_PAGES_PER_PROBE: usize = 64;
 
@@ -128,12 +129,12 @@ impl HistoryProgress {
 /// and a compact trace of changed states plus unchanged/error spans.
 pub(crate) struct LiveScenarioObserver {
     next_message_sequence: usize,
-    message_payloads: BTreeMap<String, Value>,
+    message_refs: BTreeMap<String, Value>,
     messages: Vec<Value>,
     message_pages_drained: bool,
     timeline_cursor: Option<String>,
     seen_timeline_cursors: BTreeSet<String>,
-    timeline_event_payloads: BTreeMap<String, Value>,
+    timeline_event_fingerprints: BTreeMap<String, String>,
     timeline_events: Vec<Value>,
     timeline_template: Map<String, Value>,
     timeline_pages_drained: bool,
@@ -162,12 +163,12 @@ impl Default for LiveScenarioObserver {
     fn default() -> Self {
         Self {
             next_message_sequence: 0,
-            message_payloads: BTreeMap::new(),
+            message_refs: BTreeMap::new(),
             messages: Vec::new(),
             message_pages_drained: false,
             timeline_cursor: None,
             seen_timeline_cursors: BTreeSet::new(),
-            timeline_event_payloads: BTreeMap::new(),
+            timeline_event_fingerprints: BTreeMap::new(),
             timeline_events: Vec::new(),
             timeline_template: Map::new(),
             timeline_pages_drained: false,
@@ -291,15 +292,16 @@ impl LiveScenarioObserver {
             else {
                 return self.integrity_error("message lacks stable id");
             };
-            if let Some(existing) = self.message_payloads.get(&id) {
-                if existing != &item {
+            let compact = compact_message_ref(&item);
+            if let Some(existing) = self.message_refs.get(&id) {
+                if existing != &compact {
                     return self
                         .integrity_error("stable message id was reused with a different payload");
                 }
             } else {
-                self.message_payloads.insert(id, item.clone());
-                self.messages.push(item.clone());
-                new_items.push(item);
+                self.message_refs.insert(id, compact.clone());
+                self.messages.push(compact.clone());
+                new_items.push(compact);
             }
         }
         if next.is_some_and(|next| next != expected_sequence) {
@@ -424,8 +426,9 @@ impl LiveScenarioObserver {
                 Ok(identity) => identity,
                 Err(error) => return self.integrity_error(&error),
             };
-            if let Some(existing) = self.timeline_event_payloads.get(&identity) {
-                if existing != &event {
+            let compact = compact_timeline_ref(&event);
+            if let Some(existing) = self.timeline_event_fingerprints.get(&identity) {
+                if existing != &compact["event_fingerprint"].as_str().unwrap_or_default() {
                     return self.integrity_error(
                         "stable timeline event identity carried a different payload",
                     );
@@ -435,9 +438,15 @@ impl LiveScenarioObserver {
                     self.timeline_unobserved_bodies =
                         self.timeline_unobserved_bodies.saturating_add(1);
                 }
-                self.timeline_event_payloads.insert(identity, event.clone());
-                self.timeline_events.push(event.clone());
-                new_items.push(event);
+                self.timeline_event_fingerprints.insert(
+                    identity,
+                    compact["event_fingerprint"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                self.timeline_events.push(compact.clone());
+                new_items.push(compact);
             }
         }
         self.timeline_pages = self.timeline_pages.saturating_add(1);
@@ -677,11 +686,17 @@ impl LiveScenarioObserver {
             .collect()
     }
 
+    /// Compact assistant receipt. Body text is deliberately absent: callers
+    /// that need it must read the exact sequence through `message_body_path`.
     pub(crate) fn assistant_message(&self) -> Option<Value> {
         self.messages.iter().rev().find_map(|message| {
             (message.get("role").and_then(Value::as_str) == Some("assistant"))
                 .then(|| message.clone())
         })
+    }
+
+    pub(crate) fn message_body_path(&self, session_id: &str, sequence: u64) -> String {
+        format!("/api/sessions/{session_id}/messages?from_seq={sequence}&limit=1")
     }
 
     pub(crate) fn timeline(&self) -> Value {
@@ -1051,6 +1066,70 @@ pub(crate) fn is_execution_activity(kind: &str) -> bool {
     )
 }
 
+fn compact_message_ref(message: &Value) -> Value {
+    let mut compact = Map::new();
+    for key in [
+        "id",
+        "message_id",
+        "sequence",
+        "role",
+        "event_id",
+        "receipt_event_id",
+        "runtime_commit_cursor",
+        "created_at_ms",
+        "status",
+    ] {
+        if let Some(value) = message.get(key) {
+            compact.insert(key.to_string(), value.clone());
+        }
+    }
+    compact.insert(
+        "payload_fingerprint".to_string(),
+        Value::String(payload_fingerprint(message)),
+    );
+    compact.insert(
+        "body_cursor".to_string(),
+        message.get("sequence").cloned().unwrap_or(Value::Null),
+    );
+    Value::Object(compact)
+}
+
+fn compact_timeline_ref(event: &Value) -> Value {
+    let mut compact = event.clone();
+    if let Some(object) = compact.as_object_mut() {
+        object.remove("payload");
+        object.insert(
+            "event_fingerprint".to_string(),
+            Value::String(payload_fingerprint(event)),
+        );
+        object.insert(
+            "payload_fingerprint".to_string(),
+            Value::String(payload_fingerprint(
+                event.get("payload").unwrap_or(&Value::Null),
+            )),
+        );
+        object.insert(
+            "payload_observed".to_string(),
+            Value::Bool(timeline_body_observed(event)),
+        );
+        object.insert(
+            "body_cursor".to_string(),
+            json!({
+                "stream_id": event.get("stream_id"),
+                "sequence": event.get("sequence"),
+                "commit_cursor": event.get("commit_cursor"),
+                "transaction_index": event.get("transaction_index"),
+            }),
+        );
+    }
+    compact
+}
+
+fn payload_fingerprint(payload: &Value) -> String {
+    let bytes = serde_json::to_vec(payload).unwrap_or_default();
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
 fn response_bytes(response: &Result<Value, String>) -> u64 {
     match response {
         Ok(value) => serde_json::to_vec(value)
@@ -1081,25 +1160,19 @@ fn timeline_event_identity(event: &Value) -> Result<String, String> {
         .get("sequence")
         .and_then(Value::as_u64)
         .ok_or_else(|| "timeline event lacks sequence".to_string())?;
-    let kind = event
-        .get("kind")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "timeline event lacks kind".to_string())?;
     let stream = event
         .get("stream_id")
         .and_then(Value::as_str)
-        .unwrap_or_default();
+        .map_or_else(|| format!("session:{source}"), ToString::to_string);
     let commit = event
         .get("commit_cursor")
         .and_then(Value::as_u64)
-        .map_or_else(|| "-".to_string(), |value| value.to_string());
+        .unwrap_or_default();
     let transaction = event
         .get("transaction_index")
         .and_then(Value::as_u64)
-        .map_or_else(|| "-".to_string(), |value| value.to_string());
-    Ok(format!(
-        "{source}:{stream}:{sequence}:{kind}:{commit}:{transaction}"
-    ))
+        .unwrap_or_default();
+    Ok(format!("{stream}:{sequence}:{commit}:{transaction}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1123,37 +1196,15 @@ impl TimelineCursorPosition {
 }
 
 fn parse_timeline_cursor(value: &str) -> Result<TimelineCursorPosition, String> {
-    let mut parts = value.split(':');
-    let version = parts.next().unwrap_or_default();
-    let session = parts
-        .next()
-        .ok_or_else(|| "timeline cursor lacks session position".to_string())?
-        .parse::<u64>()
-        .map_err(|_| "timeline cursor has invalid session position".to_string())?;
-    let commit = parts
-        .next()
-        .ok_or_else(|| "timeline cursor lacks runtime commit position".to_string())?;
-    let transaction = parts
-        .next()
-        .ok_or_else(|| "timeline cursor lacks runtime transaction position".to_string())?;
-    if version != "v2" || parts.next().is_some() {
-        return Err("timeline cursor has unsupported shape or version".to_string());
-    }
-    let runtime = match (commit, transaction) {
-        ("-", "-") => None,
-        ("-", _) | (_, "-") => {
-            return Err("timeline cursor has an incomplete runtime position".to_string())
-        }
-        (commit, transaction) => Some((
-            commit
-                .parse::<u64>()
-                .map_err(|_| "timeline cursor has invalid runtime commit".to_string())?,
-            transaction
-                .parse::<u64>()
-                .map_err(|_| "timeline cursor has invalid runtime transaction".to_string())?,
-        )),
-    };
-    Ok(TimelineCursorPosition { session, runtime })
+    let cursor = runtime::observer_cursor::ObserverCursor::parse_timeline_cursor(value)?;
+    Ok(TimelineCursorPosition {
+        session: cursor.session_sequence,
+        runtime: (cursor.runtime_commit_cursor != 0 || cursor.runtime_transaction_index != 0)
+            .then_some((
+                cursor.runtime_commit_cursor,
+                u64::from(cursor.runtime_transaction_index),
+            )),
+    })
 }
 
 fn timeline_event_order(event: &Value) -> (u64, String, u64, u64, u64) {
@@ -1220,6 +1271,49 @@ mod tests {
         let mut value = event(sequence);
         value["payload"] = json!({"status": "observed"});
         value
+    }
+
+    #[test]
+    fn observer_retains_receipts_and_fingerprints_not_payload_mirrors() {
+        let mut observer = LiveScenarioObserver::default();
+        observer
+            .observe_message_page(
+                "/messages",
+                &Ok(json!({
+                    "messages": [{"id":"answer","sequence":0,"role":"assistant","text":"secret-body"}],
+                    "next_seq": 1,
+                    "has_more": false,
+                })),
+                1,
+            )
+            .unwrap();
+        observer
+            .observe_timeline_page(
+                "/timeline",
+                &Ok(json!({
+                    "events": [event_with_body(0)],
+                    "has_more": false,
+                    "next_cursor": "v2:0:1:0",
+                })),
+                2,
+            )
+            .unwrap();
+        let receipt = observer.assistant_message().unwrap();
+        assert!(receipt.get("text").is_none());
+        assert_eq!(receipt["body_cursor"], 0);
+        assert_eq!(
+            observer.message_body_path("session", 0),
+            "/api/sessions/session/messages?from_seq=0&limit=1"
+        );
+        let timeline = serde_json::to_string(&observer.timeline()).unwrap();
+        assert!(!timeline.contains("secret-body"));
+        assert!(!timeline.contains("\"status\":\"observed\""));
+        assert!(timeline.contains("payload_fingerprint"));
+        assert!(timeline.contains("body_cursor"));
+        assert!(observer
+            .message_refs
+            .values()
+            .all(|value| value.get("text").is_none()));
     }
 
     #[test]

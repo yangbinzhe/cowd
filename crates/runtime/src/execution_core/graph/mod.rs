@@ -1,7 +1,10 @@
 mod commit_service;
-pub(crate) use commit_service::{validate_node_ticket_start, validate_node_ticket_start_at_revision, bounded_tool_effect_outcome, tool_effect_outcome_requires_truncation};
 #[cfg(test)]
 pub(crate) use commit_service::bounded_process_tests;
+pub(crate) use commit_service::{
+    bounded_tool_effect_outcome, tool_effect_outcome_requires_truncation,
+    validate_node_ticket_start, validate_node_ticket_start_at_revision,
+};
 mod compiler;
 mod events;
 pub mod executors;
@@ -20,7 +23,13 @@ pub(crate) use runner::k05_completion_trace;
 pub(crate) use runner::k05_trace_emit;
 mod state_store;
 
+mod parallel;
 pub mod resources;
+pub use parallel::{
+    canonical_resource_key, now_ms, conflict_graph, footprints_conflict, footprints_for_effect,
+    OverlapObservation, OverlapObserver, ResourceConflict, ResourceFootprint,
+    ResourceFootprintMode, TaskLifecycle,
+};
 
 /// Budget for proving that a retired binding's physical effects are really gone.
 ///
@@ -34,16 +43,24 @@ pub mod resources;
 /// retirement can share one bound.
 pub(crate) const PHYSICAL_CLOSURE_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub(crate) use commit_service::{validate_external_outcome_binding_from_source, execution_lineage_stream_id, process_closure_document, receipt_replay_contract, TerminalScopeReader};
-pub(crate) use commit_service::{read_effect_admission, read_effect_admission_intent, EffectAdmission};
-pub use commit_service::{
-    CallRefusalOwner, CommittedCallRefusal, DurableAgentToolReceipt, ExecutionCommitError, ExecutionCommitReceipt, ExecutionCommitService,
-    ExecutionEffectState, ProcessClosurePublicationAuthority, ToolEffectState,
-};
-pub(crate) use commit_service::PreEffectRefusal;
+#[cfg(test)]
+pub(crate) use commit_service::ExecutionTerminalCommit;
 pub(crate) use commit_service::OriginalFreshEffectOwner;
+pub(crate) use commit_service::PreEffectRefusal;
 #[cfg(test)]
 pub(crate) use commit_service::ToolReceiptQuery;
+pub(crate) use commit_service::{
+    execution_lineage_stream_id, process_closure_document, receipt_replay_contract,
+    validate_external_outcome_binding_from_source, TerminalScopeReader,
+};
+pub(crate) use commit_service::{
+    read_effect_admission, read_effect_admission_intent, EffectAdmission,
+};
+pub use commit_service::{
+    CallRefusalOwner, CommittedCallRefusal, DurableAgentToolReceipt, ExecutionCommitError,
+    ExecutionCommitReceipt, ExecutionCommitService, ExecutionEffectState,
+    ProcessClosurePublicationAuthority, ToolEffectState,
+};
 pub use compiler::{ExecutionCompileError, ExecutionCompileRequest, ExecutionGraphCompiler};
 pub use events::{ExecutionGraphEvent, ExecutionNodeBinding};
 pub use executors::{ScopedNodeBackend, ScopedNodeExecutor};
@@ -67,8 +84,6 @@ pub use resources::{
 };
 #[cfg(test)]
 pub(crate) use runner::validate_worktree_path;
-#[cfg(test)]
-pub(crate) use commit_service::ExecutionTerminalCommit;
 pub(crate) use runner::{ExecutionGraphRunner, OriginalPumpTask};
 pub use runner::{ExecutionRunReport, ExecutionRunnerError};
 pub use state_store::{graph_id_for_lookup, ExecutionGraphStateStore, ExecutionStateStoreError};

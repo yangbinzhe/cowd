@@ -737,7 +737,10 @@ pub(super) async fn receipt_http_fixture(
                             .keys()
                             .map(|key| key.as_str())
                             .collect::<std::collections::BTreeSet<_>>(),
-                        std::collections::BTreeSet::from(["content_digest", "runtime_commit_cursor"])
+                        std::collections::BTreeSet::from([
+                            "content_digest",
+                            "runtime_commit_cursor"
+                        ])
                     );
                     let saved = std::fs::read_dir(&save_root)
                         .unwrap()
@@ -957,7 +960,6 @@ fn session_text_delta_preserves_runtime_causal_and_projection_identities() {
     );
 }
 
-
 fn v3_decode_counts<T>(parse: impl FnOnce() -> T) -> (T, (usize, usize)) {
     GATEWAY_PAYLOAD_DECODE_COUNTS.with(|counts| {
         let previous = counts.replace((0, 0));
@@ -1056,10 +1058,11 @@ fn strict_terminal_delivery_decodes_each_variant_once_without_tightening_loose_i
         gateway_sse_json_to_cowd_event(&loose).is_some(),
         "loose typed decode does not validate presentation ranges"
     );
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(&format!("data: {loose}"), "session-v3")
-            .is_err()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {loose}"),
+        "session-v3"
+    )
+    .is_err());
 }
 
 #[test]
@@ -1068,14 +1071,12 @@ fn strict_terminal_delivery_keeps_identity_and_range_refusals() {
         "event":"terminal_presentation_started", "presentation_id":"p-v3", "attempt_id":"a-v3",
         "envelope_id":"env-v3", "envelope_revision":3, "objective_scope":"root"
     }));
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(
-            &format!("data: {started}"),
-            "session-v3"
-        )
-        .unwrap()
-        .is_some()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {started}"),
+        "session-v3"
+    )
+    .unwrap()
+    .is_some());
     for field in ["presentation_id", "attempt_id", "envelope_id"] {
         let mut invalid = started.clone();
         invalid["delivery"][field] = serde_json::json!(" ");
@@ -1132,13 +1133,11 @@ fn strict_terminal_delivery_keeps_identity_and_range_refusals() {
     }
     let mut missing = started.clone();
     missing.as_object_mut().unwrap().remove("delivery");
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(
-            &format!("data: {missing}"),
-            "session-v3"
-        )
-        .is_err()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {missing}"),
+        "session-v3"
+    )
+    .is_err());
     for (field, bad) in [
         ("session_id", serde_json::json!("foreign")),
         ("cancellation_id", serde_json::json!("")),
@@ -1195,33 +1194,30 @@ fn strict_text_delta_extracts_once_and_preserves_both_entry_contracts() {
     let mut content = base.clone();
     content.as_object_mut().unwrap().remove("text");
     content["content"] = serde_json::json!("你🙂");
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(
-            &format!("data: {content}"),
-            "session-v3"
-        )
-        .unwrap()
-        .is_some()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {content}"),
+        "session-v3"
+    )
+    .unwrap()
+    .is_some());
     content["text"] = serde_json::Value::Null;
     assert!(
         gateway_sse_json_to_cowd_event(&content).is_none(),
         "present text:null does not fall through to content"
     );
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(
-            &format!("data: {content}"),
-            "session-v3"
-        )
-        .is_err()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {content}"),
+        "session-v3"
+    )
+    .is_err());
     let bare = serde_json::json!({"type":"TextDelta", "text":"你🙂", "start_bytes":10,
         "end_bytes":17, "stream_revision":2});
     assert!(gateway_sse_json_to_cowd_event(&bare).is_some());
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(&format!("data: {bare}"), "session-v3")
-            .is_err()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {bare}"),
+        "session-v3"
+    )
+    .is_err());
     for (field, bad) in [
         ("start_bytes", serde_json::json!(18)),
         ("end_bytes", serde_json::json!(16)),
@@ -1233,22 +1229,21 @@ fn strict_text_delta_extracts_once_and_preserves_both_entry_contracts() {
             gateway_sse_json_to_cowd_event(&invalid).is_none(),
             "{field}"
         );
-        assert!(
-            strict_gateway_sse_frame_to_cowd_event_for_session(
-                &format!("data: {invalid}"),
-                "session-v3"
-            )
-            .is_err()
-        );
+        assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+            &format!("data: {invalid}"),
+            "session-v3"
+        )
+        .is_err());
     }
     let mut empty = base.clone();
     empty["text"] = serde_json::json!("");
     empty["end_bytes"] = serde_json::json!(10);
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(&format!("data: {empty}"), "session-v3")
-            .unwrap()
-            .is_some()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("data: {empty}"),
+        "session-v3"
+    )
+    .unwrap()
+    .is_some());
     for (start, end) in [
         (4_294_967_295_u64, 4_294_967_296_u64),
         (4_294_967_296, 4_294_967_297),
@@ -1290,13 +1285,11 @@ fn prepared_payloads_leave_cursor_and_unrelated_event_contracts_unchanged() {
             event: GatewaySessionEvent::TerminalCommitted { correlation, .. },
         }) if correlation.commit_cursor == Some(expected)));
     }
-    assert!(
-        strict_gateway_sse_frame_to_cowd_event_for_session(
-            &format!("id: bad\ndata: {terminal}"),
-            "session-v3"
-        )
-        .is_err()
-    );
+    assert!(strict_gateway_sse_frame_to_cowd_event_for_session(
+        &format!("id: bad\ndata: {terminal}"),
+        "session-v3"
+    )
+    .is_err());
     for frame in ["", "data: [DONE]", "data: "] {
         assert!(
             strict_gateway_sse_frame_to_cowd_event_for_session(frame, "session-v3")
@@ -1311,20 +1304,16 @@ fn prepared_payloads_leave_cursor_and_unrelated_event_contracts_unchanged() {
     });
     assert_eq!(counts, (0, 0));
     assert!(matches!(result.unwrap(), Some(CowdEvent::Warning { .. })));
-    assert!(
-        validate_session_authorization_revoke_identity(
-            "data: {\"type\":\"SessionAuthorizationRevoked\",\"session_id\":\"session-v3\"}",
-            "session-v3"
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_session_authorization_revoke_identity(
-            "data: {\"type\":\"SessionAuthorizationRevoked\",\"session_id\":\"foreign\"}",
-            "session-v3"
-        )
-        .is_err()
-    );
+    assert!(validate_session_authorization_revoke_identity(
+        "data: {\"type\":\"SessionAuthorizationRevoked\",\"session_id\":\"session-v3\"}",
+        "session-v3"
+    )
+    .is_ok());
+    assert!(validate_session_authorization_revoke_identity(
+        "data: {\"type\":\"SessionAuthorizationRevoked\",\"session_id\":\"foreign\"}",
+        "session-v3"
+    )
+    .is_err());
 }
 
 #[test]

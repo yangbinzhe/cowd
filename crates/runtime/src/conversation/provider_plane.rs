@@ -38,7 +38,8 @@ const INTERACTIVE_PROVIDER_ADMISSION_TIMEOUT_MS: u64 = 30_000;
 const DELEGATED_PROVIDER_ADMISSION_TIMEOUT_MS: u64 = 300_000;
 
 fn strict_input_semantics_match(original: &str, validated: &str) -> bool {
-    harness_contract::step::parse_strict_json(original).ok()
+    harness_contract::step::parse_strict_json(original)
+        .ok()
         .zip(harness_contract::step::parse_strict_json(validated).ok())
         .is_some_and(|(original, validated)| original == validated)
 }
@@ -55,9 +56,12 @@ fn early_batch_input_may_have_run(
         || deferrals.iter().any(|deferred| {
             deferred.tool_call_id == call_id
                 && match deferred.origin {
-                    EarlyToolDeferralOrigin::GateDidNotSpawn => deferred.original_undispatched.is_some(),
-                    EarlyToolDeferralOrigin::OriginalWorker => dispatcher
-                        .is_none_or(|owner| !owner.confirms_original_undispatched(call_id, deferred)),
+                    EarlyToolDeferralOrigin::GateDidNotSpawn => {
+                        deferred.original_undispatched.is_some()
+                    }
+                    EarlyToolDeferralOrigin::OriginalWorker => dispatcher.is_none_or(|owner| {
+                        !owner.confirms_original_undispatched(call_id, deferred)
+                    }),
                 }
         })
 }
@@ -88,7 +92,7 @@ fn final_closure_tool_projection(
     schemas: Option<&BTreeSet<String>>,
     exposed: &BTreeSet<String>,
     discoverable: &BTreeSet<String>,
-    inventory: ProviderContextInventory,
+    inventory: &ProviderContextInventory,
 ) -> serde_json::Value {
     let callable = schemas.map(|names| {
         names
@@ -145,13 +149,16 @@ fn bind_final_closure_tool_context(
     schemas: Option<&BTreeSet<String>>,
     exposed: &BTreeSet<String>,
     discoverable: &BTreeSet<String>,
-    inventory: ProviderContextInventory,
+    inventory: &ProviderContextInventory,
     expected_binding: Option<&serde_json::Value>,
 ) -> bool {
     let mut goals = BTreeMap::new();
     for item in items.iter_mut() {
-        if item.source != ContextSourceKind::Task || item.authority != ContextAuthority::System
-            || item.role != ContextRole::Instruction || item.visibility != ContextVisibility::Private {
+        if item.source != ContextSourceKind::Task
+            || item.authority != ContextAuthority::System
+            || item.role != ContextRole::Instruction
+            || item.visibility != ContextVisibility::Private
+        {
             continue;
         }
         let Some(suffix) = item.id.strip_prefix("goal-state:") else {
@@ -180,14 +187,24 @@ fn bind_final_closure_tool_context(
                             .all(|(key, value)| framing["goal"].get(key) == Some(value))
                     })
             });
-        let mut projection = final_closure_tool_projection(&framing, schemas, exposed, discoverable, inventory);
-        projection["state_binding_status"] = serde_json::json!(if binding_known {"bound_packet"} else {"unknown"});
+        let mut projection =
+            final_closure_tool_projection(&framing, schemas, exposed, discoverable, inventory);
+        projection["state_binding_status"] = serde_json::json!(if binding_known {
+            "bound_packet"
+        } else {
+            "unknown"
+        });
         framing["final_tool_context"] = projection;
-        if goals.insert(suffix.to_string(), (framing.clone(), binding_known)).is_some() {
+        if goals
+            .insert(suffix.to_string(), (framing.clone(), binding_known))
+            .is_some()
+        {
             goals.insert(suffix.to_string(), (serde_json::Value::Null, false));
         }
         item.content = format!("#GoalState {framing}");
-        item.token_estimate = ContextItem::new("estimate", item.source, item.role, item.content.clone()).token_estimate;
+        item.token_estimate =
+            ContextItem::new("estimate", item.source, item.role, item.content.clone())
+                .token_estimate;
     }
     let supports_required_choice = |framing: &serde_json::Value, known: bool| {
         framing["execution_role"] == "DelegatedLeaf"
@@ -205,10 +222,15 @@ fn bind_final_closure_tool_context(
                             })
                     }))
     };
-    let mut permits_required_choice = goals.values().all(|(framing, known)| supports_required_choice(framing, *known));
+    let mut permits_required_choice = goals
+        .values()
+        .all(|(framing, known)| supports_required_choice(framing, *known));
     for item in items.iter_mut() {
-        if item.source != ContextSourceKind::Task || item.authority != ContextAuthority::Tool
-            || item.role != ContextRole::TaskState || item.visibility != ContextVisibility::Private {
+        if item.source != ContextSourceKind::Task
+            || item.authority != ContextAuthority::Tool
+            || item.role != ContextRole::TaskState
+            || item.visibility != ContextVisibility::Private
+        {
             continue;
         }
         let Some(suffix) = item.id.strip_prefix("owed-action:") else {
@@ -253,7 +275,9 @@ fn bind_final_closure_tool_context(
         }
         projection["note"] = serde_json::json!("Tool hints use this request's post-crop adapter inventory and the paired Goal observation, not a live business CAS grant. Unpaired or stale observations cannot force a mutation. All original action, permission, independent-review and manifest/Goal CAS checks remain authoritative.");
         item.content = projection.to_string();
-        item.token_estimate = ContextItem::new("estimate", item.source, item.role, item.content.clone()).token_estimate;
+        item.token_estimate =
+            ContextItem::new("estimate", item.source, item.role, item.content.clone())
+                .token_estimate;
     }
     permits_required_choice
 }
@@ -397,9 +421,15 @@ where
             crate::execution_core::graph::ResourceAdmissionDecision::Granted { lease, .. } => {
                 return Ok(lease);
             }
-            crate::execution_core::graph::ResourceAdmissionDecision::Deferred { wait_reason, .. }
-            | crate::execution_core::graph::ResourceAdmissionDecision::Overloaded { wait_reason, .. }
-                if wait_reason == crate::execution_core::graph::ResourceWaitReason::DeadlineExpired =>
+            crate::execution_core::graph::ResourceAdmissionDecision::Deferred {
+                wait_reason,
+                ..
+            }
+            | crate::execution_core::graph::ResourceAdmissionDecision::Overloaded {
+                wait_reason,
+                ..
+            } if wait_reason
+                == crate::execution_core::graph::ResourceWaitReason::DeadlineExpired =>
             {
                 expired_waits += 1;
                 if expired_waits > MAX_PROVIDER_ADMISSION_EXPIRY_RETRIES {
@@ -409,8 +439,14 @@ where
                 }
                 continue;
             }
-            crate::execution_core::graph::ResourceAdmissionDecision::Deferred { wait_reason, .. }
-            | crate::execution_core::graph::ResourceAdmissionDecision::Overloaded { wait_reason, .. } => {
+            crate::execution_core::graph::ResourceAdmissionDecision::Deferred {
+                wait_reason,
+                ..
+            }
+            | crate::execution_core::graph::ResourceAdmissionDecision::Overloaded {
+                wait_reason,
+                ..
+            } => {
                 return Err(RuntimeError::new(format!(
                     "provider capacity admission did not grant: {wait_reason:?}"
                 )));
@@ -604,26 +640,66 @@ where
         discovery
     }
 
-    /// Build the exposure for a Runtime-owned terminal request.
-    fn configure_terminal_tool_exposure(&mut self, reason: &str) {
+    pub(crate) fn activate_provider_fallback(&self) {
+        self.provider_fallback_active.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn provider_fallback_active(&self) -> bool {
+        self.provider_fallback_active.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn effective_tool_concurrency_ceiling(&self) -> usize {
+        if self.provider_fallback_active() {
+            1
+        } else {
+            crate::governed_tool_plan::default_parallel_tool_concurrency()
+        }
+    }
+
+    pub(super) fn selected_context_receipt_ids(&self) -> BTreeSet<String> {
+        self.last_context_envelope().map_or_else(BTreeSet::new, |envelope| {
+            envelope.selected.into_iter().flat_map(|item| item.evidence)
+                .filter(|evidence| evidence.starts_with("tool://"))
+                .collect()
+        })
+    }
+
+    /// Build the exposure for a Runtime-owned terminal request through the
+    /// same resolver, then bind its empty schema contract to the compiler.
+    pub(super) fn configure_terminal_tool_exposure(
+        &mut self,
+        reason: &str,
+    ) -> Result<crate::PreparedRequestContract, RuntimeError> {
         let discovery = self.discover_tools_with_metrics();
-        let known = discovery
-            .descriptors
-            .iter()
-            .map(|descriptor| descriptor.canonical_id.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut exposure = ToolExposureState {
+        let known = discovery.descriptors.iter()
+            .map(|descriptor| descriptor.canonical_id.clone()).collect::<BTreeSet<_>>();
+        let exposure = ToolExposureState {
             catalog_revision: discovery.catalog_revision,
-            bootstrap: Default::default(),
-            active: Default::default(),
-            deferred: known,
-            reason: reason.to_string(),
-            revision: 0,
-            fallback_full: false,
+            bootstrap: Default::default(), active: Default::default(), deferred: known,
+            reason: reason.to_string(), revision: 0, fallback_full: false,
         };
-        self.stamp_tool_exposure_revision(&mut exposure);
-        self.api_client
-            .configure_tool_exposure(exposure.projection(0));
+        let profile = self.intent_profile();
+        let role = if self.context_profile() == ContextProfile::SubAgent {
+            crate::context_tool_exposure::ToolExposureRole::Delegated
+        } else { crate::context_tool_exposure::ToolExposureRole::Root };
+        let mut plan = crate::context_tool_exposure::ToolExposureResolver::resolve(
+            &profile, &discovery, exposure,
+            &ToolExposurePolicy {
+                allowed_ids: BTreeSet::new(),
+                maximum_permission: contract_permission_mode(self.permission_policy.active_mode()),
+                supports_dynamic_exposure: true,
+            }, role,
+            &crate::context_tool_exposure::ToolExposureOverlay {
+                allowed_ids: Some(BTreeSet::new()), denied_ids: BTreeSet::new(),
+            }, false,
+        ).map_err(RuntimeError::new)?;
+        self.stamp_tool_exposure_revision(&mut plan.state);
+        self.api_client.configure_tool_exposure(plan.state.projection(0));
+        Ok(crate::PreparedRequestContract {
+            profile, exposure_digest: plan.digest, schema_ids: plan.schema_ids,
+            selected_receipt_ids: self.selected_context_receipt_ids(),
+            fallback: None,
+        })
     }
 
     fn stamp_tool_exposure_revision(&self, exposure: &mut ToolExposureState) {
@@ -661,7 +737,7 @@ where
         prompt: &PromptAssembly,
         messages: &HistoryView,
         model: &str,
-        inventory: ProviderContextInventory,
+        inventory: &ProviderContextInventory,
     ) -> Result<ApiRequest, RuntimeError> {
         let started = Instant::now();
         let request = self.pack_provider_attempt(prompt, messages, model, inventory);
@@ -952,7 +1028,10 @@ where
         let advertised = self.api_client.step_tool_definitions();
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
-            eprintln!("r622_toolbatch phase=step_catalog lease_present=true advertised_present={}", advertised.is_some());
+            eprintln!(
+                "r622_toolbatch phase=step_catalog lease_present=true advertised_present={}",
+                advertised.is_some()
+            );
         }
         let advertised = advertised.ok_or_else(|| {
             RuntimeError::new("production provider does not expose its actual step tool contracts")
@@ -962,7 +1041,12 @@ where
             .tool_discovery_receipt_for_step(&lease, ceiling);
         #[cfg(test)]
         if std::env::var_os("COWD_R622_TRACE").is_some() {
-            let all_names_match = advertised.iter().all(|definition| discovery.descriptors.iter().any(|descriptor| descriptor.canonical_id == definition.name));
+            let all_names_match = advertised.iter().all(|definition| {
+                discovery
+                    .descriptors
+                    .iter()
+                    .any(|descriptor| descriptor.canonical_id == definition.name)
+            });
             eprintln!("r622_toolbatch phase=step_catalog_match advertised={} descriptors={} all_names_match={}", advertised.len(), discovery.descriptors.len(), all_names_match);
         }
         if advertised.iter().any(|definition| {
@@ -1002,7 +1086,11 @@ where
                 .execution_identity
                 .as_ref()
                 .and_then(|identity| identity.graph_id().map(str::to_string))
-                .or_else(|| execution.as_ref().map(|context| context.execution_id.clone())),
+                .or_else(|| {
+                    execution
+                        .as_ref()
+                        .map(|context| context.execution_id.clone())
+                }),
             actor_ref: self
                 .execution_identity
                 .as_ref()
@@ -1067,8 +1155,8 @@ where
         // identity and the exact digest of the tool table; the table itself is
         // reproducible from the catalog digest.
         let snapshot = step.snapshot();
-        let mut payload = serde_json::to_value(snapshot)
-            .map_err(|error| RuntimeError::new(error.to_string()))?;
+        let mut payload =
+            serde_json::to_value(snapshot).map_err(|error| RuntimeError::new(error.to_string()))?;
         if let Some(tools) = payload.get_mut("tools").map(std::mem::take) {
             let count = tools.as_array().map_or(0, Vec::len);
             let digest = harness_contract::step::canonical_digest("step-tools", &tools)
@@ -1231,7 +1319,7 @@ where
         presentation: Option<(&str, &str, &str, u64)>,
     ) -> Result<(ModelStepResult, Option<String>), RuntimeError> {
         let started_at = Instant::now();
-        self.configure_terminal_tool_exposure(exposure_reason);
+        let terminal_contract = self.configure_terminal_tool_exposure(exposure_reason)?;
         self.next_model_tool_required.store(false, Ordering::SeqCst);
         self.api_client.configure_tool_choice(false, None);
 
@@ -1242,7 +1330,8 @@ where
         let clock_stamp = crate::prompt::RuntimeClockStamp::now();
         prompt.push_volatile_tail(crate::prompt::runtime_clock_section_at(&clock_stamp));
         prompt.push_runtime_context(system_section);
-        let inventory = self.api_client.context_inventory();
+        let mut inventory = self.api_client.context_inventory();
+        inventory.intent = Some(terminal_contract);
         let mut last_error = None;
         let mut models_tried = Vec::new();
         let mut presentation_attempt_sequence = 0_u32;
@@ -1261,7 +1350,7 @@ where
         {
             'candidate_attempt: loop {
                 let mut request =
-                    match self.pack_provider_attempt(&prompt, &messages, &model, inventory) {
+                    match self.pack_provider_attempt(&prompt, &messages, &model, &inventory) {
                         Ok(request) => request,
                         Err(error) => {
                             tracing::warn!(
@@ -1341,7 +1430,11 @@ where
                     .execution_identity
                     .as_ref()
                     .and_then(|identity| identity.graph_id().map(str::to_string))
-                    .or_else(|| execution_epoch.as_ref().map(|context| context.execution_id.clone()))
+                    .or_else(|| {
+                        execution_epoch
+                            .as_ref()
+                            .map(|context| context.execution_id.clone())
+                    })
                     .map(|execution_id| {
                         // The canonical graph id, never the run-scoped
                         // reference. The physical Provider identity copies this
@@ -1352,7 +1445,12 @@ where
                     })
                     .unwrap_or_default();
                 request.provider_evidence_context = Some(crate::ProviderRequestEvidenceContext {
-            graph_owner: self.root_effect_owner().ok().map(|(activity, attempt)| Box::new(crate::provider_runtime_client::ProviderGraphOwner { activity, attempt })),
+                    graph_owner: self.root_effect_owner().ok().map(|(activity, attempt)| {
+                        Box::new(crate::provider_runtime_client::ProviderGraphOwner {
+                            activity,
+                            attempt,
+                        })
+                    }),
                     session_id: self.session_id().to_string(),
                     execution_id: evidence_execution_id,
                     turn_id: execution_epoch
@@ -1361,13 +1459,14 @@ where
                         .unwrap_or_default(),
                     request_sequence,
                     request_compiler_cache_hit: request.request_compiler_cache_hit,
+                    prepared_request_audit: request.prepared_request_audit.clone(),
                     budget: request.budget.clone(),
                     attempt: provider_attempt_sequence,
                 });
                 self.record_provider_context_request(
                     &request,
                     request_sequence,
-                    inventory,
+                    inventory.clone(),
                     self.api_client.tool_schema_cache_stats(),
                 );
                 let transport_policy = provider_transport_policy(
@@ -1527,14 +1626,17 @@ where
                         .with_provider_usage(billed_usage_observed.then_some(billed_usage)));
                 }
                 reconciliation.map_err(|error| {
-                    error.with_effect_receipts(early_tool_receipts)
+                    error
+                        .with_effect_receipts(early_tool_receipts)
                         .with_provider_usage(billed_usage_observed.then_some(billed_usage))
                 })?;
                 if let Some(observed) = observed_usage {
                     self.reconcile_provider_context_usage(observed);
                 }
                 if let Some(error) = stream_run.failure {
-                    if error.authenticated_provider_cancellation().is_some() { return Err(error); }
+                    if error.authenticated_provider_cancellation().is_some() {
+                        return Err(error);
+                    }
                     let error = error
                         .with_provider_account_key(provider_account_key.clone())
                         .with_provider_usage(billed_usage_observed.then_some(billed_usage));
@@ -1866,10 +1968,8 @@ where
             let provider_name = self.api_client.provider_name_for_model(model);
             let service_class = self.execution_service_class;
             let session_id = self.session_id();
-            let lease = admit_provider_capacity_until_granted(
-                manager,
-                &self.cancellation_token,
-                || {
+            let lease =
+                admit_provider_capacity_until_granted(manager, &self.cancellation_token, || {
                     crate::provider_resources::provider_leaf_admission(
                         &resource_handles
                             .config
@@ -1880,12 +1980,10 @@ where
                         estimated_tokens,
                         service_class,
                         session_id,
-                        now_ms()
-                            .saturating_add(provider_admission_timeout_ms(service_class)),
+                        now_ms().saturating_add(provider_admission_timeout_ms(service_class)),
                     )
-                },
-            )
-            .await?;
+                })
+                .await?;
 
             Some(lease)
         } else {
@@ -2084,6 +2182,7 @@ where
         }
         let started_at = Instant::now();
         if first_step {
+            self.provider_fallback_active.store(false, Ordering::SeqCst);
             self.record_turn_started(user_input);
             self.record_context_event("user_input", "user", &preview_chars(user_input, 200), 8);
             self.session
@@ -2154,11 +2253,6 @@ where
                     .and_then(|notice| notice.clone())
             };
         let discovery = self.discover_tools_with_metrics();
-        let available_tools = discovery
-            .descriptors
-            .iter()
-            .map(|descriptor| descriptor.canonical_id.clone())
-            .collect::<Vec<_>>();
         let mut exposure = if first_step {
             tool_exposure_for_catalog(
                 &discovery,
@@ -2267,65 +2361,41 @@ where
         }
         let one_shot_tool_overlay =
             one_shot_tool_allowlist.is_some() || discovery_activation_notice.is_some();
-        let mut exposure =
-            if text_only_response || explicitly_forbids_tool_use || interpretation_only {
-                ToolExposureState {
-                    catalog_revision: exposure.catalog_revision,
-                    bootstrap: Default::default(),
-                    active: Default::default(),
-                    deferred: available_tools.iter().cloned().collect(),
-                    reason: if interpretation_only {
-                        "nonterminal user-input interpretation has no executable tools".into()
-                    } else if text_only_response {
-                        "governed low-novelty checkpoint requires a text-only conclusion"
-                            .to_string()
-                    } else {
-                        "user explicitly prohibited tool calls for this request".to_string()
-                    },
-                    revision: exposure.revision.saturating_add(1),
-                    fallback_full: false,
-                }
-            } else if let Some(allowlist) = one_shot_tool_allowlist {
-                let eligible_tools = exposure
-                    .bootstrap
-                    .iter()
-                    .chain(exposure.active.iter())
-                    .chain(exposure.deferred.iter())
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-                let active = eligible_tools
-                    .iter()
-                    .filter(|tool_id| allowlist.contains(*tool_id))
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-                let deferred = available_tools
-                    .iter()
-                    .filter(|tool_id| !active.contains(*tool_id))
-                    .cloned()
-                    .collect::<BTreeSet<_>>();
-                ToolExposureState {
-                catalog_revision: exposure.catalog_revision,
-                bootstrap: Default::default(),
-                active,
-                deferred,
-                reason:
-                    "governed focus checkpoint restricts the next action to required mutation tools"
-                        .to_string(),
-                revision: exposure.revision.saturating_add(1),
-                fallback_full: false,
+        let overlay = if text_only_response || explicitly_forbids_tool_use || interpretation_only {
+            crate::context_tool_exposure::ToolExposureOverlay {
+                allowed_ids: Some(BTreeSet::new()),
+                denied_ids: BTreeSet::new(),
             }
-        } else if discovery_activation_notice.is_some() {
-            exposure.bootstrap.remove("tool_search");
-            exposure.active.remove("tool_search");
-            exposure.deferred.insert("tool_search".to_string());
-            exposure.reason =
-                "post-discovery execution handoff; tool_search is paused for one request"
-                    .to_string();
-            exposure.revision = exposure.revision.saturating_add(1);
-            exposure
         } else {
-            exposure
+            crate::context_tool_exposure::ToolExposureOverlay {
+                allowed_ids: one_shot_tool_allowlist,
+                denied_ids: discovery_activation_notice.as_ref().map_or_else(BTreeSet::new,
+                    |_| BTreeSet::from(["tool_search".to_string()])),
+            }
         };
+        let profile = self.intent_profile();
+        let persistent_exposure = exposure.clone();
+        let fallback_requested = self.provider_fallback_active();
+        let role = if self.context_profile() == ContextProfile::SubAgent {
+            crate::context_tool_exposure::ToolExposureRole::Delegated
+        } else {
+            crate::context_tool_exposure::ToolExposureRole::Root
+        };
+        let exposure_plan = crate::context_tool_exposure::ToolExposureResolver::resolve(
+            &profile,
+            &discovery,
+            exposure,
+            &ToolExposurePolicy {
+                allowed_ids: BTreeSet::new(),
+                maximum_permission: contract_permission_mode(self.permission_policy.active_mode()),
+                supports_dynamic_exposure: true,
+            },
+            role,
+            &overlay,
+            fallback_requested,
+        ).map_err(RuntimeError::new)?;
+        let mut fallback_applied = fallback_requested;
+        let mut exposure = exposure_plan.state;
         self.stamp_tool_exposure_revision(&mut exposure);
         // A text-only checkpoint is a one-request overlay. Keep the normal
         // catalog state for discovery/projection, while still sending an
@@ -2351,18 +2421,26 @@ where
         // least one tool`) when no tool schema is exposed; fail closed to an
         // omitted choice instead of sending an invalid request.
         let final_tool_ids = self.api_client.step_tool_definitions().map(|definitions| {
-            definitions.into_iter().map(|definition| definition.name).collect::<BTreeSet<_>>()
-        });
-        let final_callable_ids = final_tool_ids.as_ref().map(|schemas| {
-            schemas
-                .intersection(&exposed_tool_ids)
-                .cloned()
+            definitions
+                .into_iter()
+                .map(|definition| definition.name)
                 .collect::<BTreeSet<_>>()
         });
+        if final_tool_ids.as_ref().is_some_and(|schemas| schemas != &exposure_plan.schema_ids) {
+            return Err(RuntimeError::new(format!(
+                "provider schema does not match resolved exposure: schema={:?} resolved={:?}",
+                final_tool_ids, exposure_plan.schema_ids
+            )));
+        }
+        let final_callable_ids = final_tool_ids.clone();
         let mut tool_choice_required = one_shot_tool_required
-            && final_callable_ids.as_ref().is_some_and(|names| !names.is_empty())
+            && final_callable_ids
+                .as_ref()
+                .is_some_and(|names| !names.is_empty())
             && one_shot_required_tool_name.as_ref().is_none_or(|name| {
-                final_callable_ids.as_ref().is_some_and(|names| names.contains(name))
+                final_callable_ids
+                    .as_ref()
+                    .is_some_and(|names| names.contains(name))
             });
         let mut tool_choice_required_tool_name = if tool_choice_required {
             one_shot_required_tool_name
@@ -2371,7 +2449,14 @@ where
         };
         // Tool schemas are part of the request budget. Read their inventory
         // only after Runtime has made the exposure decision.
-        let inventory = self.api_client.context_inventory();
+        let mut inventory = self.api_client.context_inventory();
+        inventory.intent = Some(crate::request_compiler::PreparedRequestContract {
+            profile: profile.clone(),
+            exposure_digest: exposure_plan.digest.clone(),
+            schema_ids: final_tool_ids.clone().unwrap_or_default(),
+            selected_receipt_ids: BTreeSet::new(),
+            fallback: exposure_plan.fallback,
+        });
         let model_candidates = self.model_candidates_for_turn(user_input);
         let collection_budget = model_candidates
             .iter()
@@ -2420,7 +2505,7 @@ where
             final_tool_ids.as_ref(),
             &exposed_tool_ids,
             &discoverable,
-            inventory,
+            &inventory,
             current_goal_binding.as_ref(),
         ) {
             tool_choice_required = false;
@@ -2495,6 +2580,9 @@ where
             }
         };
         apply_runtime_controls(&mut prompt);
+        if let Some(contract) = inventory.intent.as_mut() {
+            contract.selected_receipt_ids = self.selected_context_receipt_ids();
+        }
         self.record_runtime_policy_decision(&decision, self.session_head().await.message_count)
             .await;
         self.record_context_event(
@@ -2529,7 +2617,7 @@ where
         // to compete for hard capacity; compact only when no configured
         // candidate can carry the fixed history plus required continuity.
         let no_candidate_can_fit = model_candidates.iter().all(|model| {
-            self.pack_provider_attempt(&prompt, &request_messages, model, inventory)
+            self.pack_provider_attempt(&prompt, &request_messages, model, &inventory)
                 .is_err()
         });
         // Proactive context reduction (K3): when the fixed history already
@@ -2617,8 +2705,14 @@ where
             ));
         }
 
+        // Compaction may rebuild the selected ContextItems; refresh only the
+        // receipt projection while retaining the immutable intent profile.
+        if let Some(contract) = inventory.intent.as_mut() {
+            contract.selected_receipt_ids = self.selected_context_receipt_ids();
+        }
         let mut last_error = None;
         let mut candidates = VecDeque::from(model_candidates);
+        let mut candidate_attempts = 0usize;
         let mut models_tried = Vec::new();
         // One retry per model is sufficient: calibration only accepts a
         // smaller explicit provider limit, so the second request is strictly
@@ -2629,12 +2723,42 @@ where
         while let Some((model, provider_account_key)) =
             self.next_available_provider_candidate(&mut candidates)
         {
+            candidate_attempts = candidate_attempts.saturating_add(1);
+            if candidate_attempts > 1 && last_error.is_some() {
+                self.activate_provider_fallback();
+            }
+            if self.provider_fallback_active() && !fallback_applied {
+                let mut fallback_plan = crate::context_tool_exposure::ToolExposureResolver::resolve(
+                    &profile, &discovery, persistent_exposure.clone(),
+                    &ToolExposurePolicy {
+                        allowed_ids: BTreeSet::new(),
+                        maximum_permission: contract_permission_mode(self.permission_policy.active_mode()),
+                        supports_dynamic_exposure: true,
+                    }, role, &crate::context_tool_exposure::ToolExposureOverlay::default(), true,
+                ).map_err(RuntimeError::new)?;
+                self.stamp_tool_exposure_revision(&mut fallback_plan.state);
+                self.api_client.configure_tool_exposure(fallback_plan.state.projection(0));
+                let mut fallback_inventory = self.api_client.context_inventory();
+                fallback_inventory.intent = inventory.intent.clone();
+                if let Some(contract) = fallback_inventory.intent.as_mut() {
+                    contract.exposure_digest = fallback_plan.digest;
+                    contract.schema_ids = fallback_plan.schema_ids;
+                    contract.fallback = fallback_plan.fallback;
+                }
+                inventory = fallback_inventory;
+                tool_choice_required = false;
+                tool_choice_required_tool_name = None;
+                prompt.push_runtime_context(
+                    "## SerialReadOnlyMinimal Provider fallback\nA Provider attempt failed. This request exposes only the minimal read-only tool set; do not request writes, network, process, package or system actions. Tool calls are serial. Continue only with retained evidence and authorized reads; state unresolved work explicitly."
+                );
+                fallback_applied = true;
+            }
             self.api_client.configure_tool_choice(
                 tool_choice_required,
                 tool_choice_required_tool_name.clone(),
             );
             let materialized =
-                self.pack_timed_provider_attempt(&prompt, &request_messages, &model, inventory);
+                self.pack_timed_provider_attempt(&prompt, &request_messages, &model, &inventory);
             let mut request = match materialized {
                 Ok(request) => request,
                 Err(error) => {
@@ -2721,13 +2845,22 @@ where
                 .execution_identity
                 .as_ref()
                 .and_then(|identity| identity.graph_id().map(str::to_string))
-                .or_else(|| execution_epoch.as_ref().map(|context| context.execution_id.clone()))
+                .or_else(|| {
+                    execution_epoch
+                        .as_ref()
+                        .map(|context| context.execution_id.clone())
+                })
                 .map(|execution_id| {
                     crate::execution_core::graph::graph_id_for_lookup(&execution_id).to_string()
                 })
                 .unwrap_or_default();
             request.provider_evidence_context = Some(crate::ProviderRequestEvidenceContext {
-            graph_owner: self.root_effect_owner().ok().map(|(activity, attempt)| Box::new(crate::provider_runtime_client::ProviderGraphOwner { activity, attempt })),
+                graph_owner: self.root_effect_owner().ok().map(|(activity, attempt)| {
+                    Box::new(crate::provider_runtime_client::ProviderGraphOwner {
+                        activity,
+                        attempt,
+                    })
+                }),
                 session_id: self.session_id().to_string(),
                 execution_id: evidence_execution_id,
                 turn_id: execution_epoch
@@ -2736,6 +2869,7 @@ where
                     .unwrap_or_default(),
                 request_sequence,
                 request_compiler_cache_hit: request.request_compiler_cache_hit,
+                prepared_request_audit: request.prepared_request_audit.clone(),
                 budget: request.budget.clone(),
                 attempt: provider_attempt_sequence,
             });
@@ -2750,7 +2884,7 @@ where
             self.record_provider_context_request(
                 &request,
                 request_sequence,
-                inventory,
+                inventory.clone(),
                 self.api_client.tool_schema_cache_stats(),
             );
             let attempt_budget = self.runtime_budget_plan_for_candidates(&[model.clone()]);
@@ -3663,7 +3797,6 @@ where
     }
 }
 
-
 /// Make the request's evidence attempt the bound step's own attempt.
 ///
 /// The request-side counter is a provider counter scoped to one model-step
@@ -3694,27 +3827,70 @@ mod provider_admission_tests {
 
     #[test]
     fn encoded_batch_never_rewrites_a_possibly_executed_early_call() {
-        assert!(strict_input_semantics_match(r#"{ "b": 2, "a": 1 }"#, r#"{"a":1,"b":2}"#));
-        assert!(!strict_input_semantics_match(r#"{"actions":"[]"}"#, r#"{"actions":[]}"#));
-        assert!(!strict_input_semantics_match(r#"{"a":1,"a":1}"#, r#"{"a":1}"#));
-        let call = ModelToolCall { binding: None, id: "original".into(),
-            name: "agent_action_batch".into(), input: "{}".into(), depends_on: vec![] };
-        let receipt = EarlyToolExecutionReceipt {
-            original_source: None, lifecycle: crate::conversation::ToolLifecycleReuse::Unknown,
-            call: call.clone(), ready_at_ms: 1, started_at_ms: 2, completed_at_ms: 3,
-            outcome: crate::RuntimeToolExecutionOutcome { pending_agent_batch: None,
-                tool_use_id: call.id.clone(), tool_name: call.name.clone(),
-                status: crate::RuntimeToolExecutionStatus::Executed,
-                category: crate::ToolSafetyCategory::ReadOnly, output: None, error: None,
-                evidence_ref: String::new(), observed_evidence: vec![] },
+        assert!(strict_input_semantics_match(
+            r#"{ "b": 2, "a": 1 }"#,
+            r#"{"a":1,"b":2}"#
+        ));
+        assert!(!strict_input_semantics_match(
+            r#"{"actions":"[]"}"#,
+            r#"{"actions":[]}"#
+        ));
+        assert!(!strict_input_semantics_match(
+            r#"{"a":1,"a":1}"#,
+            r#"{"a":1}"#
+        ));
+        let call = ModelToolCall {
+            binding: None,
+            id: "original".into(),
+            name: "agent_action_batch".into(),
+            input: "{}".into(),
+            depends_on: vec![],
         };
-        assert!(early_batch_input_may_have_run("original", &[receipt], &[], None));
-        let mut deferred = EarlyToolDeferral { tool_call_id: "original".into(),
-            reason: "unknown original worker".into(), ready_at_ms: 0, original_undispatched: None,
-            origin: EarlyToolDeferralOrigin::OriginalWorker };
-        assert!(early_batch_input_may_have_run("original", &[], &[deferred.clone()], None));
+        let receipt = EarlyToolExecutionReceipt {
+            original_source: None,
+            lifecycle: crate::conversation::ToolLifecycleReuse::Unknown,
+            call: call.clone(),
+            ready_at_ms: 1,
+            started_at_ms: 2,
+            completed_at_ms: 3,
+            outcome: crate::RuntimeToolExecutionOutcome {
+                pending_agent_batch: None,
+                tool_use_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                status: crate::RuntimeToolExecutionStatus::Executed,
+                category: crate::ToolSafetyCategory::ReadOnly,
+                output: None,
+                error: None,
+                evidence_ref: String::new(),
+                observed_evidence: vec![],
+            },
+        };
+        assert!(early_batch_input_may_have_run(
+            "original",
+            &[receipt],
+            &[],
+            None
+        ));
+        let mut deferred = EarlyToolDeferral {
+            tool_call_id: "original".into(),
+            reason: "unknown original worker".into(),
+            ready_at_ms: 0,
+            original_undispatched: None,
+            origin: EarlyToolDeferralOrigin::OriginalWorker,
+        };
+        assert!(early_batch_input_may_have_run(
+            "original",
+            &[],
+            &[deferred.clone()],
+            None
+        ));
         deferred.origin = EarlyToolDeferralOrigin::GateDidNotSpawn;
-        assert!(!early_batch_input_may_have_run("original", &[], &[deferred], None));
+        assert!(!early_batch_input_may_have_run(
+            "original",
+            &[],
+            &[deferred],
+            None
+        ));
         assert!(!early_batch_input_may_have_run("original", &[], &[], None));
     }
 
@@ -3783,19 +3959,20 @@ mod provider_admission_tests {
         let cancellation = crate::CancellationToken::new();
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&attempts);
-        let waiting = tokio::spawn(async move {
-            admit_provider_capacity_until_granted(&manager, &cancellation, || {
-                let attempt = counter.fetch_add(1, Ordering::SeqCst) + 1;
-                ResourceAdmissionRequest::new(
-                    ExecutionServiceClass::Foreground,
-                    [(ExecutionResourceKind::Provider, 1)],
-                )
-                .with_deadline_at_ms(
-                    now_ms().saturating_add(if attempt == 1 { 1 } else { 5_000 }),
-                )
-            })
-            .await
-        });
+        let waiting =
+            tokio::spawn(async move {
+                admit_provider_capacity_until_granted(&manager, &cancellation, || {
+                    let attempt = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    ResourceAdmissionRequest::new(
+                        ExecutionServiceClass::Foreground,
+                        [(ExecutionResourceKind::Provider, 1)],
+                    )
+                    .with_deadline_at_ms(
+                        now_ms().saturating_add(if attempt == 1 { 1 } else { 5_000 }),
+                    )
+                })
+                .await
+            });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         drop(holder);
         let lease = tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
@@ -3822,17 +3999,13 @@ mod provider_admission_tests {
             ResourceQuota::new(1, 1, 1).expect("a provider quota of one is valid"),
         )]);
         let cancellation = crate::CancellationToken::new();
-        let error = match admit_provider_capacity_until_granted(
-            &manager,
-            &cancellation,
-            || {
-                ResourceAdmissionRequest::new(
-                    ExecutionServiceClass::Foreground,
-                    [(ExecutionResourceKind::Provider, 1)],
-                )
-                .with_scope("provider:infeasible", false)
-            },
-        )
+        let error = match admit_provider_capacity_until_granted(&manager, &cancellation, || {
+            ResourceAdmissionRequest::new(
+                ExecutionServiceClass::Foreground,
+                [(ExecutionResourceKind::Provider, 1)],
+            )
+            .with_scope("provider:infeasible", false)
+        })
         .await
         {
             Ok(_) => panic!("an infeasible provider scope must not be granted"),
@@ -3952,8 +4125,11 @@ mod final_closure_tool_context_tests {
     }
 
     fn bind_final_closure_tool_context(
-        items: &mut [ContextItem], schemas: Option<&BTreeSet<String>>, exposed: &BTreeSet<String>,
-        discoverable: &BTreeSet<String>, inventory: ProviderContextInventory,
+        items: &mut [ContextItem],
+        schemas: Option<&BTreeSet<String>>,
+        exposed: &BTreeSet<String>,
+        discoverable: &BTreeSet<String>,
+        inventory: &ProviderContextInventory,
     ) -> bool {
         let expected = value(&packets()[0]);
         let binding = serde_json::json!({"program_ref":expected["program_source"]["program_ref"],"goal":expected["goal"]});
@@ -3972,16 +4148,31 @@ mod final_closure_tool_context_tests {
         let mut items = packets();
         let before = value(&items[0]);
         let actual = names(&["artifact_commit", "read_ref"]);
-        assert!(bind_final_closure_tool_context(&mut items, Some(&actual), &actual, &names(&[]), ProviderContextInventory::default()));
+        assert!(bind_final_closure_tool_context(
+            &mut items,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
         let goal = value(&items[0]);
         let owed = value(&items[1]);
         assert_eq!(goal["final_tool_context"], owed["final_tool_context"]);
         assert_eq!(goal["goal"], before["goal"]);
         assert_eq!(goal["remaining"], before["remaining"]);
         assert_eq!(goal["exit_ready"], false);
-        assert_eq!(owed["final_tool_context"]["tool_inventory_status"], "final_adapter_post_crop");
-        assert_eq!(owed["final_tool_context"]["rungs"][0]["tools"][0]["status"], "callable_schema_actor_grant_unverified");
-        assert_eq!(owed["final_tool_context"]["prerequisite_reads"], serde_json::json!(["read_ref"]));
+        assert_eq!(
+            owed["final_tool_context"]["tool_inventory_status"],
+            "final_adapter_post_crop"
+        );
+        assert_eq!(
+            owed["final_tool_context"]["rungs"][0]["tools"][0]["status"],
+            "callable_schema_actor_grant_unverified"
+        );
+        assert_eq!(
+            owed["final_tool_context"]["prerequisite_reads"],
+            serde_json::json!(["read_ref"])
+        );
         assert!(owed.get("candidate_mutations").is_none());
     }
 
@@ -4015,7 +4206,7 @@ mod final_closure_tool_context_tests {
                     Some(&actual),
                     &actual,
                     &names(&[]),
-                    ProviderContextInventory::default(),
+                    &ProviderContextInventory::default(),
                     None,
                 );
             } else {
@@ -4024,7 +4215,7 @@ mod final_closure_tool_context_tests {
                     Some(&actual),
                     &actual,
                     &names(&[]),
-                    ProviderContextInventory::default(),
+                    &ProviderContextInventory::default(),
                 );
             }
             let result = value(&items[1]);
@@ -4047,15 +4238,30 @@ mod final_closure_tool_context_tests {
     fn missing_schema_and_text_only_cannot_force_tool_choice() {
         for actual in [names(&["read_ref"]), names(&[])] {
             let mut items = packets();
-            assert!(!bind_final_closure_tool_context(&mut items, Some(&actual), &actual, &names(&[]), ProviderContextInventory::default()));
-            assert_eq!(value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["status"], "unavailable_this_request");
+            assert!(!bind_final_closure_tool_context(
+                &mut items,
+                Some(&actual),
+                &actual,
+                &names(&[]),
+                &ProviderContextInventory::default()
+            ));
+            assert_eq!(
+                value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["status"],
+                "unavailable_this_request"
+            );
         }
     }
 
     #[test]
     fn unknown_is_not_empty_or_precompile_present() {
         let mut items = packets();
-        assert!(!bind_final_closure_tool_context(&mut items, None, &names(&["artifact_commit"]), &names(&[]), ProviderContextInventory::default()));
+        assert!(!bind_final_closure_tool_context(
+            &mut items,
+            None,
+            &names(&["artifact_commit"]),
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
         let projection = &value(&items[1])["final_tool_context"];
         assert_eq!(projection["schema_ids"], serde_json::Value::Null);
         assert_eq!(projection["tool_inventory_status"], "unknown");
@@ -4066,17 +4272,41 @@ mod final_closure_tool_context_tests {
     fn discovery_is_prerequisite_then_fresh_request_can_offer_mutation() {
         let mut items = packets();
         let search = names(&["tool_search"]);
-        assert!(!bind_final_closure_tool_context(&mut items, Some(&search), &search, &names(&["artifact_commit"]), ProviderContextInventory::default()));
-        assert_eq!(value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["status"], "discovery_candidate_not_callable");
+        assert!(!bind_final_closure_tool_context(
+            &mut items,
+            Some(&search),
+            &search,
+            &names(&["artifact_commit"]),
+            &ProviderContextInventory::default()
+        ));
+        assert_eq!(
+            value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["status"],
+            "discovery_candidate_not_callable"
+        );
         let activated = names(&["artifact_commit"]);
-        assert!(bind_final_closure_tool_context(&mut items, Some(&activated), &activated, &names(&[]), ProviderContextInventory::default()));
-        assert_eq!(value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["status"], "callable_schema_actor_grant_unverified");
+        assert!(bind_final_closure_tool_context(
+            &mut items,
+            Some(&activated),
+            &activated,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
+        assert_eq!(
+            value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["status"],
+            "callable_schema_actor_grant_unverified"
+        );
     }
 
     #[test]
     fn stable_native_schema_outside_logical_crop_is_not_permission() {
         let mut items = packets();
-        assert!(!bind_final_closure_tool_context(&mut items, Some(&names(&["artifact_commit", "read_ref"])), &names(&["read_ref"]), &names(&[]), ProviderContextInventory::default()));
+        assert!(!bind_final_closure_tool_context(
+            &mut items,
+            Some(&names(&["artifact_commit", "read_ref"])),
+            &names(&["read_ref"]),
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
         let tool = &value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0];
         assert_eq!(tool["schema_present"], true);
         assert_eq!(tool["status"], "unavailable_this_request");
@@ -4089,16 +4319,36 @@ mod final_closure_tool_context_tests {
         let mut owed = value(&foreign[1]);
         owed["program_source"]["revision"] = serde_json::json!(6);
         foreign[1].content = owed.to_string();
-        assert!(!bind_final_closure_tool_context(&mut foreign, Some(&actual), &actual, &names(&[]), ProviderContextInventory::default()));
+        assert!(!bind_final_closure_tool_context(
+            &mut foreign,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
         assert_eq!(value(&foreign[1])["state_binding_status"], "unknown");
         let mut blocked = packets();
         for item in &mut blocked {
             let mut state = value(item);
-            state["blocked"] = serde_json::json!({"reason":"independent_reviewer_route_unavailable"});
-            item.content = if item.id.starts_with("goal-state:") {format!("#GoalState {state}")} else {state.to_string()};
+            state["blocked"] =
+                serde_json::json!({"reason":"independent_reviewer_route_unavailable"});
+            item.content = if item.id.starts_with("goal-state:") {
+                format!("#GoalState {state}")
+            } else {
+                state.to_string()
+            };
         }
-        assert!(!bind_final_closure_tool_context(&mut blocked, Some(&actual), &actual, &names(&[]), ProviderContextInventory::default()));
-        assert_eq!(value(&blocked[1])["blocked"]["reason"], "independent_reviewer_route_unavailable");
+        assert!(!bind_final_closure_tool_context(
+            &mut blocked,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
+        assert_eq!(
+            value(&blocked[1])["blocked"]["reason"],
+            "independent_reviewer_route_unavailable"
+        );
     }
 
     #[test]
@@ -4106,7 +4356,13 @@ mod final_closure_tool_context_tests {
         let mut items = packets();
         items[0].source = ContextSourceKind::Workspace;
         let actual = names(&["artifact_commit"]);
-        assert!(!bind_final_closure_tool_context(&mut items, Some(&actual), &actual, &names(&[]), ProviderContextInventory::default()));
+        assert!(!bind_final_closure_tool_context(
+            &mut items,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
         assert!(value(&items[0]).get("final_tool_context").is_none());
     }
 
@@ -4114,17 +4370,32 @@ mod final_closure_tool_context_tests {
     fn matching_packets_cannot_borrow_a_foreign_or_unknown_active_goal() {
         let actual = names(&["artifact_commit"]);
         let mut unknown = packets();
-        assert!(!super::bind_final_closure_tool_context(&mut unknown, Some(&actual), &actual,
-            &names(&[]), ProviderContextInventory::default(), None));
+        assert!(!super::bind_final_closure_tool_context(
+            &mut unknown,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default(),
+            None
+        ));
         assert_eq!(value(&unknown[1])["state_binding_status"], "unknown");
         let mut foreign = packets();
         for item in &mut foreign {
             let mut state = value(item);
             state["goal"]["spec_digest"] = serde_json::json!("stale-digest");
-            item.content = if item.id.starts_with("goal-state:") {format!("#GoalState {state}")} else {state.to_string()};
+            item.content = if item.id.starts_with("goal-state:") {
+                format!("#GoalState {state}")
+            } else {
+                state.to_string()
+            };
         }
-        assert!(!bind_final_closure_tool_context(&mut foreign, Some(&actual), &actual,
-            &names(&[]), ProviderContextInventory::default()));
+        assert!(!bind_final_closure_tool_context(
+            &mut foreign,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
         assert_eq!(value(&foreign[1])["state_binding_status"], "unknown");
     }
 
@@ -4135,11 +4406,23 @@ mod final_closure_tool_context_tests {
         for item in &mut items {
             let mut state = value(item);
             state["remaining"] = serde_json::json!([{"step":"objective_review","actionability":"requires_actor_and_reads"}]);
-            item.content = if item.id.starts_with("goal-state:") {format!("#GoalState {state}")} else {state.to_string()};
+            item.content = if item.id.starts_with("goal-state:") {
+                format!("#GoalState {state}")
+            } else {
+                state.to_string()
+            };
         }
-        assert!(!bind_final_closure_tool_context(&mut items, Some(&actual), &actual,
-            &names(&[]), ProviderContextInventory::default()));
-        assert_eq!(value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["schema_present"], true);
+        assert!(!bind_final_closure_tool_context(
+            &mut items,
+            Some(&actual),
+            &actual,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
+        assert_eq!(
+            value(&items[1])["final_tool_context"]["rungs"][0]["tools"][0]["schema_present"],
+            true
+        );
     }
 
     #[test]
@@ -4147,8 +4430,13 @@ mod final_closure_tool_context_tests {
         let mut items = packets();
         items.pop();
         let reads = names(&["read_ref"]);
-        assert!(!bind_final_closure_tool_context(&mut items, Some(&reads), &reads,
-            &names(&[]), ProviderContextInventory::default()));
+        assert!(!bind_final_closure_tool_context(
+            &mut items,
+            Some(&reads),
+            &reads,
+            &names(&[]),
+            &ProviderContextInventory::default()
+        ));
     }
 }
 

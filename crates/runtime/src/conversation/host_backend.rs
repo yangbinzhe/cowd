@@ -11433,6 +11433,7 @@ where
                 event_store: Arc::clone(services.event_store()),
                 action_service: services.agent_action_service(),
             });
+            let tool_concurrency_ceiling = self.runtime.lock().await.effective_tool_concurrency_ceiling();
             let governed = ROOT_SINGLE_CAPTURES.scope(Arc::clone(&single_captures), ROOT_ACTION_ISSUER.scope(action_issuer, ROOT_BATCH_POLICY_OWNER.scope(owner, Box::pin(execute_governed_runtime_tool_batch(
                 Arc::clone(host),
                 event_bus,
@@ -11465,6 +11466,7 @@ where
                 Some(&prepared_effects),
                 Some(&prepared_requests),
                 Some(&strategy_gate),
+                tool_concurrency_ceiling,
             )))));
             // Chapter 82 (run112): the per-call sheet above is 300s, but a batch
             // runs several calls and hung for 662s with `grep_search` + 4 reads,

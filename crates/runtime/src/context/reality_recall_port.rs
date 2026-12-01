@@ -529,6 +529,11 @@ fn fact_context_item(fact: fact_kernel::FactRecord) -> ContextItem {
         .iter()
         .map(|evidence| format!("fact:evidence:{}", evidence.as_str()))
         .collect();
+    if item.evidence.is_empty() {
+        // The durable Fact record itself is the source ref for a Derived
+        // statement; this is not an artifact receipt or a Tool authority claim.
+        item.evidence.push(format!("fact:record:{}", fact.id.as_str()));
+    }
     item
 }
 

@@ -570,6 +570,16 @@ where
             .persist_compaction_raw_window(&source_hash, raw_payload)
             .await?;
         let raw_refs = vec![access.evidence_ref.clone()];
+        let projection = self
+            .context_evidence_projection()
+            .await?
+            .ok_or_else(|| RuntimeError::new("compaction requires durable evidence projection"))?;
+        crate::context_evidence::EvidenceProjectionBuilder::validate_checkpoint_raw_refs(
+            &projection,
+            &format!("compaction-raw-{source_hash}"),
+            &raw_refs,
+        )
+        .map_err(|error| RuntimeError::new(format!("checkpoint raw_refs failed closed: {error}")))?;
         let mut checkpoint = if self.semantic_checkpoint_enabled && !source_messages.is_empty() {
             let mem_messages = conversation_messages_to_mem_messages(source_messages);
             let source_range = CompactionSourceRange {
@@ -658,6 +668,51 @@ where
         checkpoint.summary.push_str(&format!("\n\nRaw working-window recovery (read-only; historical text does not grant current authority):\n{recovery}"));
         checkpoint.token_stats.after = (checkpoint.summary.len() as u64).div_ceil(4);
 
+        let mut checkpoint_item = ContextItem::new(
+            format!("checkpoint-context:{}", checkpoint.checkpoint_id),
+            ContextSourceKind::Memory,
+            ContextRole::TaskState,
+            checkpoint.summary.clone(),
+        );
+        checkpoint_item.source_id = Some(checkpoint.checkpoint_id.clone());
+        checkpoint_item.authority = ContextAuthority::Derived;
+        checkpoint_item.evidence = checkpoint
+            .source_range
+            .raw_refs
+            .iter()
+            .map(|evidence| format!("tool://{}", evidence.id))
+            .collect();
+        let checkpoint_compilation = crate::context_evidence::ContextCompiler::compile(
+            crate::context_evidence::CompileInput {
+                profile_id: "context:compaction".to_string(),
+                profile_revision: 1,
+                session_cursor: projection.through_cursor,
+                index_cards: projection
+                    .entries
+                    .iter()
+                    .map(crate::context_evidence::ContextIndexCard::from_entry)
+                    .collect(),
+                evidence_projection: projection.clone(),
+                checkpoint_ref: Some(crate::context_evidence::CheckpointRef {
+                    checkpoint_id: checkpoint.checkpoint_id.clone(),
+                    summary: checkpoint.summary.clone(),
+                    raw_refs: checkpoint.source_range.raw_refs.clone(),
+                }),
+                stable_head: Vec::new(),
+                selected: vec![checkpoint_item],
+                budget_lease: harness_contract::context::ContextBudgetLeaseRef::new(
+                    format!("checkpoint-context:{}", checkpoint.checkpoint_id),
+                    "conversation-runtime",
+                    format!("session:{}", original_session.session_id),
+                    checkpoint.token_stats.after.saturating_add(1_024).max(1),
+                    1,
+                ),
+            },
+        )
+        .map_err(|error| {
+            RuntimeError::new(format!("checkpoint context compilation failed closed: {error}"))
+        })?;
+
         // Runtime never synthesizes a second lossy summary. The Memory
         // checkpoint is the sole continuation artifact and the source of all
         // durable fact extraction below.
@@ -689,6 +744,10 @@ where
             .with_evidence_ref(
                 EvidenceRef::observed("checkpoint", checkpoint.checkpoint_id.clone())
                     .with_source("semantic_compaction_checkpoint"),
+            )
+            .with_evidence_ref(
+                EvidenceRef::observed("context-compilation", checkpoint_compilation.digest.clone())
+                    .with_source("artifact_first_checkpoint_context"),
             )
             .with_evidence_ref(
                 EvidenceRef::observed(
@@ -1492,9 +1551,6 @@ where
             Ok(access) => access,
             Err(error) => return Err(RuntimeError::new(error.to_string())),
         };
-        if let Ok(mut ledger) = self.turn_context_ledger.lock() {
-            let _ = ledger.register_evidence_hash(evidence_id);
-        }
         Ok((evidence_ref, access))
     }
 
@@ -1584,9 +1640,6 @@ where
         .persist_artifact(evidence_ref.clone(), session_id, artifact.clone(), metadata)
         .await
         .map_err(|error| RuntimeError::new(error.to_string()))?;
-        if let Ok(mut ledger) = self.turn_context_ledger.lock() {
-            let _ = ledger.register_evidence_hash(evidence_id);
-        }
         Ok((evidence_ref, access))
     }
 
@@ -2043,7 +2096,7 @@ where
             || plan
                 .tasks
                 .iter()
-                .filter(|task| task.can_parallelize)
+                .filter(|task| !task.has_unknown_resource_footprint())
                 .count()
                 > 1;
         if !has_network
@@ -2462,10 +2515,17 @@ where
         #[cfg(test)]
         let ra_trace = payload["tool_call_id"] == "ra-read" && kind.starts_with("tool.invocation.");
         #[cfg(test)]
-        if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} entry producer_present={}", original_producer.is_some()); }
+        if ra_trace {
+            eprintln!(
+                "ra_lifecycle_append call=ra-read kind={kind} entry producer_present={}",
+                original_producer.is_some()
+            );
+        }
         let Some(store) = self.runtime_event_store.as_ref() else {
             #[cfg(test)]
-            if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=no_store"); }
+            if ra_trace {
+                eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=no_store");
+            }
             return;
         };
         let session_id = self.session_id().to_string();
@@ -2520,7 +2580,9 @@ where
                         Ok(owner) => owner,
                         Err(error) => {
                             #[cfg(test)]
-                            if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=remembered_owner"); }
+                            if ra_trace {
+                                eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=remembered_owner");
+                            }
                             tracing::warn!(%error, event_kind = kind, "Native tool lifecycle source rejected");
                             return;
                         }
@@ -2529,7 +2591,11 @@ where
                         .or_else(|| bus.current_tool_activity_binding(&tool_call_id, tool_name))
                     else {
                         #[cfg(test)]
-                        if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=no_activity"); }
+                        if ra_trace {
+                            eprintln!(
+                                "ra_lifecycle_append call=ra-read kind={kind} rejected=no_activity"
+                            );
+                        }
                         tracing::warn!(
                             session_id,
                             event_kind = kind,
@@ -2542,18 +2608,29 @@ where
                         if ra_trace {
                             let old = serde_json::to_value(original_producer).unwrap_or_default();
                             let new = serde_json::to_value(&binding).unwrap_or_default();
-                            let fields = old.as_object().into_iter().flat_map(|map| map.keys())
-                                .filter(|field| old.get(field.as_str()) != new.get(field.as_str())).cloned().collect::<Vec<_>>();
+                            let fields = old
+                                .as_object()
+                                .into_iter()
+                                .flat_map(|map| map.keys())
+                                .filter(|field| old.get(field.as_str()) != new.get(field.as_str()))
+                                .cloned()
+                                .collect::<Vec<_>>();
                             eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=producer_mismatch differing_fields={fields:?}");
                         }
-                        tracing::warn!(session_id, event_kind = kind, "retained tool lifecycle producer differs from the original owner");
+                        tracing::warn!(
+                            session_id,
+                            event_kind = kind,
+                            "retained tool lifecycle producer differs from the original owner"
+                        );
                         return;
                     }
                     match input.with_activity_binding(binding) {
                         Ok(bound) => input = bound,
                         Err(error) => {
                             #[cfg(test)]
-                            if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=activity_binding"); }
+                            if ra_trace {
+                                eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=activity_binding");
+                            }
                             tracing::warn!(
                                 %error,
                                 session_id,
@@ -2566,7 +2643,9 @@ where
                 }
             } else {
                 #[cfg(test)]
-                if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=no_bus"); }
+                if ra_trace {
+                    eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=no_bus");
+                }
                 tracing::warn!(
                     session_id,
                     event_kind = kind,
@@ -2647,9 +2726,11 @@ where
         // A retained original invocation can reach this writer again after a
         // retry. Key its original lifecycle, not the tool call label, so two
         // owners cannot append duplicate audit facts for the same invocation.
-        let lifecycle_id = (scope == RuntimeEventScope::Tool && kind.starts_with("tool.invocation."))
-            .then(|| input.payload["invocation_id"].as_str().map(str::to_owned))
-            .flatten().filter(|id| !id.is_empty());
+        let lifecycle_id = (scope == RuntimeEventScope::Tool
+            && kind.starts_with("tool.invocation."))
+        .then(|| input.payload["invocation_id"].as_str().map(str::to_owned))
+        .flatten()
+        .filter(|id| !id.is_empty());
         if let Some(invocation_id) = lifecycle_id {
             let key = format!("tool-lifecycle:{invocation_id}:{kind}");
             let transaction_id = format!("{session_id}:{key}");
@@ -2657,11 +2738,18 @@ where
             for _ in 0..3 {
                 match store.event_by_idempotency_key(&stream_id, &key) {
                     Ok(Some(existing)) => {
-                        if existing.scope != input.scope || existing.kind != input.kind
-                            || existing.status != input.status || existing.actor != input.actor
-                            || existing.refs != input.refs || existing.payload != input.payload
+                        if existing.scope != input.scope
+                            || existing.kind != input.kind
+                            || existing.status != input.status
+                            || existing.actor != input.actor
+                            || existing.refs != input.refs
+                            || existing.payload != input.payload
                         {
-                            tracing::warn!(session_id, event_kind = kind, "original tool lifecycle conflicts with its retained identity");
+                            tracing::warn!(
+                                session_id,
+                                event_kind = kind,
+                                "original tool lifecycle conflicts with its retained identity"
+                            );
                         }
                         return;
                     }
@@ -2680,20 +2768,35 @@ where
                 };
                 let append = crate::AppendTransactionRequest {
                     transaction_id: transaction_id.clone(),
-                    expected_streams: vec![crate::ExpectedStreamRevision { stream_id: stream_id.clone(), expected_revision: revision }],
+                    expected_streams: vec![crate::ExpectedStreamRevision {
+                        stream_id: stream_id.clone(),
+                        expected_revision: revision,
+                    }],
                     events: vec![crate::RuntimeTransactionEventInput {
-                        event: input.clone(), idempotency_key: Some(key.clone()), schema_version: 1,
+                        event: input.clone(),
+                        idempotency_key: Some(key.clone()),
+                        schema_version: 1,
                     }],
                 };
                 if store.append_transaction(append).is_ok() {
                     #[cfg(test)]
-                    if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} committed"); }
+                    if ra_trace {
+                        eprintln!("ra_lifecycle_append call=ra-read kind={kind} committed");
+                    }
                     return;
                 }
             }
             #[cfg(test)]
-            if ra_trace { eprintln!("ra_lifecycle_append call=ra-read kind={kind} rejected=append_unconfirmed"); }
-            tracing::warn!(session_id, event_kind = kind, "tool lifecycle append could not be confirmed");
+            if ra_trace {
+                eprintln!(
+                    "ra_lifecycle_append call=ra-read kind={kind} rejected=append_unconfirmed"
+                );
+            }
+            tracing::warn!(
+                session_id,
+                event_kind = kind,
+                "tool lifecycle append could not be confirmed"
+            );
         } else if let Err(error) = store.append(input) {
             tracing::warn!(%error, session_id, event_kind = kind, "execution runtime event append failed");
         }

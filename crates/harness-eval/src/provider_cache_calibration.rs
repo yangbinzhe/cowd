@@ -144,6 +144,7 @@ pub fn run_provider_cache_calibration(
             0,
         );
         let request = runtime::ApiRequest {
+        prepared_request_audit: None,
             bound_step: None,
             prompt: runtime::PromptAssembly::new(stable_sections.clone()),
             messages: history.clone().into(),
@@ -153,6 +154,7 @@ pub fn run_provider_cache_calibration(
             budget: budget.clone(),
             preparation: Default::default(),
             provider_evidence_context: Some(runtime::ProviderRequestEvidenceContext {
+                prepared_request_audit: None,
             graph_owner: None,
                 session_id: session_id.clone(),
                 execution_id: format!("{session_id}:execution"),
@@ -487,6 +489,7 @@ mod tests {
         );
         budget.set_context_window_source("configured");
         let context = runtime::ProviderRequestEvidenceContext {
+                prepared_request_audit: None,
             graph_owner: None,
             session_id: "calibration-standalone".into(),
             execution_id: "calibration-execution".into(),
@@ -498,6 +501,7 @@ mod tests {
         };
         let events = client
             .stream_collect(runtime::ApiRequest {
+        prepared_request_audit: None,
                 bound_step: None,
                 prompt: runtime::PromptAssembly::new(vec!["local calibration adapter".into()]),
                 messages: Vec::new().into(),

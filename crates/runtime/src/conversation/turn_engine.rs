@@ -33,7 +33,13 @@ mod retirement_control_gate_tests {
         for tool in ["task_withdraw", "task_release", "task_attempt_fail"] {
             assert!(retirement_control_tool(tool), "{tool}");
         }
-        for tool in ["edit", "write", "agent_action_batch", "task_publish", "task_claim"] {
+        for tool in [
+            "edit",
+            "write",
+            "agent_action_batch",
+            "task_publish",
+            "task_claim",
+        ] {
             assert!(!retirement_control_tool(tool), "{tool}");
         }
     }
@@ -71,40 +77,82 @@ tokio::task_local! {
 }
 impl OriginalSingleProducerCapture {
     pub(crate) fn read_ref_target(&self) -> Result<Option<OriginalReadRefTarget>, String> {
-        self.read_ref_target.lock().map(|value| value.clone())
+        self.read_ref_target
+            .lock()
+            .map(|value| value.clone())
             .map_err(|_| "original read_ref target owner unavailable".to_string())
     }
-    pub(crate) fn bind_original_decision(&self, decision: &crate::execution_core::RuntimeExecutionDecision) {
-        let mut original = self.original_decision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(crate) fn bind_original_decision(
+        &self,
+        decision: &crate::execution_core::RuntimeExecutionDecision,
+    ) {
+        let mut original = self
+            .original_decision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match original.as_ref() {
             None => *original = Some(decision.clone()),
-            Some(existing) if existing == decision => {},
-            Some(_) => self.decision_conflict.store(true, std::sync::atomic::Ordering::Release),
+            Some(existing) if existing == decision => {}
+            Some(_) => self
+                .decision_conflict
+                .store(true, std::sync::atomic::Ordering::Release),
         }
     }
-    pub(crate) fn with_original_decision<T>(&self, use_decision: impl FnOnce(Option<&crate::execution_core::RuntimeExecutionDecision>) -> Result<T, String>) -> Result<T, String> {
-        let original = self.original_decision.lock().map_err(|_| "original decision owner unavailable")?;
-        if self.decision_conflict.load(std::sync::atomic::Ordering::Acquire) {
+    pub(crate) fn with_original_decision<T>(
+        &self,
+        use_decision: impl FnOnce(
+            Option<&crate::execution_core::RuntimeExecutionDecision>,
+        ) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let original = self
+            .original_decision
+            .lock()
+            .map_err(|_| "original decision owner unavailable")?;
+        if self
+            .decision_conflict
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Err("original decision owner conflict".into());
         }
         use_decision(original.as_ref())
     }
-    pub(crate) fn original_decision(&self) -> Option<crate::execution_core::RuntimeExecutionDecision> {
-        let original = self.original_decision.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.decision_conflict.load(std::sync::atomic::Ordering::Acquire) { return None; }
+    pub(crate) fn original_decision(
+        &self,
+    ) -> Option<crate::execution_core::RuntimeExecutionDecision> {
+        let original = self
+            .original_decision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .decision_conflict
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
         original.clone()
     }
     pub(crate) fn permission_context(&self) -> Option<PermissionContext> {
-        self.permission_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.permission_context
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub(crate) fn permission_context_json(&self) -> Option<serde_json::Value> {
-        self.permission_context().as_ref().map(original_permission_context_json)
+        self.permission_context()
+            .as_ref()
+            .map(original_permission_context_json)
     }
     pub(crate) fn owner(&self) -> Option<Arc<SharedPolicyOwner>> {
-        self.owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.owner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub(crate) fn events(&self) -> Vec<crate::DurableRuntimeEvent> {
-        self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
     pub(crate) async fn scope<F: std::future::Future>(self: Arc<Self>, work: F) -> F::Output {
         SINGLE_ORIGINAL_EVIDENCE.scope(self, work).await
@@ -138,36 +186,70 @@ pub(crate) enum OriginalSingleCheckedInputs<'a> {
 }
 impl<'a> OriginalSingleCheckedInputs<'a> {
     pub(crate) fn held(&self) -> &crate::runtime_event_store::HeldStreamLocks<'a> {
-        match self { Self::Root(v) => v.held, Self::Delegated(v) => v.held }
+        match self {
+            Self::Root(v) => v.held,
+            Self::Delegated(v) => v.held,
+        }
     }
     pub(crate) fn sources(&self) -> &[crate::ExpectedStreamRevision] {
-        match self { Self::Root(v) => v.sources, Self::Delegated(v) => v.sources }
+        match self {
+            Self::Root(v) => v.sources,
+            Self::Delegated(v) => v.sources,
+        }
     }
     pub(crate) fn control(&self) -> Arc<crate::conversation::MemberCommitControl> {
-        match self { Self::Root(v) => Arc::clone(&v.control), Self::Delegated(v) => Arc::clone(&v.control) }
+        match self {
+            Self::Root(v) => Arc::clone(&v.control),
+            Self::Delegated(v) => Arc::clone(&v.control),
+        }
     }
     pub(crate) fn claim(&self) -> &crate::execution_core::services::OriginalSessionClaim {
-        match self { Self::Root(v) => v.claim, Self::Delegated(v) => v.claim }
+        match self {
+            Self::Root(v) => v.claim,
+            Self::Delegated(v) => v.claim,
+        }
     }
     pub(crate) fn consumed_input_sequence(&self) -> usize {
-        match self { Self::Root(v) => v.consumed_input_sequence, Self::Delegated(v) => v.consumed_input_sequence }
+        match self {
+            Self::Root(v) => v.consumed_input_sequence,
+            Self::Delegated(v) => v.consumed_input_sequence,
+        }
     }
     pub(crate) fn ticket(&self) -> &crate::execution_core::graph::NodeExecutionTicket {
-        match self { Self::Root(v) => v.ticket, Self::Delegated(v) => v.ticket }
+        match self {
+            Self::Root(v) => v.ticket,
+            Self::Delegated(v) => v.ticket,
+        }
     }
     pub(crate) fn request(&self) -> &crate::RuntimeToolExecutionRequest {
-        match self { Self::Root(v) => v.request, Self::Delegated(v) => v.request }
+        match self {
+            Self::Root(v) => v.request,
+            Self::Delegated(v) => v.request,
+        }
     }
     pub(crate) fn original_events(&self) -> &[crate::DurableRuntimeEvent] {
-        match self { Self::Root(v) => v.original_events, Self::Delegated(v) => v.original_events }
+        match self {
+            Self::Root(v) => v.original_events,
+            Self::Delegated(v) => v.original_events,
+        }
     }
-    pub(crate) fn original_decision(&self) -> Option<&crate::execution_core::RuntimeExecutionDecision> {
-        match self { Self::Root(v) => Some(v.original_decision), Self::Delegated(v) => v.original_decision }
+    pub(crate) fn original_decision(
+        &self,
+    ) -> Option<&crate::execution_core::RuntimeExecutionDecision> {
+        match self {
+            Self::Root(v) => Some(v.original_decision),
+            Self::Delegated(v) => v.original_decision,
+        }
     }
     pub(crate) fn read_ref_target(&self) -> Option<&OriginalReadRefTarget> {
-        match self { Self::Root(v) => v.read_ref_target, Self::Delegated(v) => v.read_ref_target }
+        match self {
+            Self::Root(v) => v.read_ref_target,
+            Self::Delegated(v) => v.read_ref_target,
+        }
     }
-    pub(crate) fn is_delegated(&self) -> bool { matches!(self, Self::Delegated(_)) }
+    pub(crate) fn is_delegated(&self) -> bool {
+        matches!(self, Self::Delegated(_))
+    }
 }
 
 // Captures only events actually returned by the original assessment/lease writer.
@@ -176,20 +258,33 @@ tokio::task_local! {
 }
 fn capture_member_event(event: crate::DurableRuntimeEvent) {
     let _ = SINGLE_ORIGINAL_EVIDENCE.try_with(|capture| {
-        capture.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event.clone());
+        capture
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event.clone());
     });
     let _ = MEMBER_ORIGINAL_EVIDENCE.try_with(|events| {
-        events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(event);
+        events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event);
     });
 }
 
 tokio::task_local! {
     static MEMBER_ORIGINAL_CONSUMPTION: Arc<std::sync::Mutex<Option<crate::authorization_negotiator::OriginalLeaseConsumption>>>;
 }
-pub(crate) fn capture_member_consumption(consumption: crate::authorization_negotiator::OriginalLeaseConsumption) {
+pub(crate) fn capture_member_consumption(
+    consumption: crate::authorization_negotiator::OriginalLeaseConsumption,
+) {
     let _ = MEMBER_ORIGINAL_CONSUMPTION.try_with(|slot| {
-        let mut current = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if current.is_none() { *current = Some(consumption); }
+        let mut current = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.is_none() {
+            *current = Some(consumption);
+        }
     });
 }
 
@@ -204,7 +299,10 @@ struct SharedAuthorizationIdentity {
 
 /// The original conversation policy owner's identity mapping. Callers must
 /// authenticate the Session and memory instance from the original call first.
-pub(crate) fn original_memory_authorization_identity(session: &str, agent: &str) -> (String, Option<String>) {
+pub(crate) fn original_memory_authorization_identity(
+    session: &str,
+    agent: &str,
+) -> (String, Option<String>) {
     if agent == "primary" {
         (format!("session:{session}"), None)
     } else {
@@ -223,12 +321,14 @@ impl SharedAuthorizationIdentity {
     ) -> crate::AuthorizationRequest {
         let execution_context = self.execution.as_ref();
         let delegated = self.agent_id != "primary";
-        let (principal_id, parent_lease_id) = original_memory_authorization_identity(&self.session_id, &self.agent_id);
+        let (principal_id, parent_lease_id) =
+            original_memory_authorization_identity(&self.session_id, &self.agent_id);
         let recovery_scope = execution_context.as_ref().map_or_else(
             || format!("session:{}", self.session_id.as_str()),
             |context| format!("turn:{}", context.turn_id),
         );
-        let safe_alternatives = crate::authorization_negotiator::safe_alternatives_for_effect(descriptor.effect_kind);
+        let safe_alternatives =
+            crate::authorization_negotiator::safe_alternatives_for_effect(descriptor.effect_kind);
         crate::AuthorizationRequest {
             principal_id,
             capability: descriptor.tool_id.clone(),
@@ -247,7 +347,6 @@ impl SharedAuthorizationIdentity {
             safe_alternatives,
         }
     }
-
 }
 
 // The same original writer is used by the turn and by member policy work.
@@ -263,7 +362,9 @@ struct SharedAssessmentOwner {
     authorization_negotiator: crate::AuthorizationNegotiator,
 }
 impl SharedAssessmentOwner {
-    fn cowd_bus(&self) -> Option<&crate::CowdEventBus> { self.cowd_bus.as_deref() }
+    fn cowd_bus(&self) -> Option<&crate::CowdEventBus> {
+        self.cowd_bus.as_deref()
+    }
     fn record_capability_assessment_for_call(
         &self,
         assessment: &harness_contract::policy::CapabilityAssessment,
@@ -286,46 +387,69 @@ impl SharedAssessmentOwner {
             });
         }
         if let Some(context) = self.execution.clone() {
-            for (kind, id) in [("execution", context.execution_id), ("session", context.session_id), ("turn", context.turn_id)] {
-                if !refs.iter().any(|reference| reference.kind == kind && reference.id == id) {
-                    refs.push(RuntimeEventRef { kind: kind.to_string(), id });
+            for (kind, id) in [
+                ("execution", context.execution_id),
+                ("session", context.session_id),
+                ("turn", context.turn_id),
+            ] {
+                if !refs
+                    .iter()
+                    .any(|reference| reference.kind == kind && reference.id == id)
+                {
+                    refs.push(RuntimeEventRef {
+                        kind: kind.to_string(),
+                        id,
+                    });
                 }
             }
         }
-        let assessment_event = self.runtime_event_store.as_ref().and_then(|store| {
-            let mut payload = match serde_json::to_value(assessment) {
-                Ok(payload) => payload,
-                Err(error) => { tracing::warn!(%error, "capability assessment serialization failed"); return None; }
-            };
-            if let Some(binding) = binding {
-                let Some(object) = payload.as_object_mut() else { return None; };
-                object.insert("_call_refusal_binding".into(), binding.clone());
-            }
-            if let Some(context) = permission_context {
-                let Some(object) = payload.as_object_mut() else { return None; };
-                let decision = context.override_decision().map(|decision| match decision {
-                    crate::permissions::PermissionOverride::Allow => "allow",
-                    crate::permissions::PermissionOverride::Deny => "deny",
-                    crate::permissions::PermissionOverride::Ask => "ask",
-                });
-                object.insert("_original_permission_context".into(), serde_json::json!({
+        let assessment_event =
+            self.runtime_event_store.as_ref().and_then(|store| {
+                let mut payload = match serde_json::to_value(assessment) {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        tracing::warn!(%error, "capability assessment serialization failed");
+                        return None;
+                    }
+                };
+                if let Some(binding) = binding {
+                    let Some(object) = payload.as_object_mut() else {
+                        return None;
+                    };
+                    object.insert("_call_refusal_binding".into(), binding.clone());
+                }
+                if let Some(context) = permission_context {
+                    let Some(object) = payload.as_object_mut() else {
+                        return None;
+                    };
+                    let decision = context.override_decision().map(|decision| match decision {
+                        crate::permissions::PermissionOverride::Allow => "allow",
+                        crate::permissions::PermissionOverride::Deny => "deny",
+                        crate::permissions::PermissionOverride::Ask => "ask",
+                    });
+                    object.insert("_original_permission_context".into(), serde_json::json!({
                     "override_decision": decision, "override_reason": context.override_reason(),
                 }));
-            }
-            match store.append(crate::RuntimeEventInput {
-                stream_id: format!("session:{}", self.session_id.as_str()),
-                scope: RuntimeEventScope::Tool,
-                kind: "authorization.capability_assessed".into(),
-                status: Some(format!("{:?}", assessment.path).to_ascii_lowercase()),
-                actor: Some("conversation_runtime".into()), refs, payload,
-            }) {
-                Ok(event) => {
-                    capture_member_event(event.clone());
-                    binding.map(|_| BoundPolicyAssessment { event })
-                },
-                Err(error) => { tracing::warn!(%error, "capability assessment append failed"); None }
-            }
-        });
+                }
+                match store.append(crate::RuntimeEventInput {
+                    stream_id: format!("session:{}", self.session_id.as_str()),
+                    scope: RuntimeEventScope::Tool,
+                    kind: "authorization.capability_assessed".into(),
+                    status: Some(format!("{:?}", assessment.path).to_ascii_lowercase()),
+                    actor: Some("conversation_runtime".into()),
+                    refs,
+                    payload,
+                }) {
+                    Ok(event) => {
+                        capture_member_event(event.clone());
+                        binding.map(|_| BoundPolicyAssessment { event })
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "capability assessment append failed");
+                        None
+                    }
+                }
+            });
         let Some(store) = self.runtime_event_store.as_ref() else {
             for transition in self.authorization_negotiator.drain_transitions() {
                 if let Some(cowd) = self.cowd_bus() {
@@ -395,7 +519,8 @@ pub(crate) struct SharedPolicyOwner {
     tool_lease: Option<tools::ToolHostLease>,
     hook_runner: crate::HookRunner,
     hook_abort_signal: crate::HookAbortSignal,
-    hook_progress_reporter: Arc<std::sync::Mutex<Option<Box<dyn crate::HookProgressReporter + Send>>>>,
+    hook_progress_reporter:
+        Arc<std::sync::Mutex<Option<Box<dyn crate::HookProgressReporter + Send>>>>,
 }
 
 /// Original member preparation owned by this policy instance. It is not an
@@ -411,12 +536,24 @@ pub(crate) struct PreparedOriginalBatchPolicyInput {
     context: PermissionContext,
 }
 impl PreparedOriginalBatchPolicyInput {
-    pub(crate) fn claim(&self) -> &Arc<crate::execution_core::services::OriginalSessionClaim> { &self.claim }
-    pub(crate) fn original_turn(&self) -> &harness_contract::turn::TurnId { &self.original_turn }
-    pub(crate) fn original(&self) -> &crate::step_snapshot::PreparedAgentBatchMember { &self.original_prepared }
-    pub(crate) fn prepared(&self) -> &crate::step_snapshot::PreparedAgentBatchMember { &self.prepared }
-    pub(crate) fn hook_effective(&self) -> &str { &self.hook_effective }
-    pub(crate) fn context(&self) -> &PermissionContext { &self.context }
+    pub(crate) fn claim(&self) -> &Arc<crate::execution_core::services::OriginalSessionClaim> {
+        &self.claim
+    }
+    pub(crate) fn original_turn(&self) -> &harness_contract::turn::TurnId {
+        &self.original_turn
+    }
+    pub(crate) fn original(&self) -> &crate::step_snapshot::PreparedAgentBatchMember {
+        &self.original_prepared
+    }
+    pub(crate) fn prepared(&self) -> &crate::step_snapshot::PreparedAgentBatchMember {
+        &self.prepared
+    }
+    pub(crate) fn hook_effective(&self) -> &str {
+        &self.hook_effective
+    }
+    pub(crate) fn context(&self) -> &PermissionContext {
+        &self.context
+    }
 }
 
 /// Same-member assessment prepared by the original Host policy owner.
@@ -426,8 +563,12 @@ pub(crate) struct PreparedHostMemberAssessment {
     pub(crate) event: crate::RuntimeTransactionEventInput,
 }
 impl PreparedHostMemberAssessment {
-    pub(crate) fn source(&self) -> &crate::ExpectedStreamRevision { &self.source }
-    pub(crate) fn event(&self) -> &crate::RuntimeTransactionEventInput { &self.event }
+    pub(crate) fn source(&self) -> &crate::ExpectedStreamRevision {
+        &self.source
+    }
+    pub(crate) fn event(&self) -> &crate::RuntimeTransactionEventInput {
+        &self.event
+    }
 }
 
 /// Same original Host call and member preparation. This object is not a
@@ -450,51 +591,106 @@ pub(crate) struct OriginalHostPreparedMember {
     fence: crate::SessionExecutionFence,
 }
 impl OriginalHostPreparedMember {
-    pub(crate) fn owner(&self) -> &Arc<SharedPolicyOwner> { &self.owner }
-    pub(crate) fn store(&self) -> &Arc<crate::RuntimeEventStore> { &self.store }
-    pub(crate) fn ticket(&self) -> &crate::execution_core::graph::NodeExecutionTicket { &self.ticket }
-    pub(crate) fn reservation(&self) -> &Arc<crate::runtime_event_store::OriginalMemberReservation> { &self.reservation }
+    pub(crate) fn owner(&self) -> &Arc<SharedPolicyOwner> {
+        &self.owner
+    }
+    pub(crate) fn store(&self) -> &Arc<crate::RuntimeEventStore> {
+        &self.store
+    }
+    pub(crate) fn ticket(&self) -> &crate::execution_core::graph::NodeExecutionTicket {
+        &self.ticket
+    }
+    pub(crate) fn reservation(
+        &self,
+    ) -> &Arc<crate::runtime_event_store::OriginalMemberReservation> {
+        &self.reservation
+    }
     fn reservation_is_current(&self) -> bool {
         // The effect owner answers the identity question for the families
         // that install one. An absent owner is not a mismatch: the Read
         // family installs no owner, and the durable preparation fence
         // carries the identity of the original call from its own durable
         // admission intent instead.
-        self.fresh_effect.as_ref().is_none_or(|owner| owner.matches_original(&self.store, &self.original))
-            && u64::try_from(self.prepared.index).is_ok_and(|index| self.reservation.matches_original(
-                &self.store, &self.prepared.outer_key, index, &self.ticket))
+        self.fresh_effect
+            .as_ref()
+            .is_none_or(|owner| owner.matches_original(&self.store, &self.original))
+            && u64::try_from(self.prepared.index).is_ok_and(|index| {
+                self.reservation.matches_original(
+                    &self.store,
+                    &self.prepared.outer_key,
+                    index,
+                    &self.ticket,
+                )
+            })
     }
-    pub(crate) fn step(&self) -> &crate::step_snapshot::StepCallBinding { &self.step }
-    pub(crate) fn original_request(&self) -> &crate::RuntimeToolExecutionRequest { &self.original }
-    pub(crate) fn prepared(&self) -> &crate::step_snapshot::PreparedAgentBatchMember { &self.prepared }
-    pub(crate) fn original_prepared(&self) -> &crate::step_snapshot::PreparedAgentBatchMember { &self.original_prepared }
-    pub(crate) fn hook_effective_input(&self) -> &str { &self.hook_effective }
+    pub(crate) fn step(&self) -> &crate::step_snapshot::StepCallBinding {
+        &self.step
+    }
+    pub(crate) fn original_request(&self) -> &crate::RuntimeToolExecutionRequest {
+        &self.original
+    }
+    pub(crate) fn prepared(&self) -> &crate::step_snapshot::PreparedAgentBatchMember {
+        &self.prepared
+    }
+    pub(crate) fn original_prepared(&self) -> &crate::step_snapshot::PreparedAgentBatchMember {
+        &self.original_prepared
+    }
+    pub(crate) fn hook_effective_input(&self) -> &str {
+        &self.hook_effective
+    }
     /// Same private outer-hook owner that produced this request. A must append
     /// these facts with the original action/index and receipt, never infer
     /// them from a later serialized request.
-    pub(crate) fn original_outer_hook_publication_facts(&self) -> Result<serde_json::Value, String> {
+    pub(crate) fn original_outer_hook_publication_facts(
+        &self,
+    ) -> Result<serde_json::Value, String> {
         let hook = self.original_outer_hook_owner()?;
         hook.publication_facts(&self.ticket, &self.original)
     }
-    pub(crate) fn original_outer_hook_owner(&self) -> Result<Arc<crate::conversation::tool_plane::OriginalGovernedHook>, String> {
-        let hook = self.original.tool_progress.original_governed_hook()?
+    pub(crate) fn original_outer_hook_owner(
+        &self,
+    ) -> Result<Arc<crate::conversation::tool_plane::OriginalGovernedHook>, String> {
+        let hook = self
+            .original
+            .tool_progress
+            .original_governed_hook()?
             .ok_or("original outer hook owner unavailable")?;
         hook.publication_facts(&self.ticket, &self.original)?;
         Ok(hook)
     }
-    pub(crate) fn claim(&self) -> &Arc<crate::execution_core::services::OriginalSessionClaim> { &self.claim }
-    pub(crate) fn fence(&self) -> &crate::SessionExecutionFence { &self.fence }
+    pub(crate) fn claim(&self) -> &Arc<crate::execution_core::services::OriginalSessionClaim> {
+        &self.claim
+    }
+    pub(crate) fn fence(&self) -> &crate::SessionExecutionFence {
+        &self.fence
+    }
     /// Called inside the original policy/source locks, with no await. The
     /// returned claim and control are the same live turn owners that produced
     /// this member, not values reconstructed from the action envelope.
-    pub(crate) fn locked_commit_context(&self)
-        -> Result<(Arc<crate::conversation::MemberCommitControl>, Arc<crate::execution_core::services::OriginalSessionClaim>, usize), String> {
+    pub(crate) fn locked_commit_context(
+        &self,
+    ) -> Result<
+        (
+            Arc<crate::conversation::MemberCommitControl>,
+            Arc<crate::execution_core::services::OriginalSessionClaim>,
+            usize,
+        ),
+        String,
+    > {
         let owner = &self.owner;
         let turn = harness_contract::turn::TurnId::from_string(self.claim.turn_id());
-        if !self.reservation_is_current() || owner.cancellation.is_cancelled() || owner.control_requested.load(std::sync::atomic::Ordering::Acquire)
-            || owner.original_session_claim.as_ref().is_none_or(|claim| !Arc::ptr_eq(claim, &self.claim))
+        if !self.reservation_is_current()
+            || owner.cancellation.is_cancelled()
+            || owner
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            || owner
+                .original_session_claim
+                .as_ref()
+                .is_none_or(|claim| !Arc::ptr_eq(claim, &self.claim))
             || owner.session_input_stream.active_turn_id().as_ref() != Some(&turn)
-            || chrono::Utc::now().timestamp_millis() >= self.step.snapshot.expires_at_ms {
+            || chrono::Utc::now().timestamp_millis() >= self.step.snapshot.expires_at_ms
+        {
             return Err("original Host member turn or Step changed".into());
         }
         let fence = self.claim.fence()?;
@@ -503,55 +699,115 @@ impl OriginalHostPreparedMember {
             return Err("original Host turn changed while reading cursor".into());
         }
         let consumed = match cursor {
-            Some(cursor) if cursor.generation == fence.session_generation =>
-                usize::try_from(cursor.sequence).map_err(|_| "original consumed cursor overflow")?.max(fence.input_sequence),
+            Some(cursor) if cursor.generation == fence.session_generation => {
+                usize::try_from(cursor.sequence)
+                    .map_err(|_| "original consumed cursor overflow")?
+                    .max(fence.input_sequence)
+            }
             Some(_) => return Err("original consumed cursor generation mismatch".into()),
             None => fence.input_sequence,
         };
         let control = owner.new_single_commit_control();
         Ok((control, Arc::clone(&self.claim), consumed))
     }
-    pub(crate) fn permission_context(&self) -> &PermissionContext { &self.context }
-    pub(crate) fn timeout_secs(&self) -> u64 { self.timeout_secs }
-    pub(crate) fn effective_input(&self) -> &str { &self.effective }
+    pub(crate) fn permission_context(&self) -> &PermissionContext {
+        &self.context
+    }
+    pub(crate) fn timeout_secs(&self) -> u64 {
+        self.timeout_secs
+    }
+    pub(crate) fn effective_input(&self) -> &str {
+        &self.effective
+    }
     pub(crate) fn authorization_request(&self) -> Result<crate::AuthorizationRequest, String> {
-        if !self.reservation_is_current() || self.owner.cancellation.is_cancelled()
-            || self.owner.control_requested.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.reservation_is_current()
+            || self.owner.cancellation.is_cancelled()
+            || self
+                .owner
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Err("original Host member reservation unavailable or cancelled".into());
         }
-        let snapshot = self.owner.identity.permission_policy.execution_policy_control().snapshot();
+        let snapshot = self
+            .owner
+            .identity
+            .permission_policy
+            .execution_policy_control()
+            .snapshot();
         if snapshot.revision != self.original.policy_revision || snapshot.revision == 0 {
             return Err("original Host member policy revision changed".into());
         }
-        Ok(self.owner.identity.authorization_request(&self.prepared.effect, &self.effective,
-            self.prepared.identity.clone(), self.context.clone(), &snapshot))
+        Ok(self.owner.identity.authorization_request(
+            &self.prepared.effect,
+            &self.effective,
+            self.prepared.identity.clone(),
+            self.context.clone(),
+            &snapshot,
+        ))
     }
     pub(crate) fn prepare_member_assessment(
-        &self, assessment: &harness_contract::policy::CapabilityAssessment,
+        &self,
+        assessment: &harness_contract::policy::CapabilityAssessment,
         approval: Option<&harness_contract::policy::ApprovalGrant>,
     ) -> Result<PreparedHostMemberAssessment, String> {
-        if assessment.capability != self.prepared.tool || assessment.lease.is_none()
-            || assessment.lease.as_ref().is_some_and(|lease| lease.idempotency_key != self.prepared.identity) {
+        if assessment.capability != self.prepared.tool
+            || assessment.lease.is_none()
+            || assessment
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.idempotency_key != self.prepared.identity)
+        {
             return Err("Host member assessment does not match original preparation".into());
         }
-        let mut refs = vec![RuntimeEventRef { kind: "capability".into(), id: assessment.capability.clone() }];
-        if let Some(lease) = &assessment.lease { refs.push(RuntimeEventRef { kind: "authorization_lease".into(), id: lease.lease_id.clone() }); }
+        let mut refs = vec![RuntimeEventRef {
+            kind: "capability".into(),
+            id: assessment.capability.clone(),
+        }];
+        if let Some(lease) = &assessment.lease {
+            refs.push(RuntimeEventRef {
+                kind: "authorization_lease".into(),
+                id: lease.lease_id.clone(),
+            });
+        }
         if let Some(execution) = self.owner.assessment.execution.clone() {
-            for (kind, id) in [("execution", execution.execution_id), ("session", execution.session_id), ("turn", execution.turn_id)] {
-                if !refs.iter().any(|reference| reference.kind == kind && reference.id == id) { refs.push(RuntimeEventRef { kind: kind.into(), id }); }
+            for (kind, id) in [
+                ("execution", execution.execution_id),
+                ("session", execution.session_id),
+                ("turn", execution.turn_id),
+            ] {
+                if !refs
+                    .iter()
+                    .any(|reference| reference.kind == kind && reference.id == id)
+                {
+                    refs.push(RuntimeEventRef {
+                        kind: kind.into(),
+                        id,
+                    });
+                }
             }
         }
         let mut payload = serde_json::to_value(assessment).map_err(|e| e.to_string())?;
-        let object = payload.as_object_mut().ok_or("member assessment is not an object")?;
+        let object = payload
+            .as_object_mut()
+            .ok_or("member assessment is not an object")?;
         let decision = self.context.override_decision().map(|value| match value {
             crate::permissions::PermissionOverride::Allow => "allow",
             crate::permissions::PermissionOverride::Deny => "deny",
             crate::permissions::PermissionOverride::Ask => "ask",
         });
-        object.insert("_original_permission_context".into(), serde_json::json!({
-            "override_decision": decision, "override_reason": self.context.override_reason(),
-        }));
-        if let Some(grant) = approval { object.insert("_original_approval_grant".into(), serde_json::to_value(grant).map_err(|e| e.to_string())?); }
+        object.insert(
+            "_original_permission_context".into(),
+            serde_json::json!({
+                "override_decision": decision, "override_reason": self.context.override_reason(),
+            }),
+        );
+        if let Some(grant) = approval {
+            object.insert(
+                "_original_approval_grant".into(),
+                serde_json::to_value(grant).map_err(|e| e.to_string())?,
+            );
+        }
         object.insert("_original_batch_member_binding".into(), serde_json::json!({
             "version": 2, "step": self.step, "ticket": self.ticket,
             "outer_invocation": self.original.compiled_invocation, "outer_input": self.original.input,
@@ -563,25 +819,45 @@ impl OriginalHostPreparedMember {
             "normalized_effective": self.effective,
         }));
         let stream_id = format!("session:{}", self.claim.session_id());
-        let expected_revision = self.store.stream_revision(&stream_id).map_err(|e| e.to_string())?;
+        let expected_revision = self
+            .store
+            .stream_revision(&stream_id)
+            .map_err(|e| e.to_string())?;
         Ok(PreparedHostMemberAssessment {
-            source: crate::ExpectedStreamRevision { stream_id: stream_id.clone(), expected_revision },
-            event: crate::RuntimeTransactionEventInput { event: RuntimeEventInput {
-                stream_id, scope: RuntimeEventScope::Tool, kind: "authorization.capability_assessed".into(),
-                status: Some(format!("{:?}", assessment.path).to_ascii_lowercase()),
-                actor: Some("conversation_runtime".into()), refs, payload,
-            }, idempotency_key: Some(format!("member-assessment:{}", self.prepared.identity)), schema_version: 1 },
+            source: crate::ExpectedStreamRevision {
+                stream_id: stream_id.clone(),
+                expected_revision,
+            },
+            event: crate::RuntimeTransactionEventInput {
+                event: RuntimeEventInput {
+                    stream_id,
+                    scope: RuntimeEventScope::Tool,
+                    kind: "authorization.capability_assessed".into(),
+                    status: Some(format!("{:?}", assessment.path).to_ascii_lowercase()),
+                    actor: Some("conversation_runtime".into()),
+                    refs,
+                    payload,
+                },
+                idempotency_key: Some(format!("member-assessment:{}", self.prepared.identity)),
+                schema_version: 1,
+            },
         })
     }
 
-    pub(crate) fn original_policy(&self) -> &PermissionPolicy { &self.owner.identity.permission_policy }
-    pub(crate) fn original_negotiator(&self) -> &crate::AuthorizationNegotiator { &self.owner.assessment.authorization_negotiator }
+    pub(crate) fn original_policy(&self) -> &PermissionPolicy {
+        &self.owner.identity.permission_policy
+    }
+    pub(crate) fn original_negotiator(&self) -> &crate::AuthorizationNegotiator {
+        &self.owner.assessment.authorization_negotiator
+    }
     /// Run the original negotiator's no-consumption preparation after any
     /// original approval wait; the checked action owner still decides Fresh.
     pub(crate) fn prepare_authority(
-        self: &Arc<Self>, approval: Option<crate::approval_queue::PreparedMemberApproval>,
+        self: &Arc<Self>,
+        approval: Option<crate::approval_queue::PreparedMemberApproval>,
     ) -> Result<Arc<crate::authorization_negotiator::PreparedMemberAuthority>, String> {
-        self.original_negotiator().prepare_host_member_authority(Arc::clone(self), approval)
+        self.original_negotiator()
+            .prepare_host_member_authority(Arc::clone(self), approval)
     }
 
     /// Await the original approval owner only when the original policy route
@@ -592,46 +868,89 @@ impl OriginalHostPreparedMember {
         let timeout_secs = self.timeout_secs;
         match self.prepare_authority(None) {
             Ok(candidate) => return Ok(candidate),
-            Err(error) if !self.original_negotiator().host_member_requires_human(self)? => return Err(error),
+            Err(error)
+                if !self
+                    .original_negotiator()
+                    .host_member_requires_human(self)? =>
+            {
+                return Err(error)
+            }
             Err(_) => {}
         }
         let owner = &self.owner;
-        let coordinator = owner.approval_coordinator.as_ref().ok_or("original approval coordinator unavailable")?;
-        let snapshot = owner.identity.permission_policy.execution_policy_control().snapshot();
-        if snapshot.revision != self.original.policy_revision { return Err("Host policy changed before approval".into()); }
+        let coordinator = owner
+            .approval_coordinator
+            .as_ref()
+            .ok_or("original approval coordinator unavailable")?;
+        let snapshot = owner
+            .identity
+            .permission_policy
+            .execution_policy_control()
+            .snapshot();
+        if snapshot.revision != self.original.policy_revision {
+            return Err("Host policy changed before approval".into());
+        }
         let request = self.authorization_request()?;
-        let effective = crate::AuthorizationNegotiator::compile_effective_descriptor(&request.effect, &request.input);
+        let effective = crate::AuthorizationNegotiator::compile_effective_descriptor(
+            &request.effect,
+            &request.input,
+        );
         let execution = owner.identity.execution.as_ref();
         let source = harness_contract::policy::ApprovalSource {
-            kind: if owner.identity.agent_id != "primary" { harness_contract::policy::ApprovalSourceKind::Agent } else { harness_contract::policy::ApprovalSourceKind::Session },
+            kind: if owner.identity.agent_id != "primary" {
+                harness_contract::policy::ApprovalSourceKind::Agent
+            } else {
+                harness_contract::policy::ApprovalSourceKind::Session
+            },
             session_id: Some(owner.identity.session_id.to_string()),
-            agent_id: (owner.identity.agent_id != "primary").then(|| owner.identity.agent_id.clone()),
-            team_id: owner.memory_team_id.clone(), mission_id: None,
-            resource_ref: Some(owner.checkpoint_workspace_id.clone()), review_ref: None, application: None,
+            agent_id: (owner.identity.agent_id != "primary")
+                .then(|| owner.identity.agent_id.clone()),
+            team_id: owner.memory_team_id.clone(),
+            mission_id: None,
+            resource_ref: Some(owner.checkpoint_workspace_id.clone()),
+            review_ref: None,
+            application: None,
         };
         let context = harness_contract::policy::ApprovalContext {
-            principal_id: request.principal_id.clone(), profile_id: snapshot.autonomy_profile.as_str().to_string(),
-            approval_profile: Some(snapshot.approval_profile), workspace_key: owner.checkpoint_workspace_id.clone(),
+            principal_id: request.principal_id.clone(),
+            profile_id: snapshot.autonomy_profile.as_str().to_string(),
+            approval_profile: Some(snapshot.approval_profile),
+            workspace_key: owner.checkpoint_workspace_id.clone(),
             session_id: Some(owner.identity.session_id.to_string()),
             turn_id: execution.map(|value| value.turn_id.clone()),
             task_id: owner.activity.as_ref().map(|value| value.task_id.clone()),
-            capability: request.capability.clone(), invocation_id: Some(request.idempotency_key.clone()),
-            execution_id: execution.map(|value| value.execution_id.clone()), strategy_decision_ref: None,
+            capability: request.capability.clone(),
+            invocation_id: Some(request.idempotency_key.clone()),
+            execution_id: execution.map(|value| value.execution_id.clone()),
+            strategy_decision_ref: None,
             source_surface: Some("gateway_session".into()),
-            resource_targets: effective.descriptor.scopes.iter().filter_map(|scope| scope.target.clone()).collect(),
+            resource_targets: effective
+                .descriptor
+                .scopes
+                .iter()
+                .filter_map(|scope| scope.target.clone())
+                .collect(),
             effect: Some(effective.descriptor.clone()),
-            explicit_ask: request.context.override_decision() == Some(crate::permissions::PermissionOverride::Ask),
-            policy_revision: snapshot.revision, requested_sandbox_posture: Some(snapshot.sandbox_posture),
+            explicit_ask: request.context.override_decision()
+                == Some(crate::permissions::PermissionOverride::Ask),
+            policy_revision: snapshot.revision,
+            requested_sandbox_posture: Some(snapshot.sandbox_posture),
             effective_sandbox_posture: Some(snapshot.sandbox_posture),
         };
         let pending = owner.assessment.cowd_bus.clone().map(|cowd| {
             let tool = request.capability.clone();
-            Arc::new(move |approval: &harness_contract::policy::ApprovalRequest| {
-                cowd.emit(crate::cowd_event::CowdEvent::ExecutionPhase {
-                    status: harness_contract::projection::ExecutionLiveStatus::WaitingApproval, detail: Some(tool.clone()),
-                });
-                cowd.emit(crate::cowd_event::CowdEvent::ApprovalRequested { request_id: approval.approval_id.clone(), tool: tool.clone() });
-            }) as crate::ApprovalPendingHook
+            Arc::new(
+                move |approval: &harness_contract::policy::ApprovalRequest| {
+                    cowd.emit(crate::cowd_event::CowdEvent::ExecutionPhase {
+                        status: harness_contract::projection::ExecutionLiveStatus::WaitingApproval,
+                        detail: Some(tool.clone()),
+                    });
+                    cowd.emit(crate::cowd_event::CowdEvent::ApprovalRequested {
+                        request_id: approval.approval_id.clone(),
+                        tool: tool.clone(),
+                    });
+                },
+            ) as crate::ApprovalPendingHook
         });
         // resolve_tool normalizes profile before grant matching. Preserve that
         // same current-call context for a reusable standing grant as well.
@@ -641,28 +960,64 @@ impl OriginalHostPreparedMember {
             harness_contract::policy::ApprovalProfile::Balanced => "balanced",
             harness_contract::policy::ApprovalProfile::Autonomous => "autonomous",
             harness_contract::policy::ApprovalProfile::TrustAll => "trust-all",
-        }.into();
+        }
+        .into();
         let wait = owner.control_requested.begin_approval_wait();
-        let result = coordinator.resolve_tool(source, context, Some(snapshot.autonomy_profile), &effective.descriptor,
-            &request.input, owner.cancellation.clone(), Some(owner.session_input_stream.input_notifier()),
-            pending, Duration::from_secs(timeout_secs.max(1))).await;
+        let result = coordinator
+            .resolve_tool(
+                source,
+                context,
+                Some(snapshot.autonomy_profile),
+                &effective.descriptor,
+                &request.input,
+                owner.cancellation.clone(),
+                Some(owner.session_input_stream.input_notifier()),
+                pending,
+                Duration::from_secs(timeout_secs.max(1)),
+            )
+            .await;
         drop(wait);
         emit_approval_resolution_event(owner.assessment.cowd_bus(), coordinator.queue(), &result);
         let grant = match result {
             Ok(crate::ApprovalResolution::Approved { grant, .. }) => grant,
-            Ok(crate::ApprovalResolution::ControlRequested { reason, .. }) => { owner.control_requested.signal(); return Err(reason); },
-            Ok(crate::ApprovalResolution::Denied { reason, .. }) | Ok(crate::ApprovalResolution::Cancelled { reason, .. }) => return Err(reason),
+            Ok(crate::ApprovalResolution::ControlRequested { reason, .. }) => {
+                owner.control_requested.signal();
+                return Err(reason);
+            }
+            Ok(crate::ApprovalResolution::Denied { reason, .. })
+            | Ok(crate::ApprovalResolution::Cancelled { reason, .. }) => return Err(reason),
             Err(error) => return Err(error),
         };
-        self.fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await?;
-        if !self.reservation_is_current() || owner.cancellation.is_cancelled() || owner.control_requested.load(std::sync::atomic::Ordering::Acquire)
-            || owner.identity.permission_policy.execution_policy_control().revision() != snapshot.revision
-            || owner.original_session_claim.as_ref().is_none_or(|claim| !Arc::ptr_eq(claim, &self.claim)) {
+        self.fence
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await?;
+        if !self.reservation_is_current()
+            || owner.cancellation.is_cancelled()
+            || owner
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            || owner
+                .identity
+                .permission_policy
+                .execution_policy_control()
+                .revision()
+                != snapshot.revision
+            || owner
+                .original_session_claim
+                .as_ref()
+                .is_none_or(|claim| !Arc::ptr_eq(claim, &self.claim))
+        {
             return Err("original Host owner changed during approval".into());
         }
-        let binding = crate::authorization_negotiator::PreparedMemberBinding::from_host(Arc::clone(self));
+        let binding =
+            crate::authorization_negotiator::PreparedMemberBinding::from_host(Arc::clone(self));
         let risk = crate::approval_coordinator::task_risk_for_effect(&effective.descriptor);
-        let prepared = coordinator.queue().prepare_member_approval(&grant.grant_id, &matched_context, risk, &binding)?;
+        let prepared = coordinator.queue().prepare_member_approval(
+            &grant.grant_id,
+            &matched_context,
+            risk,
+            &binding,
+        )?;
         self.prepare_authority(Some(prepared))
     }
 }
@@ -682,10 +1037,17 @@ pub(crate) fn original_host_effect_owner_matches(
 }
 
 impl SharedPolicyOwner {
-    pub(crate) fn original_member_claim(&self) -> Result<Arc<crate::execution_core::services::OriginalSessionClaim>, String> {
-        self.original_session_claim.clone().ok_or_else(|| "original member Session claim unavailable".into())
+    pub(crate) fn original_member_claim(
+        &self,
+    ) -> Result<Arc<crate::execution_core::services::OriginalSessionClaim>, String> {
+        self.original_session_claim
+            .clone()
+            .ok_or_else(|| "original member Session claim unavailable".into())
     }
-    pub(crate) fn register_original_control(&self, control: &Arc<crate::conversation::MemberCommitControl>) {
+    pub(crate) fn register_original_control(
+        &self,
+        control: &Arc<crate::conversation::MemberCommitControl>,
+    ) {
         self.cancellation.register_member_commit_control(control);
         self.control_requested.register(control);
     }
@@ -698,15 +1060,28 @@ impl SharedPolicyOwner {
         requested: &Arc<crate::conversation::OriginalTurnInputControl>,
         store: &Arc<crate::RuntimeEventStore>,
     ) -> bool {
-        self.original_session_claim.as_ref().is_some_and(|original| Arc::ptr_eq(original, claim))
+        self.original_session_claim
+            .as_ref()
+            .is_some_and(|original| Arc::ptr_eq(original, claim))
             && self.identity.session_id == claim.session_id()
-            && self.identity.execution.as_ref().is_some_and(|execution| execution.turn_id == claim.turn_id())
-            && self.identity.permission_policy.execution_policy_control().same_owner(policy)
+            && self
+                .identity
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.turn_id == claim.turn_id())
+            && self
+                .identity
+                .permission_policy
+                .execution_policy_control()
+                .same_owner(policy)
             && Arc::ptr_eq(&self.control_requested, requested)
             && self.uses_original_store(store)
     }
     pub(crate) fn uses_original_store(&self, store: &Arc<crate::RuntimeEventStore>) -> bool {
-        self.assessment.runtime_event_store.as_ref().is_some_and(|original| Arc::ptr_eq(original, store))
+        self.assessment
+            .runtime_event_store
+            .as_ref()
+            .is_some_and(|original| Arc::ptr_eq(original, store))
     }
     /// Resolve the current Process member's own approval without consuming it.
     /// The checked member transaction consumes an once grant with its lease.
@@ -716,109 +1091,214 @@ impl SharedPolicyOwner {
     ) -> Result<Arc<crate::authorization_negotiator::PreparedMemberAuthority>, String> {
         let member = evaluation.member();
         let request = evaluation.request();
-        if !member.uses_original_policy_owner(self) || !member.original_preparation_fence_live()
+        if !member.uses_original_policy_owner(self)
+            || !member.original_preparation_fence_live()
             || !self.uses_original_store(member.owner().store())
-            || self.original_session_claim.as_ref().is_none_or(|claim| !Arc::ptr_eq(claim, member.claim())) {
+            || self
+                .original_session_claim
+                .as_ref()
+                .is_none_or(|claim| !Arc::ptr_eq(claim, member.claim()))
+        {
             return Err("original Process approval owner changed".into());
         }
         member.owner().check_original_stop()?;
-        let coordinator = self.approval_coordinator.as_ref().ok_or("original approval coordinator unavailable")?;
+        let coordinator = self
+            .approval_coordinator
+            .as_ref()
+            .ok_or("original approval coordinator unavailable")?;
         let snapshot = evaluation.snapshot();
-        if snapshot.revision != request.policy_revision { return Err("Process policy changed before approval".into()); }
+        if snapshot.revision != request.policy_revision {
+            return Err("Process policy changed before approval".into());
+        }
         let effective = evaluation.effective();
         let source = harness_contract::policy::ApprovalSource {
             kind: harness_contract::policy::ApprovalSourceKind::Agent,
             session_id: Some(member.packet().session_id().into()),
             agent_id: Some(member.packet().agent_id().into()),
             team_id: member.packet().team_id().map(str::to_string),
-            mission_id: None, resource_ref: None, review_ref: None, application: None,
+            mission_id: None,
+            resource_ref: None,
+            review_ref: None,
+            application: None,
         };
         let mut context = crate::agent_in_process_worker::process_tool_approval_context(
-            member.packet(), snapshot, effective, &self.checkpoint_workspace_id, &request.idempotency_key);
-        context.explicit_ask = request.context.override_decision() == Some(crate::permissions::PermissionOverride::Ask)
-            || matches!(effective.descriptor.approval_class,
-                harness_contract::tool::ToolApprovalClass::User | harness_contract::tool::ToolApprovalClass::Administrator);
+            member.packet(),
+            snapshot,
+            effective,
+            &self.checkpoint_workspace_id,
+            &request.idempotency_key,
+        );
+        context.explicit_ask = request.context.override_decision()
+            == Some(crate::permissions::PermissionOverride::Ask)
+            || matches!(
+                effective.descriptor.approval_class,
+                harness_contract::tool::ToolApprovalClass::User
+                    | harness_contract::tool::ToolApprovalClass::Administrator
+            );
         let mut matched_context = context.clone();
         matched_context.profile_id = match snapshot.approval_profile {
             harness_contract::policy::ApprovalProfile::Supervised => "supervised",
             harness_contract::policy::ApprovalProfile::Balanced => "balanced",
             harness_contract::policy::ApprovalProfile::Autonomous => "autonomous",
             harness_contract::policy::ApprovalProfile::TrustAll => "trust-all",
-        }.into();
-        let timeout = member.original_member_timeout_secs().ok_or("Process member timeout unavailable")?;
-        let risk = crate::agent_in_process_worker::process_approval_task_risk(
-            evaluation.risk());
+        }
+        .into();
+        let timeout = member
+            .original_member_timeout_secs()
+            .ok_or("Process member timeout unavailable")?;
+        let risk = crate::agent_in_process_worker::process_approval_task_risk(evaluation.risk());
         let wait = self.control_requested.begin_approval_wait();
-        let result = coordinator.resolve_tool_with_risk(source, context, Some(snapshot.autonomy_profile), &effective.descriptor,
-            &request.input, member.owner().cancellation(), Some(self.session_input_stream.input_notifier()),
-            None, Duration::from_secs(timeout.max(1)), risk).await;
+        let result = coordinator
+            .resolve_tool_with_risk(
+                source,
+                context,
+                Some(snapshot.autonomy_profile),
+                &effective.descriptor,
+                &request.input,
+                member.owner().cancellation(),
+                Some(self.session_input_stream.input_notifier()),
+                None,
+                Duration::from_secs(timeout.max(1)),
+                risk,
+            )
+            .await;
         drop(wait);
         emit_approval_resolution_event(self.assessment.cowd_bus(), coordinator.queue(), &result);
         let grant = match result {
             Ok(crate::ApprovalResolution::Approved { grant, .. }) => grant,
-            Ok(crate::ApprovalResolution::ControlRequested { reason, .. }) => { self.control_requested.signal(); return Err(reason); },
-            Ok(crate::ApprovalResolution::Denied { reason, .. }) | Ok(crate::ApprovalResolution::Cancelled { reason, .. }) => return Err(reason),
+            Ok(crate::ApprovalResolution::ControlRequested { reason, .. }) => {
+                self.control_requested.signal();
+                return Err(reason);
+            }
+            Ok(crate::ApprovalResolution::Denied { reason, .. })
+            | Ok(crate::ApprovalResolution::Cancelled { reason, .. }) => return Err(reason),
             Err(error) => return Err(error),
         };
-        member.owner().fence().verify(crate::SessionExecutionFencePhase::ToolExecution).await?;
+        member
+            .owner()
+            .fence()
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await?;
         member.owner().check_original_stop()?;
-        if !member.original_preparation_fence_live() || self.cancellation.is_cancelled()
-            || self.control_requested.load(std::sync::atomic::Ordering::Acquire)
-            || self.identity.permission_policy.execution_policy_control().revision() != snapshot.revision
-            || self.original_session_claim.as_ref().is_none_or(|claim| !Arc::ptr_eq(claim, member.claim())) {
+        if !member.original_preparation_fence_live()
+            || self.cancellation.is_cancelled()
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .identity
+                .permission_policy
+                .execution_policy_control()
+                .revision()
+                != snapshot.revision
+            || self
+                .original_session_claim
+                .as_ref()
+                .is_none_or(|claim| !Arc::ptr_eq(claim, member.claim()))
+        {
             return Err("original Process owner changed during approval".into());
         }
         let binding = evaluation.binding();
-        let approval = coordinator.queue().prepare_member_approval(&grant.grant_id, &matched_context, risk, binding)?;
+        let approval = coordinator.queue().prepare_member_approval(
+            &grant.grant_id,
+            &matched_context,
+            risk,
+            binding,
+        )?;
         let negotiator = member.owner().negotiator().clone();
         negotiator.finish_process_member_approval(evaluation, approval)
     }
-    pub(crate) fn original_policy_control(&self) -> crate::permissions::SessionExecutionPolicyControl {
+    pub(crate) fn original_policy_control(
+        &self,
+    ) -> crate::permissions::SessionExecutionPolicyControl {
         self.identity.permission_policy.execution_policy_control()
     }
-    pub(crate) fn uses_original_claim(&self, claim: &crate::execution_core::services::OriginalSessionClaim) -> bool {
-        self.original_session_claim.as_deref().is_some_and(|original| std::ptr::eq(original, claim))
+    pub(crate) fn uses_original_claim(
+        &self,
+        claim: &crate::execution_core::services::OriginalSessionClaim,
+    ) -> bool {
+        self.original_session_claim
+            .as_deref()
+            .is_some_and(|original| std::ptr::eq(original, claim))
     }
     pub(crate) fn original_consumption(
-        &self, authorization: &harness_contract::tool::ToolExecutionAuthorization,
+        &self,
+        authorization: &harness_contract::tool::ToolExecutionAuthorization,
     ) -> Option<crate::authorization_negotiator::OriginalLeaseConsumption> {
-        self.assessment.authorization_negotiator.original_consumption(
-            &authorization.authorization_lease, &authorization.request_id)
+        self.assessment
+            .authorization_negotiator
+            .original_consumption(
+                &authorization.authorization_lease,
+                &authorization.request_id,
+            )
             .filter(|consumption| consumption.belongs_to(&self.assessment.authorization_negotiator))
     }
     /// Authenticate the same producer target for root and delegated calls.
     pub(crate) fn verify_read_ref_target(
-        &self, expected_ticket: &crate::execution_core::NodeExecutionTicket, request: &crate::RuntimeToolExecutionRequest,
-        events: &[crate::DurableRuntimeEvent], context: &PermissionContext,
+        &self,
+        expected_ticket: &crate::execution_core::NodeExecutionTicket,
+        request: &crate::RuntimeToolExecutionRequest,
+        events: &[crate::DurableRuntimeEvent],
+        context: &PermissionContext,
         target: Option<&OriginalReadRefTarget>,
     ) -> Result<(), String> {
         if request.tool_name != "read_ref" {
-            return if target.is_none() { Ok(()) } else { Err("unexpected read_ref target".into()) };
+            return if target.is_none() {
+                Ok(())
+            } else {
+                Err("unexpected read_ref target".into())
+            };
         }
-        let outer = harness_contract::step::parse_strict_json(&request.input).map_err(|e| e.to_string())?;
+        let outer =
+            harness_contract::step::parse_strict_json(&request.input).map_err(|e| e.to_string())?;
         let derived = crate::agentic::action_invocation::read_ref_directory_input(&outer)?;
         let target = match (derived, target) {
             (None, None) => return Ok(()),
             (Some(input), Some(target)) if input == target.input => target,
             _ => return Err("original read_ref target unavailable or changed".into()),
         };
-        let session = request.session_id.as_deref().ok_or("original Session missing")?;
-        if target.ticket != *expected_ticket || self.identity.session_id != session
-            || !std::sync::Weak::ptr_eq(&target.original_channel, &request.tool_progress.original_read_ref_identity())
-            || target.authorization.policy_revision != request.policy_revision {
+        let session = request
+            .session_id
+            .as_deref()
+            .ok_or("original Session missing")?;
+        if target.ticket != *expected_ticket
+            || self.identity.session_id != session
+            || !std::sync::Weak::ptr_eq(
+                &target.original_channel,
+                &request.tool_progress.original_read_ref_identity(),
+            )
+            || target.authorization.policy_revision != request.policy_revision
+        {
             return Err("original read_ref target identity changed".into());
         }
-        let binding = request.step_binding.as_ref().ok_or("original Step missing")?;
-        let step = binding.resolve(self.tool_lease.clone()).map_err(|error| error.to_string())?;
+        let binding = request
+            .step_binding
+            .as_ref()
+            .ok_or("original Step missing")?;
+        let step = binding
+            .resolve(self.tool_lease.clone())
+            .map_err(|error| error.to_string())?;
         let text = serde_json::to_string(&target.input).map_err(|error| error.to_string())?;
-        if step.validate_call(&binding.origin, session, &request.tool_use_id, "state_inspect", &text,
-            chrono::Utc::now().timestamp_millis()).map_err(|error| error.to_string())? != target.input
-            || step.lease().describe_effect("state_inspect", &target.input) != target.effect {
+        if step
+            .validate_call(
+                &binding.origin,
+                session,
+                &request.tool_use_id,
+                "state_inspect",
+                &text,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .map_err(|error| error.to_string())?
+            != target.input
+            || step.lease().describe_effect("state_inspect", &target.input) != target.effect
+        {
             return Err("original read_ref Step or effect changed".into());
         }
-        step.lease().validate_authorization(&target.authorization, "state_inspect", &target.input)
+        step.lease()
+            .validate_authorization(&target.authorization, "state_inspect", &target.input)
             .map_err(|error| error.to_string())?;
-        let consumption = self.original_consumption(&target.authorization)
+        let consumption = self
+            .original_consumption(&target.authorization)
             .ok_or("original read_ref target consumption unavailable")?;
         if consumption.lease != target.authorization.authorization_lease {
             return Err("original read_ref target consumption changed".into());
@@ -826,38 +1306,65 @@ impl SharedPolicyOwner {
         let mut original_request = serde_json::to_value(request).map_err(|e| e.to_string())?;
         let mut captured_request = target.original_request.clone();
         for value in [&mut original_request, &mut captured_request] {
-            let object = value.as_object_mut().ok_or("original read_ref request invalid")?;
-            object.remove("authorization"); object.remove("execution_decision");
+            let object = value
+                .as_object_mut()
+                .ok_or("original read_ref request invalid")?;
+            object.remove("authorization");
+            object.remove("execution_decision");
         }
-        if original_request != captured_request { return Err("original read_ref request changed".into()); }
+        if original_request != captured_request {
+            return Err("original read_ref request changed".into());
+        }
         let context = original_permission_context_json(context);
         let ticket = serde_json::to_value(&target.ticket).map_err(|e| e.to_string())?;
-        let expected_step = serde_json::to_value(&request.step_binding).map_err(|e| e.to_string())?;
-        let lease = serde_json::to_value(&target.authorization.authorization_lease).map_err(|e| e.to_string())?;
-        let transition = serde_json::to_value(&consumption.transition).map_err(|e| e.to_string())?;
+        let expected_step =
+            serde_json::to_value(&request.step_binding).map_err(|e| e.to_string())?;
+        let lease = serde_json::to_value(&target.authorization.authorization_lease)
+            .map_err(|e| e.to_string())?;
+        let transition =
+            serde_json::to_value(&consumption.transition).map_err(|e| e.to_string())?;
         let derived_fact = serde_json::json!({"tool":"state_inspect", "input":target.input, "effect":target.effect});
-        let assessed = events.iter().filter(|event| {
-            let fact = &event.payload["_call_refusal_binding"];
-            let mut pre = fact["request"].clone();
-            let Some(object) = pre.as_object_mut() else { return false; };
-            object.remove("authorization"); object.remove("execution_decision");
-            event.kind == "authorization.capability_assessed"
-                && event.actor.as_deref() == Some("conversation_runtime")
-                && event.stream_id == format!("session:{session}")
-                && fact["owner"]["ticket"] == ticket && fact["request"]["step_binding"] == expected_step
-                && fact["call_id"].as_str() == Some(request.tool_use_id.as_str())
-                && fact["effect_key"].as_str() == Some(request.idempotency_key.as_str())
-                && pre == original_request && fact["derived_target"] == derived_fact
-                && event.payload["capability"].as_str() == Some("state_inspect")
-                && event.payload["_original_permission_context"] == context && event.payload["lease"] == lease
-        }).count();
-        let consumed = events.iter().filter(|event| event.kind == "authorization.lease_transition"
-            && event.actor.as_deref() == Some("conversation_runtime") && event.status.as_deref() == Some("consumed")
-            && event.payload == transition).count();
-        if assessed != 1 || consumed != 1 { return Err("original read_ref target producer events unavailable".into()); }
+        let assessed = events
+            .iter()
+            .filter(|event| {
+                let fact = &event.payload["_call_refusal_binding"];
+                let mut pre = fact["request"].clone();
+                let Some(object) = pre.as_object_mut() else {
+                    return false;
+                };
+                object.remove("authorization");
+                object.remove("execution_decision");
+                event.kind == "authorization.capability_assessed"
+                    && event.actor.as_deref() == Some("conversation_runtime")
+                    && event.stream_id == format!("session:{session}")
+                    && fact["owner"]["ticket"] == ticket
+                    && fact["request"]["step_binding"] == expected_step
+                    && fact["call_id"].as_str() == Some(request.tool_use_id.as_str())
+                    && fact["effect_key"].as_str() == Some(request.idempotency_key.as_str())
+                    && pre == original_request
+                    && fact["derived_target"] == derived_fact
+                    && event.payload["capability"].as_str() == Some("state_inspect")
+                    && event.payload["_original_permission_context"] == context
+                    && event.payload["lease"] == lease
+            })
+            .count();
+        let consumed = events
+            .iter()
+            .filter(|event| {
+                event.kind == "authorization.lease_transition"
+                    && event.actor.as_deref() == Some("conversation_runtime")
+                    && event.status.as_deref() == Some("consumed")
+                    && event.payload == transition
+            })
+            .count();
+        if assessed != 1 || consumed != 1 {
+            return Err("original read_ref target producer events unavailable".into());
+        }
         Ok(())
     }
-    pub(crate) fn new_single_commit_control(&self) -> Arc<crate::conversation::MemberCommitControl> {
+    pub(crate) fn new_single_commit_control(
+        &self,
+    ) -> Arc<crate::conversation::MemberCommitControl> {
         let control = self.cancellation.member_commit_control();
         self.control_requested.register(&control);
         control
@@ -879,30 +1386,49 @@ impl SharedPolicyOwner {
         additional_streams: &[String],
         append: impl FnOnce(&OriginalSingleCheckedInputs<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
-        let session = request.session_id.as_deref().ok_or("original Session missing")?;
-        let auth = request.authorization.as_ref().ok_or("original authorization missing")?;
+        let session = request
+            .session_id
+            .as_deref()
+            .ok_or("original Session missing")?;
+        let auth = request
+            .authorization
+            .as_ref()
+            .ok_or("original authorization missing")?;
         // `events` are the immutable values returned by this producer's
         // successful appends, captured inside the same call. Do not read those
         // writes back from storage on the same-owner checked path.
-        let producer_store = self.assessment.runtime_event_store.as_ref()
+        let producer_store = self
+            .assessment
+            .runtime_event_store
+            .as_ref()
             .ok_or("original single-call producer store missing")?;
         if !Arc::ptr_eq(producer_store, services.event_store()) {
             return Err("original single-call store owner mismatch".into());
         }
-        if session != self.identity.session_id || request.tool_name == "agent_action_batch"
+        if session != self.identity.session_id
+            || request.tool_name == "agent_action_batch"
             || request.execution_decision.as_ref() != Some(original_decision)
             || self.cancellation.is_cancelled()
-            || self.control_requested.load(std::sync::atomic::Ordering::Acquire) {
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Err("original single-call owner is not live".into());
         }
-        let claim = self.original_session_claim.as_deref().ok_or("original Session claim missing")?;
+        let claim = self
+            .original_session_claim
+            .as_deref()
+            .ok_or("original Session claim missing")?;
         let turn = harness_contract::turn::TurnId::from_string(claim.turn_id());
         let mut streams = additional_streams.to_vec();
         streams.push(ticket.graph_id.clone());
         streams.push(format!("session:{session}"));
         streams.extend(events.iter().map(|event| event.stream_id.clone()));
-        streams.sort(); streams.dedup();
-        if events.is_empty() || streams.iter().any(String::is_empty) { return Err("original single-call sources missing".into()); }
+        streams.sort();
+        streams.dedup();
+        if events.is_empty() || streams.iter().any(String::is_empty) {
+            return Err("original single-call sources missing".into());
+        }
         services.with_original_session_policy(session, &self.identity.permission_policy.execution_policy_control(), |policy| {
             if policy.revision != request.policy_revision || auth.policy_revision != policy.revision
                 || policy.sandbox_posture != request.sandbox_posture || self.cancellation.is_cancelled()
@@ -1009,17 +1535,24 @@ impl SharedPolicyOwner {
         })
     }
 
-    pub(crate) fn session_id(&self) -> &str { &self.identity.session_id }
+    pub(crate) fn session_id(&self) -> &str {
+        &self.identity.session_id
+    }
     pub(crate) fn policy_revision(&self) -> u64 {
-        self.identity.permission_policy.execution_policy_control().revision()
+        self.identity
+            .permission_policy
+            .execution_policy_control()
+            .revision()
     }
     pub(crate) fn owns_turn(&self, binding: &crate::step_snapshot::StepCallBinding) -> bool {
-        self.identity.execution.as_ref().is_some_and(|execution|
+        self.identity.execution.as_ref().is_some_and(|execution| {
             execution.session_id == binding.snapshot.identity.session_id
-                && execution.turn_id == binding.snapshot.identity.turn_id)
+                && execution.turn_id == binding.snapshot.identity.turn_id
+        })
     }
     pub(crate) fn take_control_requested(&self) -> bool {
-        self.control_requested.swap(false, std::sync::atomic::Ordering::AcqRel)
+        self.control_requested
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
     /// Prepare exact member input and hook context without negotiating or
     /// consuming a lease/approval. This value alone grants no execution right.
@@ -1035,18 +1568,31 @@ impl SharedPolicyOwner {
         reservation: &crate::runtime_event_store::OriginalMemberReservation,
         effect_fence: &Arc<crate::runtime_event_store::OriginalMemberEffectFence>,
     ) -> Result<PreparedOriginalBatchPolicyInput, RuntimeError> {
-        if self.cancellation.is_cancelled() || self.control_requested.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(RuntimeError::new("original member owner cancelled before preparation"));
+        if self.cancellation.is_cancelled()
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RuntimeError::new(
+                "original member owner cancelled before preparation",
+            ));
         }
-        let claim = self.original_session_claim.clone()
+        let claim = self
+            .original_session_claim
+            .clone()
             .ok_or_else(|| RuntimeError::new("original member Session claim unavailable"))?;
         if claim.session_id() != self.identity.session_id {
             return Err(RuntimeError::new("original member Session claim mismatch"));
         }
         let original_turn = harness_contract::turn::TurnId::from_string(claim.turn_id());
-        let fence = self.session_execution_fence.as_ref()
+        let fence = self
+            .session_execution_fence
+            .as_ref()
             .ok_or_else(|| RuntimeError::new("original member Session fence unavailable"))?;
-        fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(RuntimeError::new)?;
+        fence
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await
+            .map_err(RuntimeError::new)?;
         let prep_binding = binding.clone();
         let prep_pinned = pinned.clone();
         let prep_session = self.identity.session_id.clone();
@@ -1055,31 +1601,81 @@ impl SharedPolicyOwner {
         let prep_parent = parent.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             crate::step_snapshot::prepare_agent_batch_member(
-                &prep_binding, prep_pinned, &prep_session, &prep_invocation, &prep_input,
-                &prep_parent, attempt, index, chrono::Utc::now().timestamp_millis(),
-            ).map(Box::new)
-        }).await.map_err(|error| RuntimeError::new(error.to_string()))??;
-        if self.cancellation.is_cancelled() || self.control_requested.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(RuntimeError::new("original member owner cancelled before hook"));
+                &prep_binding,
+                prep_pinned,
+                &prep_session,
+                &prep_invocation,
+                &prep_input,
+                &prep_parent,
+                attempt,
+                index,
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .map(Box::new)
+        })
+        .await
+        .map_err(|error| RuntimeError::new(error.to_string()))??;
+        if self.cancellation.is_cancelled()
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RuntimeError::new(
+                "original member owner cancelled before hook",
+            ));
         }
-        fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(RuntimeError::new)?;
-        if self.cancellation.is_cancelled() || self.control_requested.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(RuntimeError::new("original member owner cancelled before hook"));
+        fence
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await
+            .map_err(RuntimeError::new)?;
+        if self.cancellation.is_cancelled()
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RuntimeError::new(
+                "original member owner cancelled before hook",
+            ));
         }
-        let input = serde_json::to_string(&prepared.input).map_err(|e| RuntimeError::new(e.to_string()))?;
-        let store = self.assessment.runtime_event_store.as_ref()
+        let input =
+            serde_json::to_string(&prepared.input).map_err(|e| RuntimeError::new(e.to_string()))?;
+        let store = self
+            .assessment
+            .runtime_event_store
+            .as_ref()
             .ok_or_else(|| RuntimeError::new("original member store unavailable"))?;
-        store.claim_original_member_hook(effect_fence, reservation).map_err(|error| RuntimeError::new(error.to_string()))?;
+        store
+            .claim_original_member_hook(effect_fence, reservation)
+            .map_err(|error| RuntimeError::new(error.to_string()))?;
         let hook = {
-            let mut reporter = self.hook_progress_reporter.lock().unwrap_or_else(|e| e.into_inner());
-            self.hook_runner.run_pre_tool_use_with_context(&prepared.tool, &input,
-                Some(&self.hook_abort_signal), reporter.as_mut().map(|r| r.as_mut() as &mut dyn crate::HookProgressReporter))
+            let mut reporter = self
+                .hook_progress_reporter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.hook_runner.run_pre_tool_use_with_context(
+                &prepared.tool,
+                &input,
+                Some(&self.hook_abort_signal),
+                reporter
+                    .as_mut()
+                    .map(|r| r.as_mut() as &mut dyn crate::HookProgressReporter),
+            )
         };
-        let effective = hook.updated_input().map_or_else(|| input.clone(), ToOwned::to_owned);
-        let mut context = PermissionContext::new(hook.permission_override(), hook.permission_reason().map(ToOwned::to_owned));
+        let effective = hook
+            .updated_input()
+            .map_or_else(|| input.clone(), ToOwned::to_owned);
+        let mut context = PermissionContext::new(
+            hook.permission_override(),
+            hook.permission_reason().map(ToOwned::to_owned),
+        );
         if hook.is_cancelled() || hook.is_failed() || hook.is_denied() {
-            context = PermissionContext::new(Some(crate::permissions::PermissionOverride::Deny),
-                Some(format!("PreToolUse hook denied batch member {}", prepared.index)));
+            context = PermissionContext::new(
+                Some(crate::permissions::PermissionOverride::Deny),
+                Some(format!(
+                    "PreToolUse hook denied batch member {}",
+                    prepared.index
+                )),
+            );
         }
         let prep_binding = binding.clone();
         let prep_session = self.identity.session_id.clone();
@@ -1089,133 +1685,247 @@ impl SharedPolicyOwner {
         let hook_effective = effective;
         let prep_effective = hook_effective.clone();
         let (original_prepared, prepared, effective) = tokio::task::spawn_blocking(move || {
-            let (original, after_hook) = crate::step_snapshot::prepare_effective_agent_batch_member(
-                &prep_binding, pinned, &prep_session, &prep_invocation, &prep_input,
-                &prep_parent, attempt, index, chrono::Utc::now().timestamp_millis(), &prep_effective)?;
-            if original != *prepared { return Err(RuntimeError::new("original member changed while hook ran")); }
-            let effective = serde_json::to_string(&after_hook.input).map_err(|e| RuntimeError::new(e.to_string()))?;
+            let (original, after_hook) =
+                crate::step_snapshot::prepare_effective_agent_batch_member(
+                    &prep_binding,
+                    pinned,
+                    &prep_session,
+                    &prep_invocation,
+                    &prep_input,
+                    &prep_parent,
+                    attempt,
+                    index,
+                    chrono::Utc::now().timestamp_millis(),
+                    &prep_effective,
+                )?;
+            if original != *prepared {
+                return Err(RuntimeError::new("original member changed while hook ran"));
+            }
+            let effective = serde_json::to_string(&after_hook.input)
+                .map_err(|e| RuntimeError::new(e.to_string()))?;
             Ok::<_, RuntimeError>((Box::new(original), Box::new(after_hook), effective))
-        }).await.map_err(|error| RuntimeError::new(error.to_string()))??;
-        fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(RuntimeError::new)?;
-        if self.cancellation.is_cancelled() || self.control_requested.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(RuntimeError::new("original member owner cancelled during preparation"));
+        })
+        .await
+        .map_err(|error| RuntimeError::new(error.to_string()))??;
+        fence
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await
+            .map_err(RuntimeError::new)?;
+        if self.cancellation.is_cancelled()
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RuntimeError::new(
+                "original member owner cancelled during preparation",
+            ));
         }
-        Ok(PreparedOriginalBatchPolicyInput { claim, original_turn, fence: fence.clone(), original_prepared, prepared, hook_effective, effective, context })
+        Ok(PreparedOriginalBatchPolicyInput {
+            claim,
+            original_turn,
+            fence: fence.clone(),
+            original_prepared,
+            prepared,
+            hook_effective,
+            effective,
+            context,
+        })
     }
 
     /// Borrow this actual Process member's original Step and pinned host.
     /// The member owner has already authenticated the AgentTask ticket and
     /// holds its in-flight reservation; callers cannot substitute a lease.
     pub(crate) async fn prepare_original_process_batch_policy_input(
-        &self, member: &crate::agent_in_process_worker::OriginalProcessPreparedMember,
+        &self,
+        member: &crate::agent_in_process_worker::OriginalProcessPreparedMember,
     ) -> Result<PreparedOriginalBatchPolicyInput, RuntimeError> {
         if !member.uses_original_policy_owner(self) || !member.original_reservation_matches() {
-            return Err(RuntimeError::new("original Process policy owner or reservation changed"));
+            return Err(RuntimeError::new(
+                "original Process policy owner or reservation changed",
+            ));
         }
         let original = member.original_request();
-        let invocation = original.compiled_invocation.as_ref().ok_or_else(|| RuntimeError::new("original Process invocation missing"))?;
-        let parent = original.parent_execution.as_ref().ok_or_else(|| RuntimeError::new("original Process parent missing"))?;
-        let reservation = member.original_reservation().ok_or_else(|| RuntimeError::new("original Process reservation unavailable"))?;
-        let effect_fence = member.original_effect_fence().ok_or_else(|| RuntimeError::new("original Process effect fence unavailable"))?;
-        self.prepare_original_batch_policy_input(member.step(), invocation, &original.input,
-            parent, member.packet().attempt, member.index(), Some(member.original_pinned_host().clone()), reservation, effect_fence).await
+        let invocation = original
+            .compiled_invocation
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original Process invocation missing"))?;
+        let parent = original
+            .parent_execution
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original Process parent missing"))?;
+        let reservation = member
+            .original_reservation()
+            .ok_or_else(|| RuntimeError::new("original Process reservation unavailable"))?;
+        let effect_fence = member
+            .original_effect_fence()
+            .ok_or_else(|| RuntimeError::new("original Process effect fence unavailable"))?;
+        self.prepare_original_batch_policy_input(
+            member.step(),
+            invocation,
+            &original.input,
+            parent,
+            member.packet().attempt,
+            member.index(),
+            Some(member.original_pinned_host().clone()),
+            reservation,
+            effect_fence,
+        )
+        .await
     }
 
     /// Original Host producer: validate the started ticket and exact outer
     /// call, then capture the member hook result without consuming authority.
     pub(crate) async fn prepare_original_host_member(
-        self: &Arc<Self>, ticket: crate::execution_core::graph::NodeExecutionTicket,
-        original: Arc<crate::RuntimeToolExecutionRequest>, index: usize,
+        self: &Arc<Self>,
+        ticket: crate::execution_core::graph::NodeExecutionTicket,
+        original: Arc<crate::RuntimeToolExecutionRequest>,
+        index: usize,
         reservation: Arc<crate::runtime_event_store::OriginalMemberReservation>,
         effect_fence: Arc<crate::runtime_event_store::OriginalMemberEffectFence>,
     ) -> Result<Arc<OriginalHostPreparedMember>, RuntimeError> {
-        let store = self.assessment.runtime_event_store.as_ref()
-            .ok_or_else(|| {
-                RuntimeError::new("original Host member store unavailable")
-            })?;
+        let store = self
+            .assessment
+            .runtime_event_store
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original Host member store unavailable"))?;
         // The effect owner answers the identity question for the families
         // that install one. An absent owner is not a refusal: the Read
         // family installs no owner, and the durable preparation fence
         // carries the identity of the original call from its own durable
         // admission intent instead. An owner that is present must still
         // match this exact original call.
-        let fresh_effect = original.tool_progress.original_fresh_effect().map_err(|error| {
-            RuntimeError::new(error)
-        })?;
+        let fresh_effect = original
+            .tool_progress
+            .original_fresh_effect()
+            .map_err(|error| RuntimeError::new(error))?;
         if !original_host_effect_owner_matches(fresh_effect.as_ref(), store, &original) {
-            return Err(RuntimeError::new("original Host fresh effect owner mismatch"));
+            return Err(RuntimeError::new(
+                "original Host fresh effect owner mismatch",
+            ));
         }
         let validation_store = Arc::clone(store);
         let validation_ticket = ticket.clone();
         tokio::task::spawn_blocking(move || {
             crate::execution_core::graph::validate_node_ticket_start(
-                &validation_store, &validation_ticket, None,
-            ).map(|_| ()).map_err(|error| RuntimeError::new(error.to_string()))
+                &validation_store,
+                &validation_ticket,
+                None,
+            )
+            .map(|_| ())
+            .map_err(|error| RuntimeError::new(error.to_string()))
         })
         .await
         .map_err(|error| RuntimeError::new(error.to_string()))??;
-        let member_index = u64::try_from(index).map_err(|_| {
-            RuntimeError::new("original Host member index overflow")
-        })?;
+        let member_index = u64::try_from(index)
+            .map_err(|_| RuntimeError::new("original Host member index overflow"))?;
         if !reservation.matches_original(store, &original.idempotency_key, member_index, &ticket) {
-            return Err(RuntimeError::new("original Host member reservation mismatch"));
+            return Err(RuntimeError::new(
+                "original Host member reservation mismatch",
+            ));
         }
-        let binding = original.step_binding.as_ref().ok_or_else(|| {
-            RuntimeError::new("original Host Step missing")
-        })?;
-        let invocation = original.compiled_invocation.as_ref().ok_or_else(|| {
-            RuntimeError::new("original Host invocation missing")
-        })?;
-        let parent = original.parent_execution.as_ref().ok_or_else(|| {
-            RuntimeError::new("original Host parent missing")
-        })?;
-        let attempt = original.parent_execution_attempt.ok_or_else(|| {
-            RuntimeError::new("original Host attempt missing")
-        })?;
-        let (calls, _) = crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
-            self.assessment.artifact_store.as_ref().and_then(|store| {
-                crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+        let binding = original
+            .step_binding
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original Host Step missing"))?;
+        let invocation = original
+            .compiled_invocation
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original Host invocation missing"))?;
+        let parent = original
+            .parent_execution
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("original Host parent missing"))?;
+        let attempt = original
+            .parent_execution_attempt
+            .ok_or_else(|| RuntimeError::new("original Host attempt missing"))?;
+        let (calls, _) =
+            crate::host::decode_tool_batch_with_refs(&ticket.payload_ref, &|sha, bytes| {
+                self.assessment.artifact_store.as_ref().and_then(|store| {
+                    crate::host::resolve_tool_batch_body_compact(store, sha, bytes)
+                })
             })
-        })
-        .map_err(|e| RuntimeError::new(e.to_string()))?;
+            .map_err(|e| RuntimeError::new(e.to_string()))?;
         let mut matching = calls.iter().filter(|call| call.id == original.tool_use_id);
-        let call = matching.next().ok_or_else(|| {
-            RuntimeError::new("original Host ticket call missing")
-        })?;
-        let original_json = harness_contract::step::parse_strict_json(&original.input).map_err(|e| {
-            RuntimeError::new(e.to_string())
-        })?;
-        let model_json = harness_contract::step::parse_strict_json(&call.input).map_err(|e| {
-            RuntimeError::new(e.to_string())
-        })?;
-        let input_owned = model_json == original_json || original.tool_progress.original_governed_hook()
-            .map_err(|error| {
-                RuntimeError::new(error)
-            })?.is_some_and(|hook| hook.matches(&ticket, &original, &model_json));
-        if matching.next().is_some() || call.name != original.tool_name || call.binding.as_ref() != Some(binding)
+        let call = matching
+            .next()
+            .ok_or_else(|| RuntimeError::new("original Host ticket call missing"))?;
+        let original_json = harness_contract::step::parse_strict_json(&original.input)
+            .map_err(|e| RuntimeError::new(e.to_string()))?;
+        let model_json = harness_contract::step::parse_strict_json(&call.input)
+            .map_err(|e| RuntimeError::new(e.to_string()))?;
+        let input_owned = model_json == original_json
+            || original
+                .tool_progress
+                .original_governed_hook()
+                .map_err(|error| RuntimeError::new(error))?
+                .is_some_and(|hook| hook.matches(&ticket, &original, &model_json));
+        if matching.next().is_some()
+            || call.name != original.tool_name
+            || call.binding.as_ref() != Some(binding)
             || !input_owned
-            || original.tool_name != "agent_action_batch" || original.idempotency_key != binding.effect_idempotency_key()
-            || original.tool_use_id != binding.origin.call_id || !self.owns_turn(binding)
-            || parent.execution_id != ticket.graph_id || parent.node_id != ticket.node_id || attempt != ticket.attempt
+            || original.tool_name != "agent_action_batch"
+            || original.idempotency_key != binding.effect_idempotency_key()
+            || original.tool_use_id != binding.origin.call_id
+            || !self.owns_turn(binding)
+            || parent.execution_id != ticket.graph_id
+            || parent.node_id != ticket.node_id
+            || attempt != ticket.attempt
             || original.session_id.as_deref() != Some(self.session_id())
-            || original.policy_revision == 0 || self.policy_revision() != original.policy_revision {
+            || original.policy_revision == 0
+            || self.policy_revision() != original.policy_revision
+        {
             return Err(RuntimeError::new("original Host member source mismatch"));
         }
-        let candidate = self.prepare_original_batch_policy_input(binding, invocation, &original.input, parent, attempt, index, self.tool_lease.clone(), &reservation, &effect_fence).await.map_err(|error| {
-            error
-        })?;
-        candidate.fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(|error| {
-            RuntimeError::new(error)
-        })?;
+        let candidate = self
+            .prepare_original_batch_policy_input(
+                binding,
+                invocation,
+                &original.input,
+                parent,
+                attempt,
+                index,
+                self.tool_lease.clone(),
+                &reservation,
+                &effect_fence,
+            )
+            .await
+            .map_err(|error| error)?;
+        candidate
+            .fence
+            .verify(crate::SessionExecutionFencePhase::ToolExecution)
+            .await
+            .map_err(|error| RuntimeError::new(error))?;
         if !original_host_effect_owner_matches(fresh_effect.as_ref(), store, &original)
-            || !reservation.matches_original(store, &original.idempotency_key, member_index, &ticket)
-            || self.policy_revision() != original.policy_revision || candidate.claim.session_id() != self.session_id() {
-            return Err(RuntimeError::new("original Host member owner changed during preparation"));
+            || !reservation.matches_original(
+                store,
+                &original.idempotency_key,
+                member_index,
+                &ticket,
+            )
+            || self.policy_revision() != original.policy_revision
+            || candidate.claim.session_id() != self.session_id()
+        {
+            return Err(RuntimeError::new(
+                "original Host member owner changed during preparation",
+            ));
         }
-        Ok(Arc::new(OriginalHostPreparedMember { owner: Arc::clone(self), store: Arc::clone(store), reservation, fresh_effect, ticket,
-            original: Arc::clone(&original), step: binding.clone(), original_prepared: candidate.original_prepared,
-            prepared: candidate.prepared, hook_effective: candidate.hook_effective, effective: candidate.effective,
-            context: candidate.context, timeout_secs: 60, claim: candidate.claim, fence: candidate.fence.clone() }))
+        Ok(Arc::new(OriginalHostPreparedMember {
+            owner: Arc::clone(self),
+            store: Arc::clone(store),
+            reservation,
+            fresh_effect,
+            ticket,
+            original: Arc::clone(&original),
+            step: binding.clone(),
+            original_prepared: candidate.original_prepared,
+            prepared: candidate.prepared,
+            hook_effective: candidate.hook_effective,
+            effective: candidate.effective,
+            context: candidate.context,
+            timeout_secs: 60,
+            claim: candidate.claim,
+            fence: candidate.fence.clone(),
+        }))
     }
 
     async fn negotiate_tool_authorization_inner(
@@ -1235,11 +1945,19 @@ impl SharedPolicyOwner {
         let retirement_control = retirement_control_tool(&descriptor.tool_id);
         if !retirement_control
             && (self.cancellation.is_cancelled()
-                || self.control_requested.load(std::sync::atomic::Ordering::Acquire))
+                || self
+                    .control_requested
+                    .load(std::sync::atomic::Ordering::Acquire))
         {
-            return Err(RuntimeError::new("original policy owner cancelled or control requested"));
+            return Err(RuntimeError::new(
+                "original policy owner cancelled or control requested",
+            ));
         }
-        let execution_policy = self.identity.permission_policy.execution_policy_control().snapshot();
+        let execution_policy = self
+            .identity
+            .permission_policy
+            .execution_policy_control()
+            .snapshot();
         let initial = self.assess_tool_authorization_at(
             descriptor,
             input,
@@ -1259,8 +1977,16 @@ impl SharedPolicyOwner {
         };
         if assessment.path != harness_contract::policy::AuthorizationPath::HumanApproval {
             let assessment = self.govern_capability_gap(assessment);
-            let assessment_event = self.assessment.record_capability_assessment_for_call(&assessment, binding, Some(&permission_context));
-            if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+            let assessment_event = self.assessment.record_capability_assessment_for_call(
+                &assessment,
+                binding,
+                Some(&permission_context),
+            );
+            if binding.is_some() && assessment_event.is_none() {
+                return Err(RuntimeError::new(
+                    "bound capability assessment append failed",
+                ));
+            }
             return Ok(ToolAuthorizationDecision::Gap {
                 assessment,
                 effective,
@@ -1279,8 +2005,16 @@ impl SharedPolicyOwner {
         );
         let Some(coordinator) = &self.approval_coordinator else {
             let assessment = self.govern_capability_gap(assessment);
-            let assessment_event = self.assessment.record_capability_assessment_for_call(&assessment, binding, Some(&request.context));
-            if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+            let assessment_event = self.assessment.record_capability_assessment_for_call(
+                &assessment,
+                binding,
+                Some(&request.context),
+            );
+            if binding.is_some() && assessment_event.is_none() {
+                return Err(RuntimeError::new(
+                    "bound capability assessment append failed",
+                ));
+            }
             return Ok(ToolAuthorizationDecision::Gap {
                 assessment,
                 effective,
@@ -1297,7 +2031,8 @@ impl SharedPolicyOwner {
                     harness_contract::policy::ApprovalSourceKind::Session
                 },
                 session_id: Some(self.identity.session_id.as_str().to_string()),
-                agent_id: (self.identity.agent_id != "primary").then(|| self.identity.agent_id.clone()),
+                agent_id: (self.identity.agent_id != "primary")
+                    .then(|| self.identity.agent_id.clone()),
                 team_id: self.memory_team_id.clone(),
                 mission_id: None,
                 resource_ref: Some(self.checkpoint_workspace_id.clone()),
@@ -1361,7 +2096,11 @@ impl SharedPolicyOwner {
                     Duration::from_secs(timeout_secs.max(1)),
                 )
                 .await;
-            emit_approval_resolution_event(self.assessment.cowd_bus(), coordinator.queue(), &approval_result);
+            emit_approval_resolution_event(
+                self.assessment.cowd_bus(),
+                coordinator.queue(),
+                &approval_result,
+            );
             match approval_result {
                 Ok(crate::ApprovalResolution::Approved { grant, .. }) => grant,
                 Ok(crate::ApprovalResolution::Denied {
@@ -1373,8 +2112,16 @@ impl SharedPolicyOwner {
                     approval_id,
                 }) => {
                     let denied = denied_capability_assessment(assessment, &reason, &approval_id);
-                    let assessment_event = self.assessment.record_capability_assessment_for_call(&denied, binding, Some(&request.context));
-                    if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+                    let assessment_event = self.assessment.record_capability_assessment_for_call(
+                        &denied,
+                        binding,
+                        Some(&request.context),
+                    );
+                    if binding.is_some() && assessment_event.is_none() {
+                        return Err(RuntimeError::new(
+                            "bound capability assessment append failed",
+                        ));
+                    }
                     return Ok(ToolAuthorizationDecision::Gap {
                         assessment: denied,
                         effective,
@@ -1387,8 +2134,16 @@ impl SharedPolicyOwner {
                 }) => {
                     self.control_requested.signal();
                     let denied = denied_capability_assessment(assessment, &reason, &approval_id);
-                    let assessment_event = self.assessment.record_capability_assessment_for_call(&denied, binding, Some(&request.context));
-                    if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+                    let assessment_event = self.assessment.record_capability_assessment_for_call(
+                        &denied,
+                        binding,
+                        Some(&request.context),
+                    );
+                    if binding.is_some() && assessment_event.is_none() {
+                        return Err(RuntimeError::new(
+                            "bound capability assessment append failed",
+                        ));
+                    }
                     return Ok(ToolAuthorizationDecision::Gap {
                         assessment: denied,
                         effective,
@@ -1401,8 +2156,16 @@ impl SharedPolicyOwner {
                         &error,
                         &format!("tool-approval:{idempotency_key}"),
                     );
-                    let assessment_event = self.assessment.record_capability_assessment_for_call(&denied, binding, Some(&request.context));
-                    if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+                    let assessment_event = self.assessment.record_capability_assessment_for_call(
+                        &denied,
+                        binding,
+                        Some(&request.context),
+                    );
+                    if binding.is_some() && assessment_event.is_none() {
+                        return Err(RuntimeError::new(
+                            "bound capability assessment append failed",
+                        ));
+                    }
                     return Ok(ToolAuthorizationDecision::Gap {
                         assessment: denied,
                         effective,
@@ -1412,33 +2175,62 @@ impl SharedPolicyOwner {
             }
         };
 
-        if self.cancellation.is_cancelled() || self.control_requested.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(RuntimeError::new("original policy owner changed during approval"));
+        if self.cancellation.is_cancelled()
+            || self
+                .control_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(RuntimeError::new(
+                "original policy owner changed during approval",
+            ));
         }
-        let current_revision = self.identity.permission_policy.execution_policy_control().revision();
+        let current_revision = self
+            .identity
+            .permission_policy
+            .execution_policy_control()
+            .revision();
         if current_revision != execution_policy.revision {
             let denied = denied_capability_assessment(
                 assessment,
                 "session policy changed while approval was pending; replan the effect",
                 &approved_grant.grant_id,
             );
-            let assessment_event = self.assessment.record_capability_assessment_for_call(&denied, binding, Some(&request.context));
-            if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+            let assessment_event = self.assessment.record_capability_assessment_for_call(
+                &denied,
+                binding,
+                Some(&request.context),
+            );
+            if binding.is_some() && assessment_event.is_none() {
+                return Err(RuntimeError::new(
+                    "bound capability assessment append failed",
+                ));
+            }
             return Ok(ToolAuthorizationDecision::Gap {
                 assessment: denied,
                 effective,
                 assessment_event,
             });
         }
-        let bound_policy = self.identity.permission_policy.bound_to_snapshot(&execution_policy);
+        let bound_policy = self
+            .identity
+            .permission_policy
+            .bound_to_snapshot(&execution_policy);
         let approved = self.assessment.authorization_negotiator.approve_effective(
             &bound_policy,
             &request,
             &effective,
             &approved_grant,
         );
-        let assessment_event = self.assessment.record_capability_assessment_for_call(&approved, binding, Some(&request.context));
-        if binding.is_some() && assessment_event.is_none() { return Err(RuntimeError::new("bound capability assessment append failed")); }
+        let assessment_event = self.assessment.record_capability_assessment_for_call(
+            &approved,
+            binding,
+            Some(&request.context),
+        );
+        if binding.is_some() && assessment_event.is_none() {
+            return Err(RuntimeError::new(
+                "bound capability assessment append failed",
+            ));
+        }
         let Some(lease) = approved.lease.clone() else {
             return Ok(ToolAuthorizationDecision::Gap {
                 assessment: approved,
@@ -1450,7 +2242,8 @@ impl SharedPolicyOwner {
             .authorize(&effective, &approved, idempotency_key, lease, timeout_secs)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
         if approved_grant.scope == harness_contract::policy::ApprovalGrantScope::Once {
-            let event = coordinator.queue()
+            let event = coordinator
+                .queue()
                 .consume_once_grant_exclusive(&approved_grant.grant_id)
                 .map_err(RuntimeError::new)?;
             capture_member_event(event);
@@ -1475,15 +2268,25 @@ impl SharedPolicyOwner {
             permission_context,
             execution_policy,
         );
-        let bound_policy = self.identity.permission_policy.bound_to_snapshot(execution_policy);
+        let bound_policy = self
+            .identity
+            .permission_policy
+            .bound_to_snapshot(execution_policy);
         let evaluated = self
-            .assessment.authorization_negotiator
+            .assessment
+            .authorization_negotiator
             .assess_effective(&bound_policy, &request);
         let assessment = evaluated.assessment;
         if let Some(lease) = assessment.lease.clone() {
-            let event = self.assessment.record_capability_assessment_for_call(&assessment, binding, Some(&request.context));
+            let event = self.assessment.record_capability_assessment_for_call(
+                &assessment,
+                binding,
+                Some(&request.context),
+            );
             if binding.is_some() && event.is_none() {
-                return Err(RuntimeError::new("bound capability assessment append failed"));
+                return Err(RuntimeError::new(
+                    "bound capability assessment append failed",
+                ));
             }
             return crate::ToolPolicy
                 .authorize(
@@ -1515,8 +2318,7 @@ impl SharedPolicyOwner {
         else {
             return assessment;
         };
-        let Some(context) = self.identity.execution.clone()
-        else {
+        let Some(context) = self.identity.execution.clone() else {
             close_controlled_recovery_gap(
                 &mut assessment,
                 "controlled recovery requires an exact durable turn identity",
@@ -1526,7 +2328,8 @@ impl SharedPolicyOwner {
         };
         let recovery_scope = format!("turn:{}", context.turn_id);
         if !self
-            .assessment.authorization_negotiator
+            .assessment
+            .authorization_negotiator
             .claim_controlled_recovery(&assessment, &recovery_scope)
         {
             close_controlled_recovery_gap(
@@ -1545,7 +2348,8 @@ impl SharedPolicyOwner {
             capability: assessment.capability.clone(),
         };
         let persist_result = self
-            .assessment.runtime_event_store
+            .assessment
+            .runtime_event_store
             .as_ref()
             .ok_or_else(|| {
                 "controlled recovery requires the durable Runtime event store".to_string()
@@ -1554,7 +2358,8 @@ impl SharedPolicyOwner {
                 crate::authorization_negotiator::persist_controlled_recovery_claim(store, &claim)
             });
         if let Err(error) = persist_result {
-            self.assessment.authorization_negotiator
+            self.assessment
+                .authorization_negotiator
                 .rollback_unpersisted_controlled_recovery_claim(&fingerprint);
             close_controlled_recovery_gap(
                 &mut assessment,
@@ -1717,18 +2522,30 @@ where
         let session = Arc::new(RwLock::new(session));
         let mut runtime_control_policy = feature_config.runtime_control().policy.clone();
         apply_runtime_budget_to_control_policy(&mut runtime_control_policy, &initial_budget_plan);
+        let intent_profile = crate::context_tool_exposure::IntentProfile::new(
+            session_id.clone(),
+            format!("{:?}", ContextProfile::MainTurn),
+            contract_permission_mode(permission_policy.active_mode()),
+            "standard".into(),
+            "evidence-default-v1".into(),
+            "exposure-default-v1".into(),
+            "parallel-default-v1".into(),
+            crate::context_tool_exposure::SERIAL_READ_ONLY_MINIMAL.into(),
+        ).expect("runtime default intent profile is valid");
         Self {
             session_id: session_id.clone(),
             session,
-            session_input_stream: crate::session_input::SessionInputStream::new(session_id),
+            session_input_stream: crate::session_input::SessionInputStream::new(session_id.clone()),
             original_session_claim: None,
             original_policy_input: None,
-            original_policy_control_requested: Arc::new(crate::conversation::OriginalTurnInputControl::default()),
+            original_policy_control_requested: Arc::new(
+                crate::conversation::OriginalTurnInputControl::default(),
+            ),
             original_policy_control_parent_owned: false,
             consumed_session_inputs: std::sync::Mutex::new(Vec::new()),
             api_client,
             tool_executor,
-            permission_policy,
+            permission_policy: permission_policy.clone(),
             permission_fingerprint,
             system_prompt,
             usage_tracker,
@@ -1839,6 +2656,8 @@ where
             turn_tool_observations: std::sync::Mutex::new(Vec::new()),
             turn_governed_tool_plans: std::sync::Mutex::new(Vec::new()),
             active_turn_strategy: std::sync::Mutex::new(None),
+            intent_profile,
+            provider_fallback_active: AtomicBool::new(false),
             tool_exposure_state: std::sync::Mutex::new(None),
             turn_tool_exposure_metrics: std::sync::Mutex::new(TurnProviderState::default()),
             active_skill_tool_refs: std::sync::Mutex::new(BTreeSet::new()),
@@ -2037,7 +2856,7 @@ where
     pub(crate) fn set_in_place_evaluation_provider_token_lease(
         &mut self,
         lease: Arc<EvaluationProviderTokenLease>,
-    )  {
+    ) {
         self.evaluation_provider_token_lease = Some(lease);
     }
 
@@ -2102,7 +2921,10 @@ where
         self
     }
 
-    pub(crate) fn set_in_place_tool_execution_plane(&mut self, plane: Arc<crate::ToolExecutionPlane>)  {
+    pub(crate) fn set_in_place_tool_execution_plane(
+        &mut self,
+        plane: Arc<crate::ToolExecutionPlane>,
+    ) {
         self.tool_execution_plane = plane;
     }
 
@@ -2227,7 +3049,7 @@ where
     pub(crate) fn set_in_place_session_journal_port(
         &mut self,
         port: Arc<dyn crate::SessionRuntimeJournalPort>,
-    )  {
+    ) {
         self.session_journal_port = Some(port);
         self.refresh_provider_wire_evidence_writer();
     }
@@ -2256,7 +3078,7 @@ where
         self
     }
 
-    pub(crate) fn set_in_place_artifact_store(&mut self, store: Arc<crate::ArtifactStore>)  {
+    pub(crate) fn set_in_place_artifact_store(&mut self, store: Arc<crate::ArtifactStore>) {
         self.artifact_store = Some(store);
         self.refresh_provider_wire_evidence_writer();
     }
@@ -2284,7 +3106,7 @@ where
         self
     }
 
-    pub(crate) fn set_in_place_runtime_event_store(&mut self, store: Arc<RuntimeEventStore>)  {
+    pub(crate) fn set_in_place_runtime_event_store(&mut self, store: Arc<RuntimeEventStore>) {
         self.outcome_service = Some(Arc::new(crate::execution_core::OutcomeService::new(
             Arc::clone(&store),
         )));
@@ -2306,7 +3128,7 @@ where
         &mut self,
         service: Arc<crate::execution_core::OutcomeService>,
         projector: Arc<crate::OutcomeProjector>,
-    )  {
+    ) {
         self.outcome_service = Some(service);
         self.outcome_projector = Some(projector);
     }
@@ -2430,8 +3252,11 @@ where
         self
     }
 
-    pub(crate) fn set_in_place_cancellation_token(&mut self, token: CancellationToken)  {
-        self.hook_abort_signal = self.hook_abort_signal.clone().with_cancellation(token.clone());
+    pub(crate) fn set_in_place_cancellation_token(&mut self, token: CancellationToken) {
+        self.hook_abort_signal = self
+            .hook_abort_signal
+            .clone()
+            .with_cancellation(token.clone());
         self.cancellation_token = token;
     }
 
@@ -2470,34 +3295,62 @@ where
             .ok_or_else(|| "turn cancellation control is missing".to_string())
     }
 
-    pub(crate) fn set_original_session_claim(&mut self, claim: Option<Arc<crate::execution_core::services::OriginalSessionClaim>>) {
+    pub(crate) fn set_original_session_claim(
+        &mut self,
+        claim: Option<Arc<crate::execution_core::services::OriginalSessionClaim>>,
+    ) {
         self.original_session_claim = claim;
     }
 
-    pub(crate) fn original_policy_input_context(&mut self, turn_id: &str) -> (crate::session_input::SessionInputStream, Arc<crate::conversation::OriginalTurnInputControl>) {
+    pub(crate) fn original_policy_input_context(
+        &mut self,
+        turn_id: &str,
+    ) -> (
+        crate::session_input::SessionInputStream,
+        Arc<crate::conversation::OriginalTurnInputControl>,
+    ) {
         // A later ingress must not inherit a late control signal from a child
         // still holding the previous turn's original context.
         self.original_policy_input = None;
         self.original_policy_control_parent_owned = false;
-        self.original_policy_control_requested = Arc::new(crate::conversation::OriginalTurnInputControl::default());
-        self.session_input_stream.install_original_turn_control(TurnId::from_string(turn_id), &self.original_policy_control_requested);
-        (self.session_input_stream.clone(), Arc::clone(&self.original_policy_control_requested))
+        self.original_policy_control_requested =
+            Arc::new(crate::conversation::OriginalTurnInputControl::default());
+        self.session_input_stream.install_original_turn_control(
+            TurnId::from_string(turn_id),
+            &self.original_policy_control_requested,
+        );
+        (
+            self.session_input_stream.clone(),
+            Arc::clone(&self.original_policy_control_requested),
+        )
     }
-    pub(crate) fn install_original_policy_input_context(&mut self, input: crate::session_input::SessionInputStream, control: Arc<crate::conversation::OriginalTurnInputControl>) {
+    pub(crate) fn install_original_policy_input_context(
+        &mut self,
+        input: crate::session_input::SessionInputStream,
+        control: Arc<crate::conversation::OriginalTurnInputControl>,
+    ) {
         self.original_policy_input = Some(input);
         self.original_policy_control_requested = control;
         self.original_policy_control_parent_owned = true;
     }
-    pub(crate) fn original_policy_control_is_parent_owned(&self) -> bool { self.original_policy_control_parent_owned }
+    pub(crate) fn original_policy_control_is_parent_owned(&self) -> bool {
+        self.original_policy_control_parent_owned
+    }
 
-    pub(crate) fn original_turn_control(&self) -> Result<Arc<crate::execution_core::services::TurnCancellationControl>, String> {
-        self.turn_cancellation_control.clone().ok_or_else(|| "original Session turn control is missing".to_string())
+    pub(crate) fn original_turn_control(
+        &self,
+    ) -> Result<Arc<crate::execution_core::services::TurnCancellationControl>, String> {
+        self.turn_cancellation_control
+            .clone()
+            .ok_or_else(|| "original Session turn control is missing".to_string())
     }
 
     /// The turn-level token for callers that must inspect it after an await
     /// without holding the runtime lock.
     pub(crate) fn turn_cancellation_token(&self) -> Result<CancellationToken, String> {
-        self.turn_cancellation_control.as_ref().map(|control| control.token())
+        self.turn_cancellation_control
+            .as_ref()
+            .map(|control| control.token())
             .ok_or_else(|| "turn cancellation control is missing".to_string())
     }
 
@@ -2538,7 +3391,7 @@ where
         self
     }
 
-    pub(crate) fn set_in_place_cowd_event_bus(&mut self, bus: crate::cowd_event::CowdEventBus)  {
+    pub(crate) fn set_in_place_cowd_event_bus(&mut self, bus: crate::cowd_event::CowdEventBus) {
         self.cowd_bus = Some(Arc::new(bus.clone()));
     }
 
@@ -2708,7 +3561,7 @@ where
         self
     }
 
-    pub(crate) fn set_in_place_hook_abort_signal(&mut self, hook_abort_signal: HookAbortSignal)  {
+    pub(crate) fn set_in_place_hook_abort_signal(&mut self, hook_abort_signal: HookAbortSignal) {
         self.hook_abort_signal =
             hook_abort_signal.with_cancellation(self.cancellation_token.clone());
     }
@@ -2753,7 +3606,7 @@ where
     pub(crate) fn set_in_place_maintenance_supervisor(
         &mut self,
         supervisor: Arc<crate::execution_core::services::RuntimeMaintenanceSupervisor>,
-    )  {
+    ) {
         self.maintenance_supervisor = Some(supervisor);
     }
 
@@ -3042,7 +3895,11 @@ where
         execution_policy: &harness_contract::policy::SessionExecutionPolicy,
     ) -> crate::AuthorizationRequest {
         self.shared_policy_owner().identity.authorization_request(
-            descriptor, input, idempotency_key, permission_context, execution_policy,
+            descriptor,
+            input,
+            idempotency_key,
+            permission_context,
+            execution_policy,
         )
     }
 
@@ -3058,7 +3915,8 @@ where
         assessment: &harness_contract::policy::CapabilityAssessment,
         binding: Option<&serde_json::Value>,
     ) -> Option<BoundPolicyAssessment> {
-        self.shared_assessment_owner().record_capability_assessment_for_call(assessment, binding, None)
+        self.shared_assessment_owner()
+            .record_capability_assessment_for_call(assessment, binding, None)
     }
 
     fn shared_assessment_owner(&self) -> SharedAssessmentOwner {
@@ -3066,7 +3924,9 @@ where
     }
 
     pub(crate) fn shared_policy_owner(&self) -> SharedPolicyOwner {
-        let execution = self.cowd_bus().and_then(crate::CowdEventBus::current_execution_context);
+        let execution = self
+            .cowd_bus()
+            .and_then(crate::CowdEventBus::current_execution_context);
         SharedPolicyOwner {
             identity: SharedAuthorizationIdentity {
                 session_id: self.session_id().to_string(),
@@ -3075,7 +3935,8 @@ where
                 permission_policy: self.permission_policy.clone(),
             },
             assessment: SharedAssessmentOwner {
-                session_id: self.session_id().to_string(), execution,
+                session_id: self.session_id().to_string(),
+                execution,
                 cowd_bus: self.cowd_bus.clone(),
                 runtime_event_store: self.runtime_event_store.clone(),
                 artifact_store: self.artifact_store.clone(),
@@ -3083,11 +3944,16 @@ where
             },
             approval_coordinator: self.approval_coordinator.clone(),
             cancellation: self.cancellation_token(),
-            session_input_stream: self.original_policy_input.clone().unwrap_or_else(|| self.session_input_stream.clone()),
+            session_input_stream: self
+                .original_policy_input
+                .clone()
+                .unwrap_or_else(|| self.session_input_stream.clone()),
             control_requested: Arc::clone(&self.original_policy_control_requested),
             checkpoint_workspace_id: self.checkpoint_workspace_id.clone(),
             memory_team_id: self.memory_team_id.clone(),
-            activity: self.cowd_bus().and_then(crate::CowdEventBus::current_activity_binding),
+            activity: self
+                .cowd_bus()
+                .and_then(crate::CowdEventBus::current_activity_binding),
             session_execution_fence: self.session_execution_fence.clone(),
             original_session_claim: self.original_session_claim.clone(),
             tool_lease: self.tool_executor.pin_step_catalog(),
@@ -3098,13 +3964,23 @@ where
     }
 
     pub(super) fn assess_tool_authorization_at(
-        &self, descriptor: &harness_contract::tool::ToolEffectDescriptor, input: &str,
-        idempotency_key: String, permission_context: PermissionContext, timeout_secs: u64,
+        &self,
+        descriptor: &harness_contract::tool::ToolEffectDescriptor,
+        input: &str,
+        idempotency_key: String,
+        permission_context: PermissionContext,
+        timeout_secs: u64,
         execution_policy: &harness_contract::policy::SessionExecutionPolicy,
         binding: Option<&serde_json::Value>,
     ) -> Result<ToolAuthorizationDecision, RuntimeError> {
         self.shared_policy_owner().assess_tool_authorization_at(
-            descriptor, input, idempotency_key, permission_context, timeout_secs, execution_policy, binding,
+            descriptor,
+            input,
+            idempotency_key,
+            permission_context,
+            timeout_secs,
+            execution_policy,
+            binding,
         )
     }
 
@@ -3117,7 +3993,16 @@ where
         timeout_secs: u64,
         prompter: &crate::permissions::SharedPrompter,
     ) -> Result<ToolAuthorizationDecision, RuntimeError> {
-        self.negotiate_tool_authorization_inner(descriptor, input, idempotency_key, permission_context, timeout_secs, prompter, None).await
+        self.negotiate_tool_authorization_inner(
+            descriptor,
+            input,
+            idempotency_key,
+            permission_context,
+            timeout_secs,
+            prompter,
+            None,
+        )
+        .await
     }
 
     /// Prove that this exact original ticket/request uses the invocation
@@ -3128,41 +4013,68 @@ where
         ticket: &crate::execution_core::NodeExecutionTicket,
         request: &crate::RuntimeToolExecutionRequest,
     ) -> Result<PreparedCallEffect, RuntimeError> {
-        crate::execution_core::graph::executors::agent_tool::validate_original_call_request(ticket, request)
-            .map_err(|error| RuntimeError::new(error.to_string()))?;
+        crate::execution_core::graph::executors::agent_tool::validate_original_call_request(
+            ticket, request,
+        )
+        .map_err(|error| RuntimeError::new(error.to_string()))?;
         if request.step_binding.is_none() {
-            if request.tool_name == "agent_action_batch" || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS.contains(&request.tool_name.as_str()) {
+            if request.tool_name == "agent_action_batch"
+                || harness_contract::agent_action::AGENT_ACTION_TOOL_IDS
+                    .contains(&request.tool_name.as_str())
+            {
                 return Err(RuntimeError::new("original action Step binding missing"));
             }
-            let owner = request.tool_progress.original_governed_hook().map_err(RuntimeError::new)?
+            let owner = request
+                .tool_progress
+                .original_governed_hook()
+                .map_err(RuntimeError::new)?
                 .ok_or_else(|| RuntimeError::new("original unbound call owner missing"))?;
             let workspace_root = if let Some(lease) = owner.original_pinned_lease() {
-                owner.original_prepared_lease(ticket, request).map_err(RuntimeError::new)?;
+                owner
+                    .original_prepared_lease(ticket, request)
+                    .map_err(RuntimeError::new)?;
                 lease.workspace_root().to_path_buf()
             } else if owner.matches_native_preparation(ticket, request) {
                 self.governed_workspace_root()?
             } else {
                 return Err(RuntimeError::new("original native preparation differs"));
             };
-            return Ok(PreparedCallEffect { ticket: ticket.clone(), request: serde_json::to_value(request)
-                .map_err(|error| RuntimeError::new(error.to_string()))?, workspace_root });
+            return Ok(PreparedCallEffect {
+                ticket: ticket.clone(),
+                request: serde_json::to_value(request)
+                    .map_err(|error| RuntimeError::new(error.to_string()))?,
+                workspace_root,
+            });
         }
-        let binding = request.step_binding.as_ref().ok_or_else(|| RuntimeError::new("prepared call Step missing"))?;
-        let invocation = request.compiled_invocation.as_ref().ok_or_else(|| RuntimeError::new("prepared call invocation missing"))?;
+        let binding = request
+            .step_binding
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("prepared call Step missing"))?;
+        let invocation = request
+            .compiled_invocation
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("prepared call invocation missing"))?;
         let input = harness_contract::step::parse_strict_json(&request.input)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
         let step = binding.resolve(self.tool_executor.pin_step_catalog())?;
         let workspace_root = step.lease().workspace_root().to_path_buf();
-        let mut derived = binding.prepare_invocation(Some(step.lease().clone()), &request.tool_name, &input)?;
+        let mut derived =
+            binding.prepare_invocation(Some(step.lease().clone()), &request.tool_name, &input)?;
         // The original plan compiler adds dependency edges after preparing the
         // pinned tool. Ticket/plan consumers validate those edges separately.
         derived.explicit_dependencies = invocation.explicit_dependencies.clone();
         derived.compiled_dependencies = invocation.compiled_dependencies.clone();
         if &derived != invocation {
-            return Err(RuntimeError::new("prepared call differs from pinned Step descriptor"));
+            return Err(RuntimeError::new(
+                "prepared call differs from pinned Step descriptor",
+            ));
         }
-        Ok(PreparedCallEffect { ticket:ticket.clone(), request:serde_json::to_value(request)
-            .map_err(|error| RuntimeError::new(error.to_string()))?, workspace_root })
+        Ok(PreparedCallEffect {
+            ticket: ticket.clone(),
+            request: serde_json::to_value(request)
+                .map_err(|error| RuntimeError::new(error.to_string()))?,
+            workspace_root,
+        })
     }
 
     /// Evaluate once, and attach the original owner/call to the assessment
@@ -3181,24 +4093,40 @@ where
         prepared_effect: Option<&PreparedCallEffect>,
     ) -> Result<ToolAuthorizationDecision, RuntimeError> {
         use sha2::Digest as _;
-        let step = request.step_binding.as_ref().ok_or_else(|| RuntimeError::new("assessment original Step missing"))?;
-        let invocation = request.compiled_invocation.as_ref()
+        let step = request
+            .step_binding
+            .as_ref()
+            .ok_or_else(|| RuntimeError::new("assessment original Step missing"))?;
+        let invocation = request
+            .compiled_invocation
+            .as_ref()
             .ok_or_else(|| RuntimeError::new("assessment original invocation missing"))?;
         let effective = harness_contract::step::parse_strict_json(input)
             .map_err(|error| RuntimeError::new(error.to_string()))?;
-        if request.input != input || request.session_id.as_deref() != Some(self.session_id())
-            || request.tool_name != descriptor.tool_id || step.origin.call_id != request.tool_use_id
+        if request.input != input
+            || request.session_id.as_deref() != Some(self.session_id())
+            || request.tool_name != descriptor.tool_id
+            || step.origin.call_id != request.tool_use_id
             || step.effect_idempotency_key() != request.idempotency_key
-            || &invocation.effect != descriptor || effective != invocation.intent.normalized_input {
-            return Err(RuntimeError::new("assessment original call or effective input mismatch"));
+            || &invocation.effect != descriptor
+            || effective != invocation.intent.normalized_input
+        {
+            return Err(RuntimeError::new(
+                "assessment original call or effective input mismatch",
+            ));
         }
         let (owner, original_ticket) = match owner {
             crate::execution_core::graph::CallRefusalOwner::Node(ticket) => {
                 if prepared_effect.is_none_or(|proof| !proof.matches(ticket, request)) {
-                    return Err(RuntimeError::new("assessment original prepared effect unavailable"));
+                    return Err(RuntimeError::new(
+                        "assessment original prepared effect unavailable",
+                    ));
                 }
-                (serde_json::json!({"kind":"node", "ticket":ticket}), (*ticket).clone())
-            },
+                (
+                    serde_json::json!({"kind":"node", "ticket":ticket}),
+                    (*ticket).clone(),
+                )
+            }
         };
         let binding = serde_json::json!({
             // `request` already carries `step_binding`. Writing it twice
@@ -3212,14 +4140,27 @@ where
             "input_sha256":format!("sha256:{:x}", sha2::Sha256::digest(input.as_bytes())),
         });
         if request.tool_name == "read_ref" {
-            if let Ok(Some(target_input)) = crate::agentic::action_invocation::read_ref_directory_input(&effective) {
+            if let Ok(Some(target_input)) =
+                crate::agentic::action_invocation::read_ref_directory_input(&effective)
+            {
                 // The derived target is decided by the same original owner
                 // under the same permission context as the outer call. A
                 // default context would silently widen a restricted call.
                 let target_context = permission_context.clone();
-                let outer = self.negotiate_tool_authorization_inner(descriptor, input, idempotency_key.clone(),
-                    permission_context, timeout_secs, prompter, Some(&binding)).await?;
-                let ToolAuthorizationDecision::Authorized(ref outer_decision) = outer else { return Ok(outer); };
+                let outer = self
+                    .negotiate_tool_authorization_inner(
+                        descriptor,
+                        input,
+                        idempotency_key.clone(),
+                        permission_context,
+                        timeout_secs,
+                        prompter,
+                        Some(&binding),
+                    )
+                    .await?;
+                let ToolAuthorizationDecision::Authorized(ref outer_decision) = outer else {
+                    return Ok(outer);
+                };
                 let capture = match SINGLE_ORIGINAL_EVIDENCE.try_with(Arc::clone) {
                     Ok(capture) => capture,
                     Err(_) => return Ok(outer),
@@ -3230,62 +4171,132 @@ where
                 };
                 let target_text = serde_json::to_string(&target_input)
                     .map_err(|error| RuntimeError::new(error.to_string()))?;
-                let validated = match bound.validate_call(&step.origin, self.session_id(), &request.tool_use_id,
-                    "state_inspect", &target_text, chrono::Utc::now().timestamp_millis()) {
+                let validated = match bound.validate_call(
+                    &step.origin,
+                    self.session_id(),
+                    &request.tool_use_id,
+                    "state_inspect",
+                    &target_text,
+                    chrono::Utc::now().timestamp_millis(),
+                ) {
                     Ok(validated) => validated,
                     Err(_) => return Ok(outer),
                 };
-                if validated != target_input { return Ok(outer); }
-                let target_effect = bound.lease().describe_effect("state_inspect", &target_input);
-                if target_effect.effect_kind != harness_contract::tool::ToolEffectKind::Read
-                    || target_effect.uses_network || target_effect.spawns_process || target_effect.scopes.is_empty()
-                    || target_effect.scopes.iter().any(|scope|
-                        scope.resource != harness_contract::policy::PermissionResource::Tool
-                            || scope.operation != harness_contract::policy::PermissionOperation::Read) {
+                if validated != target_input {
                     return Ok(outer);
                 }
-                let producer = capture.owner().ok_or_else(|| RuntimeError::new("original read_ref policy producer unavailable"))?;
-                let claim = producer.original_session_claim.as_ref().ok_or_else(|| RuntimeError::new("original read_ref Session claim unavailable"))?;
-                if claim.session_id() != producer.identity.session_id.as_str() || producer.cancellation.is_cancelled()
-                    || producer.control_requested.load(std::sync::atomic::Ordering::Acquire) {
+                let target_effect = bound
+                    .lease()
+                    .describe_effect("state_inspect", &target_input);
+                if target_effect.effect_kind != harness_contract::tool::ToolEffectKind::Read
+                    || target_effect.uses_network
+                    || target_effect.spawns_process
+                    || target_effect.scopes.is_empty()
+                    || target_effect.scopes.iter().any(|scope| {
+                        scope.resource != harness_contract::policy::PermissionResource::Tool
+                            || scope.operation
+                                != harness_contract::policy::PermissionOperation::Read
+                    })
+                {
+                    return Ok(outer);
+                }
+                let producer = capture.owner().ok_or_else(|| {
+                    RuntimeError::new("original read_ref policy producer unavailable")
+                })?;
+                let claim = producer.original_session_claim.as_ref().ok_or_else(|| {
+                    RuntimeError::new("original read_ref Session claim unavailable")
+                })?;
+                if claim.session_id() != producer.identity.session_id.as_str()
+                    || producer.cancellation.is_cancelled()
+                    || producer
+                        .control_requested
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
                     return Err(RuntimeError::new("original read_ref policy owner changed"));
                 }
                 claim.fence().map_err(RuntimeError::new)?;
-                let fence = producer.session_execution_fence.as_ref().ok_or_else(|| RuntimeError::new("original read_ref Session fence unavailable"))?;
-                fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(RuntimeError::new)?;
+                let fence = producer.session_execution_fence.as_ref().ok_or_else(|| {
+                    RuntimeError::new("original read_ref Session fence unavailable")
+                })?;
+                fence
+                    .verify(crate::SessionExecutionFencePhase::ToolExecution)
+                    .await
+                    .map_err(RuntimeError::new)?;
                 let mut target_binding = binding.clone();
                 target_binding["derived_target"] = serde_json::json!({"tool":"state_inspect", "input":target_input,
                     "effect":target_effect});
-                let target = producer.negotiate_tool_authorization_inner(&target_effect, &target_text,
-                    format!("{idempotency_key}:read-ref-state-inspect"), target_context,
-                    timeout_secs, prompter, Some(&target_binding)).await?;
-                if producer.cancellation.is_cancelled() || producer.control_requested.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(RuntimeError::new("original read_ref policy owner changed during target authorization"));
+                let target = producer
+                    .negotiate_tool_authorization_inner(
+                        &target_effect,
+                        &target_text,
+                        format!("{idempotency_key}:read-ref-state-inspect"),
+                        target_context,
+                        timeout_secs,
+                        prompter,
+                        Some(&target_binding),
+                    )
+                    .await?;
+                if producer.cancellation.is_cancelled()
+                    || producer
+                        .control_requested
+                        .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return Err(RuntimeError::new(
+                        "original read_ref policy owner changed during target authorization",
+                    ));
                 }
                 claim.fence().map_err(RuntimeError::new)?;
-                fence.verify(crate::SessionExecutionFencePhase::ToolExecution).await.map_err(RuntimeError::new)?;
-                let ToolAuthorizationDecision::Authorized(target_decision) = target else { return Ok(outer); };
+                fence
+                    .verify(crate::SessionExecutionFencePhase::ToolExecution)
+                    .await
+                    .map_err(RuntimeError::new)?;
+                let ToolAuthorizationDecision::Authorized(target_decision) = target else {
+                    return Ok(outer);
+                };
                 let authorization = target_decision.authorization;
                 if authorization.policy_revision != request.policy_revision
-                    || outer_decision.authorization.policy_revision != request.policy_revision {
+                    || outer_decision.authorization.policy_revision != request.policy_revision
+                {
                     return Err(RuntimeError::new("original read_ref target policy changed"));
                 }
-                bound.lease().validate_authorization(&authorization, "state_inspect", &target_input)
+                bound
+                    .lease()
+                    .validate_authorization(&authorization, "state_inspect", &target_input)
                     .map_err(|error| RuntimeError::new(error.to_string()))?;
-                let proof = OriginalReadRefTarget { ticket: original_ticket,
+                let proof = OriginalReadRefTarget {
+                    ticket: original_ticket,
                     original_channel: request.tool_progress.original_read_ref_identity(),
-                    original_request: serde_json::to_value(request).map_err(|error| RuntimeError::new(error.to_string()))?,
-                    input: target_input, effect: target_effect, authorization };
-                let mut slot = capture.read_ref_target.lock()
+                    original_request: serde_json::to_value(request)
+                        .map_err(|error| RuntimeError::new(error.to_string()))?,
+                    input: target_input,
+                    effect: target_effect,
+                    authorization,
+                };
+                let mut slot = capture
+                    .read_ref_target
+                    .lock()
                     .map_err(|_| RuntimeError::new("original read_ref target owner unavailable"))?;
-                if slot.is_some() { return Err(RuntimeError::new("original read_ref target already prepared")); }
+                if slot.is_some() {
+                    return Err(RuntimeError::new(
+                        "original read_ref target already prepared",
+                    ));
+                }
                 *slot = Some(proof);
                 return Ok(outer);
             }
         }
         if request.tool_name != harness_contract::agent_action::OBJECTIVE_COMPLETE_REQUEST_TOOL_ID {
-            return self.negotiate_tool_authorization_inner(descriptor, input, idempotency_key,
-                permission_context, timeout_secs, prompter, Some(&binding)).await;
+            return self
+                .negotiate_tool_authorization_inner(
+                    descriptor,
+                    input,
+                    idempotency_key,
+                    permission_context,
+                    timeout_secs,
+                    prompter,
+                    Some(&binding),
+                )
+                .await;
         }
         // Preserve the exact owner events emitted by this one negotiation.
         // The fact below is written only after ToolPolicy returns its real
@@ -3293,79 +4304,166 @@ where
         let evidence = Arc::new(std::sync::Mutex::new(Vec::new()));
         let consumed = Arc::new(std::sync::Mutex::new(None));
         let request_id = idempotency_key.clone();
-        let result = MEMBER_ORIGINAL_CONSUMPTION.scope(Arc::clone(&consumed),
-            MEMBER_ORIGINAL_EVIDENCE.scope(Arc::clone(&evidence),
-                self.negotiate_tool_authorization_inner(descriptor, input, idempotency_key,
-                    permission_context, timeout_secs, prompter, Some(&binding)))).await?;
-        let ToolAuthorizationDecision::Authorized(decision) = &result else { return Ok(result); };
-        let store = self.runtime_event_store.as_ref()
-            .ok_or_else(|| RuntimeError::new("completion original authorization store unavailable"))?;
+        let result = MEMBER_ORIGINAL_CONSUMPTION
+            .scope(
+                Arc::clone(&consumed),
+                MEMBER_ORIGINAL_EVIDENCE.scope(
+                    Arc::clone(&evidence),
+                    self.negotiate_tool_authorization_inner(
+                        descriptor,
+                        input,
+                        idempotency_key,
+                        permission_context,
+                        timeout_secs,
+                        prompter,
+                        Some(&binding),
+                    ),
+                ),
+            )
+            .await?;
+        let ToolAuthorizationDecision::Authorized(decision) = &result else {
+            return Ok(result);
+        };
+        let store = self.runtime_event_store.as_ref().ok_or_else(|| {
+            RuntimeError::new("completion original authorization store unavailable")
+        })?;
         let authorization = &decision.authorization;
         let lease = &authorization.authorization_lease;
-        let consumption = consumed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone().ok_or_else(|| RuntimeError::new("completion original lease consume unavailable"))?;
-        if authorization.request_id != request_id || lease.idempotency_key != request_id
-            || !consumption.belongs_to(&self.authorization_negotiator) || consumption.lease != *lease
-        { return Err(RuntimeError::new("completion original authorization owner mismatch")); }
+        let consumption = consumed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| RuntimeError::new("completion original lease consume unavailable"))?;
+        if authorization.request_id != request_id
+            || lease.idempotency_key != request_id
+            || !consumption.belongs_to(&self.authorization_negotiator)
+            || consumption.lease != *lease
+        {
+            return Err(RuntimeError::new(
+                "completion original authorization owner mismatch",
+            ));
+        }
         let stream = format!("authorization-lease:{}", lease.lease_id);
-        let consume = store.event_by_idempotency_key(&stream, &consumption.transition.transition_id)
+        let consume = store
+            .event_by_idempotency_key(&stream, &consumption.transition.transition_id)
             .map_err(|error| RuntimeError::new(error.to_string()))?
             .ok_or_else(|| RuntimeError::new("completion original consume was not persisted"))?;
-        let transition: harness_contract::policy::AuthorizationLeaseTransition = serde_json::from_value(consume.payload.clone())
-            .map_err(|error| RuntimeError::new(error.to_string()))?;
-        let receipt = store.original_transaction_receipt(&consume.transaction_id)
+        let transition: harness_contract::policy::AuthorizationLeaseTransition =
+            serde_json::from_value(consume.payload.clone())
+                .map_err(|error| RuntimeError::new(error.to_string()))?;
+        let receipt = store
+            .original_transaction_receipt(&consume.transaction_id)
             .map_err(|error| RuntimeError::new(error.to_string()))?
             .ok_or_else(|| RuntimeError::new("completion original consume receipt unavailable"))?;
-        if transition != consumption.transition || transition.idempotency_key.as_deref() != Some(request_id.as_str())
-            || transition.kind != harness_contract::policy::AuthorizationLeaseTransitionKind::Consumed
-            || consume.scope != RuntimeEventScope::Tool || consume.kind != "authorization.lease_transition"
-            || consume.status.as_deref() != Some("consumed") || consume.actor.as_deref() != Some("conversation_runtime")
-            || consume.stream_id != stream || consume.transaction_index != 0 || consume.schema_version != 1
+        if transition != consumption.transition
+            || transition.idempotency_key.as_deref() != Some(request_id.as_str())
+            || transition.kind
+                != harness_contract::policy::AuthorizationLeaseTransitionKind::Consumed
+            || consume.scope != RuntimeEventScope::Tool
+            || consume.kind != "authorization.lease_transition"
+            || consume.status.as_deref() != Some("consumed")
+            || consume.actor.as_deref() != Some("conversation_runtime")
+            || consume.stream_id != stream
+            || consume.transaction_index != 0
+            || consume.schema_version != 1
             || consume.idempotency_key.as_deref() != Some(transition.transition_id.as_str())
-            || consume.transaction_id != format!("authorization-transition:{}:{}", stream, transition.transition_id)
-            || consume.refs != vec![RuntimeEventRef { kind: "authorization_lease".into(), id: lease.lease_id.clone() }]
-            || receipt.transaction_id != consume.transaction_id || receipt.commit_cursor != consume.commit_cursor
-            || receipt.event_ids.as_slice() != [consume.event_id.clone()] || receipt.stream_revisions.len() != 1
+            || consume.transaction_id
+                != format!(
+                    "authorization-transition:{}:{}",
+                    stream, transition.transition_id
+                )
+            || consume.refs
+                != vec![RuntimeEventRef {
+                    kind: "authorization_lease".into(),
+                    id: lease.lease_id.clone(),
+                }]
+            || receipt.transaction_id != consume.transaction_id
+            || receipt.commit_cursor != consume.commit_cursor
+            || receipt.event_ids.as_slice() != [consume.event_id.clone()]
+            || receipt.stream_revisions.len() != 1
             || receipt.stream_revisions[0].stream_id != stream
             || receipt.stream_revisions[0].committed_revision != consume.sequence
-            || receipt.stream_revisions[0].expected_revision.checked_add(1) != Some(consume.sequence)
-        { return Err(RuntimeError::new("completion original consume transaction mismatch")); }
-        let events = evidence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let assessments = events.iter().filter(|event| event.kind == "authorization.capability_assessed"
-            && event.payload.get("_call_refusal_binding") == Some(&binding)
-            && event.payload.pointer("/lease/lease_id").and_then(serde_json::Value::as_str) == Some(lease.lease_id.as_str())
-        ).collect::<Vec<_>>();
-        if assessments.len() != 1 { return Err(RuntimeError::new("completion original assessment missing or ambiguous")); }
+            || receipt.stream_revisions[0].expected_revision.checked_add(1)
+                != Some(consume.sequence)
+        {
+            return Err(RuntimeError::new(
+                "completion original consume transaction mismatch",
+            ));
+        }
+        let events = evidence
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let assessments = events
+            .iter()
+            .filter(|event| {
+                event.kind == "authorization.capability_assessed"
+                    && event.payload.get("_call_refusal_binding") == Some(&binding)
+                    && event
+                        .payload
+                        .pointer("/lease/lease_id")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(lease.lease_id.as_str())
+            })
+            .collect::<Vec<_>>();
+        if assessments.len() != 1 {
+            return Err(RuntimeError::new(
+                "completion original assessment missing or ambiguous",
+            ));
+        }
         let assessment = assessments[0];
-        let assessment_receipt = store.original_transaction_receipt(&assessment.transaction_id)
+        let assessment_receipt = store
+            .original_transaction_receipt(&assessment.transaction_id)
             .map_err(|error| RuntimeError::new(error.to_string()))?
-            .ok_or_else(|| RuntimeError::new("completion original assessment receipt unavailable"))?;
-        if assessment.scope != RuntimeEventScope::Tool || assessment.actor.as_deref() != Some("conversation_runtime")
-            || assessment.transaction_index != 0 || assessment.schema_version != 1
+            .ok_or_else(|| {
+                RuntimeError::new("completion original assessment receipt unavailable")
+            })?;
+        if assessment.scope != RuntimeEventScope::Tool
+            || assessment.actor.as_deref() != Some("conversation_runtime")
+            || assessment.transaction_index != 0
+            || assessment.schema_version != 1
             || assessment_receipt.transaction_id != assessment.transaction_id
             || assessment_receipt.commit_cursor != assessment.commit_cursor
             || assessment_receipt.event_ids.as_slice() != [assessment.event_id.clone()]
             || assessment_receipt.stream_revisions.len() != 1
             || assessment_receipt.stream_revisions[0].stream_id != assessment.stream_id
             || assessment_receipt.stream_revisions[0].committed_revision != assessment.sequence
-            || assessment_receipt.stream_revisions[0].expected_revision.checked_add(1) != Some(assessment.sequence)
-        { return Err(RuntimeError::new("completion original assessment transaction mismatch")); }
-        let coord = |event: &crate::DurableRuntimeEvent| serde_json::json!({
-            "stream_id":event.stream_id, "sequence":event.sequence, "event_id":event.event_id,
-            "transaction_id":event.transaction_id, "transaction_index":event.transaction_index,
-            "commit_cursor":event.commit_cursor,
-        });
+            || assessment_receipt.stream_revisions[0]
+                .expected_revision
+                .checked_add(1)
+                != Some(assessment.sequence)
+        {
+            return Err(RuntimeError::new(
+                "completion original assessment transaction mismatch",
+            ));
+        }
+        let coord = |event: &crate::DurableRuntimeEvent| {
+            serde_json::json!({
+                "stream_id":event.stream_id, "sequence":event.sequence, "event_id":event.event_id,
+                "transaction_id":event.transaction_id, "transaction_index":event.transaction_index,
+                "commit_cursor":event.commit_cursor,
+            })
+        };
         let payload = serde_json::json!({
             "version":1, "binding":binding, "authorization":authorization,
             "assessment":coord(assessment), "consume":coord(&consume),
         });
         drop(events);
         let persisted = store.append(RuntimeEventInput {
-            stream_id: format!("session:{}", self.session_id()), scope: RuntimeEventScope::Tool,
-            kind: "authorization.call_authorized".into(), status: Some("authorized".into()),
+            stream_id: format!("session:{}", self.session_id()),
+            scope: RuntimeEventScope::Tool,
+            kind: "authorization.call_authorized".into(),
+            status: Some("authorized".into()),
             actor: Some("conversation_runtime".into()),
-            refs: vec![RuntimeEventRef { kind:"authorization_lease".into(), id:lease.lease_id.clone() },
-                RuntimeEventRef { kind:"capability".into(), id:request.tool_name.clone() }],
+            refs: vec![
+                RuntimeEventRef {
+                    kind: "authorization_lease".into(),
+                    id: lease.lease_id.clone(),
+                },
+                RuntimeEventRef {
+                    kind: "capability".into(),
+                    id: request.tool_name.clone(),
+                },
+            ],
             payload,
         });
         if let Ok(event) = &persisted {
@@ -3375,43 +4473,89 @@ where
         }
         if let Err(error) = persisted {
             self.authorization_negotiator.revoke(&lease.lease_id);
-            let _ = self.authorization_negotiator.take_transitions_for_persistence();
-            for pending in self.authorization_negotiator.transitions_awaiting_persistence() {
+            let _ = self
+                .authorization_negotiator
+                .take_transitions_for_persistence();
+            for pending in self
+                .authorization_negotiator
+                .transitions_awaiting_persistence()
+            {
                 let pending_stream = format!("authorization-lease:{}", pending.lease.lease_id);
                 if crate::authorization_negotiator::persist_authorization_transition_event(
-                    store, &pending_stream, "conversation_runtime", &pending,
-                ).is_err() { break; }
-                self.authorization_negotiator.acknowledge_persisted_transitions(std::slice::from_ref(&pending.transition_id));
+                    store,
+                    &pending_stream,
+                    "conversation_runtime",
+                    &pending,
+                )
+                .is_err()
+                {
+                    break;
+                }
+                self.authorization_negotiator
+                    .acknowledge_persisted_transitions(std::slice::from_ref(
+                        &pending.transition_id,
+                    ));
             }
-            return Err(RuntimeError::new(format!("completion original authorization persistence failed: {error}")));
+            return Err(RuntimeError::new(format!(
+                "completion original authorization persistence failed: {error}"
+            )));
         }
         Ok(result)
     }
 
     async fn negotiate_tool_authorization_inner(
-        &self, descriptor: &harness_contract::tool::ToolEffectDescriptor, input: &str,
-        idempotency_key: String, permission_context: PermissionContext, timeout_secs: u64,
-        prompter: &crate::permissions::SharedPrompter, binding: Option<&serde_json::Value>,
+        &self,
+        descriptor: &harness_contract::tool::ToolEffectDescriptor,
+        input: &str,
+        idempotency_key: String,
+        permission_context: PermissionContext,
+        timeout_secs: u64,
+        prompter: &crate::permissions::SharedPrompter,
+        binding: Option<&serde_json::Value>,
     ) -> Result<ToolAuthorizationDecision, RuntimeError> {
-        let owner = SINGLE_ORIGINAL_EVIDENCE.try_with(|capture| {
-            let mut original = capture.owner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let owner = Arc::clone(original.get_or_insert_with(|| Arc::new(self.shared_policy_owner())));
-            let mut context = capture.permission_context.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if context.is_none() { *context = Some(permission_context.clone()); }
-            owner
-        }).unwrap_or_else(|_| Arc::new(self.shared_policy_owner()));
-        let result = owner.negotiate_tool_authorization_inner(
-            descriptor, input, idempotency_key, permission_context, timeout_secs, prompter, binding,
-        ).await;
+        let owner = SINGLE_ORIGINAL_EVIDENCE
+            .try_with(|capture| {
+                let mut original = capture
+                    .owner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let owner = Arc::clone(
+                    original.get_or_insert_with(|| Arc::new(self.shared_policy_owner())),
+                );
+                let mut context = capture
+                    .permission_context
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if context.is_none() {
+                    *context = Some(permission_context.clone());
+                }
+                owner
+            })
+            .unwrap_or_else(|_| Arc::new(self.shared_policy_owner()));
+        let result = owner
+            .negotiate_tool_authorization_inner(
+                descriptor,
+                input,
+                idempotency_key,
+                permission_context,
+                timeout_secs,
+                prompter,
+                binding,
+            )
+            .await;
         if !self.original_policy_control_parent_owned
-            && owner.control_requested.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            && owner
+                .control_requested
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
             self.consume_active_runtime_inputs_for_next_step(TurnInputCheckpoint::AfterToolResult);
         }
         result
     }
 
     pub(super) fn govern_capability_gap(
-        &self, assessment: harness_contract::policy::CapabilityAssessment,
+        &self,
+        assessment: harness_contract::policy::CapabilityAssessment,
     ) -> harness_contract::policy::CapabilityAssessment {
         self.shared_policy_owner().govern_capability_gap(assessment)
     }
@@ -3462,17 +4606,25 @@ mod original_permission_context_tests {
     #[test]
     fn original_permission_context_matches_the_decision_context() {
         let default = crate::PermissionContext::default();
-        assert_eq!(original_permission_context_json(&default),
-            serde_json::json!({"override_decision": null, "override_reason": null}));
+        assert_eq!(
+            original_permission_context_json(&default),
+            serde_json::json!({"override_decision": null, "override_reason": null})
+        );
         let overridden = crate::PermissionContext::new(
-            Some(crate::permissions::PermissionOverride::Allow), Some("operator".to_string()));
-        assert_eq!(original_permission_context_json(&overridden),
-            serde_json::json!({"override_decision": "allow", "override_reason": "operator"}));
+            Some(crate::permissions::PermissionOverride::Allow),
+            Some("operator".to_string()),
+        );
+        assert_eq!(
+            original_permission_context_json(&overridden),
+            serde_json::json!({"override_decision": "allow", "override_reason": "operator"})
+        );
         // An override session is not the default context. Demanding the
         // default one while deciding with the real one would refuse every
         // session that carries an operator override.
-        assert_ne!(original_permission_context_json(&overridden),
-            original_permission_context_json(&default));
+        assert_ne!(
+            original_permission_context_json(&overridden),
+            original_permission_context_json(&default)
+        );
     }
 }
 
@@ -3559,7 +4711,9 @@ mod original_host_owner_tests {
                 schema_version: 1,
             }],
         };
-        events.append_transaction(transaction.clone()).expect("intent");
+        events
+            .append_transaction(transaction.clone())
+            .expect("intent");
         events
             .retain_original_first_effect(Arc::new(transaction), Arc::clone(request))
             .expect("retain");

@@ -19,6 +19,7 @@ pub enum TransportState {
 pub struct ExecutionViewState {
     pub execution_id: Option<String>,
     pub revision: Option<u64>,
+    pub cursor: Option<u64>,
     pub status: Option<ExecutionLiveStatus>,
     pub status_detail: Option<String>,
     pub terminal_ref: Option<String>,
@@ -114,13 +115,23 @@ impl TurnInteractionState {
     }
 
     pub fn projection_snapshot(&mut self, projection: &ExecutionProjection) {
-        if let Some(existing_revision) = self.execution.revision {
-            if projection.revision < existing_revision {
-                return;
-            }
+        if self
+            .execution
+            .cursor
+            .is_some_and(|cursor| projection.cursor < cursor)
+            || self
+                .execution
+                .revision
+                .is_some_and(|revision| projection.revision < revision)
+        {
+            // A late snapshot may describe an older source position even when
+            // its envelope was delivered recently. It repairs nothing and must
+            // not clear stale state or promote the transport to terminal.
+            return;
         }
         self.execution.execution_id = Some(projection.execution_id.clone());
         self.execution.revision = Some(projection.revision);
+        self.execution.cursor = Some(projection.cursor);
         self.presentation.stale = false;
         if let Some(live) = &projection.live {
             self.execution.status = Some(live.status);
@@ -421,6 +432,21 @@ mod tests {
         state.projection_snapshot(&projection(5, ExecutionLiveStatus::Complete));
         assert!(!state.is_active());
         assert_eq!(state.execution.terminal_ref.as_deref(), Some("terminal-a"));
+    }
+
+    #[test]
+    fn stale_terminal_snapshot_does_not_clear_recovery_or_close_transport() {
+        let mut state = TurnInteractionState::default();
+        state.ingress_accepted("execution-a");
+        state.projection_snapshot(&projection(5, ExecutionLiveStatus::CallingModel));
+        state.reduce(TurnInteractionAction::RevisionGap);
+        let mut stale = projection(6, ExecutionLiveStatus::Complete);
+        stale.cursor = 4;
+        state.projection_snapshot(&stale);
+        assert_eq!(state.transport, TransportState::Reconnecting);
+        assert!(state.presentation.stale);
+        assert!(state.is_active());
+        assert_eq!(state.execution.cursor, Some(5));
     }
 
     #[test]

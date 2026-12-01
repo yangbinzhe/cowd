@@ -91,18 +91,24 @@ impl Fixture {
                 }
                 let request = String::from_utf8(bytes[offset..offset + size].to_vec()).unwrap();
                 captured.lock().unwrap().push(request.clone());
+                let wire: serde_json::Value = serde_json::from_str(&request).unwrap();
+                let zero_tool_presentation = wire.get("tools").map_or(true, |tools| {
+                    tools.as_array().is_none_or(|tools| tools.is_empty())
+                });
                 let begin = request
                     .find(".cowd/evaluation/")
                     .expect("Runtime output lease in prompt");
                 let scope = request[begin..begin + ".cowd/evaluation/".len() + 64].to_string();
-                let round = {
+                let round = if zero_tool_presentation {
+                    0
+                } else {
                     let mut rounds = rounds.lock().expect("mock provider rounds");
                     let entry = rounds.entry(scope.clone()).or_insert(0);
                     let current = *entry;
                     *entry = current + 1;
                     current
                 };
-                if round == 0 {
+                if !zero_tool_presentation && round == 0 {
                     assert!(
                         request.contains(ASSET),
                         "first real Native request must activate the Skill: {request}"
@@ -115,8 +121,7 @@ impl Fixture {
                         request.contains("version: 1.0.0") && request.contains("version: 2.0.0")
                     );
                 }
-                if round == 3 {
-                    let wire: serde_json::Value = serde_json::from_str(&request).unwrap();
+                if !zero_tool_presentation && round == 3 {
                     assert!(
                         wire["input"].as_array().unwrap().iter().any(|item| {
                             item["type"] == "function_call_output"
@@ -128,7 +133,7 @@ impl Fixture {
                         "verification must consume the physical predecessor read, not a fabricated Skill success: {request}"
                     );
                 }
-                let events = if round < 4 {
+                let events = if !zero_tool_presentation && round < 4 {
                     let name = if round < 2 { "edit" } else { "read_file" };
                     let baseline_scope = format!(
                         ".cowd/evaluation/{:x}",

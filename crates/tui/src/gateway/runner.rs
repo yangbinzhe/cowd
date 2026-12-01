@@ -89,6 +89,7 @@ struct ExecutionProjectionReducerController {
     next_generation: u64,
     selected: Option<SelectedExecutionProjection>,
     snapshot_request: Option<SelectedExecutionProjection>,
+    snapshot_request_is_resync: bool,
     active: Option<ActiveExecutionProjectionSource>,
     reducer: crate::protocol::ExecutionProjectionReducer,
 }
@@ -263,6 +264,21 @@ impl ExecutionProjectionReducerController {
             execution_id: execution_id.to_string(),
             generation,
         });
+        self.snapshot_request_is_resync = false;
+        true
+    }
+
+    /// A cursor/revision gap authorizes a canonical snapshot to establish a new
+    /// baseline. Ordinary coalesced materialization requests do not.
+    fn begin_resync_request(&mut self, generation: u64, execution_id: &str) -> bool {
+        if !self.accepts(generation, execution_id) {
+            return false;
+        }
+        self.snapshot_request = Some(SelectedExecutionProjection {
+            execution_id: execution_id.to_string(),
+            generation,
+        });
+        self.snapshot_request_is_resync = true;
         true
     }
 
@@ -271,7 +287,15 @@ impl ExecutionProjectionReducerController {
             request.generation == generation && request.execution_id == execution_id
         }) {
             self.snapshot_request = None;
+            self.snapshot_request_is_resync = false;
         }
+    }
+
+    fn has_snapshot_request(&self, generation: u64, execution_id: &str) -> bool {
+        self.snapshot_request_is_resync
+            && self.snapshot_request.as_ref().is_some_and(|request| {
+                request.generation == generation && request.execution_id == execution_id
+            })
     }
 
     fn install_snapshot(
@@ -283,6 +307,21 @@ impl ExecutionProjectionReducerController {
             return crate::protocol::ProjectionDeltaApply::ResyncRequired;
         }
         self.reducer.install_snapshot(projection)
+    }
+
+    fn install_resync_snapshot(
+        &mut self,
+        generation: u64,
+        projection: &crate::protocol::ExecutionProjection,
+    ) -> crate::protocol::ProjectionDeltaApply {
+        if !self.accepts(generation, &projection.execution_id) {
+            return crate::protocol::ProjectionDeltaApply::ResyncRequired;
+        }
+        self.reducer.install_resync_snapshot(projection)
+    }
+
+    fn can_terminalize(&self) -> bool {
+        self.reducer.can_terminalize()
     }
 
     fn apply_delta(
@@ -305,6 +344,7 @@ impl ExecutionProjectionReducerController {
             self.stop();
             self.selected = None;
             self.snapshot_request = None;
+            self.snapshot_request_is_resync = false;
         }
     }
 
@@ -323,6 +363,7 @@ impl ExecutionProjectionReducerController {
         self.next_generation = self.next_generation.wrapping_add(1).max(1);
         self.selected = None;
         self.snapshot_request = None;
+        self.snapshot_request_is_resync = false;
         self.reducer = crate::protocol::ExecutionProjectionReducer::default();
     }
 }
@@ -3114,7 +3155,7 @@ async fn drain_cowd_events_state(
                         state.apply_execution_projection(projection);
                     }
                 } else if execution_projection_source
-                    .begin_snapshot_request(*generation, &delta.execution_id)
+                    .begin_resync_request(*generation, &delta.execution_id)
                 {
                     spawn_execution_projection_refresh(
                         gateway_client.clone(),
@@ -3131,7 +3172,9 @@ async fn drain_cowd_events_state(
             continue;
         }
         if let CowdEvent::ExecutionProjectionLive { generation, update } = &event {
-            if execution_projection_source.accepts(*generation, &update.execution_id) {
+            if execution_projection_source.accepts(*generation, &update.execution_id)
+                && execution_projection_source.can_terminalize()
+            {
                 state.apply_execution_live_update(update.clone());
                 tracing::debug!(
                     generation,
@@ -3203,8 +3246,14 @@ async fn drain_cowd_events_state(
         {
             let execution_id = projection.execution_id.clone();
             if execution_projection_source.accepts(*generation, &execution_id) {
+                let explicit_resync =
+                    execution_projection_source.has_snapshot_request(*generation, &execution_id);
                 execution_projection_source.finish_snapshot_request(*generation, &execution_id);
-                let install = execution_projection_source.install_snapshot(*generation, projection);
+                let install = if explicit_resync {
+                    execution_projection_source.install_resync_snapshot(*generation, projection)
+                } else {
+                    execution_projection_source.install_snapshot(*generation, projection)
+                };
                 tracing::debug!(
                     generation,
                     execution_id = %execution_id,
@@ -3226,6 +3275,15 @@ async fn drain_cowd_events_state(
                         SystemNoticeKind::Warning,
                         "Execution projection snapshot failed the local cursor/schema guard",
                     );
+                    if execution_projection_source.begin_resync_request(*generation, &execution_id)
+                    {
+                        spawn_execution_projection_refresh(
+                            gateway_client.clone(),
+                            execution_id.clone(),
+                            *generation,
+                            event_tx.clone(),
+                        );
+                    }
                     count += 1;
                     if count >= limit {
                         break;
@@ -4138,6 +4196,20 @@ mod tests {
             session_index_visible_execution_id(&index).as_deref(),
             Some("execution-running")
         );
+    }
+
+    #[test]
+    fn only_explicit_cursor_resync_authorizes_a_new_snapshot_baseline() {
+        let mut controller = ExecutionProjectionReducerController::default();
+        let generation = controller
+            .begin_selection("execution-a")
+            .expect("new selection");
+        assert!(controller.begin_snapshot_request(generation, "execution-a"));
+        assert!(!controller.has_snapshot_request(generation, "execution-a"));
+        assert!(controller.begin_resync_request(generation, "execution-a"));
+        assert!(controller.has_snapshot_request(generation, "execution-a"));
+        controller.finish_snapshot_request(generation, "execution-a");
+        assert!(!controller.has_snapshot_request(generation, "execution-a"));
     }
 
     #[tokio::test]

@@ -152,23 +152,42 @@ pub struct OriginalPinnedInvocation {
     executor: std::sync::Weak<dyn crate::ToolExecutor>,
 }
 impl OriginalPinnedInvocation {
-    pub(crate) fn new(invocation: harness_contract::tool::GovernedToolInvocation,
-        lease: Option<std::sync::Arc<tools::ToolHostLease>>, executor: std::sync::Arc<dyn crate::ToolExecutor>) -> Self {
-        Self { invocation, lease, executor: std::sync::Arc::downgrade(&executor) }
+    pub(crate) fn new(
+        invocation: harness_contract::tool::GovernedToolInvocation,
+        lease: Option<std::sync::Arc<tools::ToolHostLease>>,
+        executor: std::sync::Arc<dyn crate::ToolExecutor>,
+    ) -> Self {
+        Self {
+            invocation,
+            lease,
+            executor: std::sync::Arc::downgrade(&executor),
+        }
     }
-    pub(crate) fn invocation(&self) -> &harness_contract::tool::GovernedToolInvocation { &self.invocation }
-    pub(crate) fn lease(&self) -> Option<&std::sync::Arc<tools::ToolHostLease>> { self.lease.as_ref() }
-    pub(crate) fn executor(&self) -> Option<std::sync::Arc<dyn crate::ToolExecutor>> { self.executor.upgrade() }
+    pub(crate) fn invocation(&self) -> &harness_contract::tool::GovernedToolInvocation {
+        &self.invocation
+    }
+    pub(crate) fn lease(&self) -> Option<&std::sync::Arc<tools::ToolHostLease>> {
+        self.lease.as_ref()
+    }
+    pub(crate) fn executor(&self) -> Option<std::sync::Arc<dyn crate::ToolExecutor>> {
+        self.executor.upgrade()
+    }
 }
 impl std::fmt::Debug for OriginalPinnedInvocation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OriginalPinnedInvocation").field("invocation", &self.invocation).finish_non_exhaustive()
+        f.debug_struct("OriginalPinnedInvocation")
+            .field("invocation", &self.invocation)
+            .finish_non_exhaustive()
     }
 }
 impl PartialEq for OriginalPinnedInvocation {
     fn eq(&self, other: &Self) -> bool {
         std::sync::Weak::ptr_eq(&self.executor, &other.executor)
-            && match (&self.lease, &other.lease) { (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b), (None, None) => true, _ => false }
+            && match (&self.lease, &other.lease) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
             && self.invocation == other.invocation
     }
 }
@@ -186,7 +205,7 @@ pub struct GovernedToolPlanTask {
     pub normalized_input: Value,
     pub idempotency_key: String,
     pub model_visible_name: String,
-    pub can_parallelize: bool,
+    pub resource_footprints: Vec<crate::execution_core::graph::ResourceFootprint>,
     pub safety_category: ToolSafetyCategory,
     pub purity: ToolPurity,
     pub resource_scope: ToolResourceScope,
@@ -206,6 +225,16 @@ pub struct GovernedToolPlanTask {
     pub predecessors: Vec<usize>,
     pub successors: Vec<usize>,
     pub indegree: usize,
+}
+
+impl GovernedToolPlanTask {
+    /// Eligibility is a footprint property; conflict edges still decide ordering.
+    #[must_use]
+    pub fn has_unknown_resource_footprint(&self) -> bool {
+        self.resource_footprints
+            .iter()
+            .any(|footprint| footprint.resource_key.starts_with("unknown:"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -751,11 +780,7 @@ impl ValidatedGovernedToolDag {
                 normalized_input,
                 idempotency_key,
                 model_visible_name: model_visible_tool_name(&request.tool_name),
-                can_parallelize: matches!(
-                    execution_mode,
-                    GovernedToolExecutionMode::ParallelRead
-                        | GovernedToolExecutionMode::LimitedParallel
-                ),
+                resource_footprints: Vec::new(),
                 safety_category,
                 purity: analysis.purity,
                 resource_scope,
@@ -777,15 +802,11 @@ impl ValidatedGovernedToolDag {
                 indegree: predecessors[original_call_index].len(),
             });
         }
+        for task in &mut tasks {
+            task.resource_footprints = footprints_from_scope(&task.effect, &task.resource_scope);
+        }
         annotate_conflicts(&mut tasks);
         compile_conflict_dependencies(&mut tasks, &topological_order);
-        for task in &mut tasks {
-            // Deterministic conflicts are executable dependency edges now.
-            // Keeping the entire task non-parallel merely because it has one
-            // ordered conflict would also serialize it against unrelated
-            // resources and throw away valid concurrency.
-            task.can_parallelize = task.safety_category != ToolSafetyCategory::Destructive;
-        }
         let predecessors = tasks
             .iter()
             .map(|task| task.predecessors.clone())
@@ -876,24 +897,34 @@ impl ValidatedGovernedToolDag {
             // such effect through the original bounded-process owner, which
             // verifies the live authorization, lease and sandbox. No generic
             // host execution may consume this exception.
-            let bounded_read_only = tools::tool_orchestrator::effect_is_bounded_read_only_compute(effect);
+            let bounded_read_only =
+                tools::tool_orchestrator::effect_is_bounded_read_only_compute(effect);
             // Runtime-only control writes have no workspace state to checkpoint.
             let internal_control = harness_contract::tool::is_internal_control_effect(
-                effect.effect_kind, effect.idempotency, effect.required_permission,
-                effect.approval_class, &effect.scopes, effect.uses_network,
-                effect.spawns_process, effect.mutates_packages, effect.mutates_system,
-            ) && effect.assessment.externality == harness_contract::policy::EffectExternality::Internal;
-            requires_checkpoint |= !bounded_read_only && !internal_control && (matches!(
                 effect.effect_kind,
-                ToolEffectKind::Write
-                    | ToolEffectKind::Process
-                    | ToolEffectKind::Package
-                    | ToolEffectKind::System
-                    | ToolEffectKind::Destructive
-                    | ToolEffectKind::Unknown
-            ) || effect.spawns_process
-                || effect.mutates_packages
-                || effect.mutates_system);
+                effect.idempotency,
+                effect.required_permission,
+                effect.approval_class,
+                &effect.scopes,
+                effect.uses_network,
+                effect.spawns_process,
+                effect.mutates_packages,
+                effect.mutates_system,
+            ) && effect.assessment.externality
+                == harness_contract::policy::EffectExternality::Internal;
+            requires_checkpoint |= !bounded_read_only
+                && !internal_control
+                && (matches!(
+                    effect.effect_kind,
+                    ToolEffectKind::Write
+                        | ToolEffectKind::Process
+                        | ToolEffectKind::Package
+                        | ToolEffectKind::System
+                        | ToolEffectKind::Destructive
+                        | ToolEffectKind::Unknown
+                ) || effect.spawns_process
+                    || effect.mutates_packages
+                    || effect.mutates_system);
         }
         GovernedToolPolicyValidationReport {
             allowed: findings.is_empty(),
@@ -1506,18 +1537,23 @@ fn model_visible_tool_name(tool_name: &str) -> String {
 fn annotate_conflicts(tasks: &mut [GovernedToolPlanTask]) {
     for left in 0..tasks.len() {
         for right in (left + 1)..tasks.len() {
-            if let Some((kind, reason)) = conflict_between(&tasks[left], &tasks[right]) {
+            if let Some(conflict) = crate::execution_core::graph::conflict_graph(
+                &tasks[left].resource_footprints,
+                &tasks[right].resource_footprints,
+                left,
+                right,
+            ) {
                 let right_id = tasks[right].tool_call_id.clone();
                 let left_id = tasks[left].tool_call_id.clone();
                 tasks[left].conflicts.push(ToolConflict {
                     tool_call_id: right_id,
-                    kind: kind.clone(),
-                    reason: reason.clone(),
+                    kind: conflict.kind.clone(),
+                    reason: conflict.reason.clone(),
                 });
                 tasks[right].conflicts.push(ToolConflict {
                     tool_call_id: left_id,
-                    kind,
-                    reason,
+                    kind: conflict.kind,
+                    reason: conflict.reason,
                 });
             }
         }
@@ -1593,48 +1629,71 @@ fn compile_conflict_dependencies(
     }
 }
 
-fn conflict_between(
-    left: &GovernedToolPlanTask,
-    right: &GovernedToolPlanTask,
-) -> Option<(String, String)> {
-    if left.purity == ToolPurity::ReadOnlyIdempotent
-        && right.purity == ToolPurity::ReadOnlyIdempotent
+fn footprints_from_scope(
+    effect: &ToolEffectDescriptor,
+    scope: &ToolResourceScope,
+) -> Vec<crate::execution_core::graph::ResourceFootprint> {
+    use crate::execution_core::graph::{canonical_resource_key, ResourceFootprintMode};
+    let mode = if effect.effect_kind == ToolEffectKind::Read
+        && !scope.network
+        && !effect.spawns_process
+        && !effect.mutates_packages
+        && !effect.mutates_system
     {
-        return None;
+        ResourceFootprintMode::Read
+    } else {
+        ResourceFootprintMode::Write
+    };
+    if scope.kind == "internal_transaction" {
+        return Vec::new();
     }
-    if left.resource_scope.unknown || right.resource_scope.unknown {
-        return Some((
-            "unknown_resource".to_string(),
-            "unknown write/runtime resource scope requires conservative scheduling".to_string(),
-        ));
+    let mut keys = scope
+        .paths
+        .iter()
+        .map(|path| canonical_resource_key("file", Some(path), "workspace"))
+        .collect::<Vec<_>>();
+    if scope.network {
+        keys.push(canonical_resource_key("network", None, "workspace"));
     }
-    if left.safety_category == ToolSafetyCategory::Destructive
-        || right.safety_category == ToolSafetyCategory::Destructive
+    if scope.kind == "runtime"
+        || scope.kind == "workspace"
+            && matches!(
+                effect.effect_kind,
+                ToolEffectKind::Process
+                    | ToolEffectKind::Package
+                    | ToolEffectKind::System
+                    | ToolEffectKind::Destructive
+            )
     {
-        return Some((
-            "runtime_side_effect".to_string(),
-            "destructive/runtime side-effect tools must be serialized".to_string(),
-        ));
+        keys.push(canonical_resource_key("runtime", None, "workspace"));
     }
-    for left_path in &left.resource_scope.paths {
-        for right_path in &right.resource_scope.paths {
-            if paths_overlap(left_path, right_path) {
-                return Some((
-                    "path_overlap".to_string(),
-                    format!("resource paths overlap: {left_path} <-> {right_path}"),
-                ));
-            }
-        }
+    if effect.spawns_process {
+        keys.push(canonical_resource_key("process", None, "workspace"));
     }
-    None
-}
-
-fn paths_overlap(left: &str, right: &str) -> bool {
-    left == right
-        || left == "."
-        || right == "."
-        || left.starts_with(&format!("{right}/"))
-        || right.starts_with(&format!("{left}/"))
+    if effect.mutates_packages {
+        keys.push(canonical_resource_key("package", None, "workspace"));
+    }
+    if effect.mutates_system {
+        keys.push(canonical_resource_key("system", None, "workspace"));
+    }
+    if scope.unknown
+        || scope.kind == "unknown"
+        || keys.is_empty() && mode == ResourceFootprintMode::Write
+    {
+        keys.push(canonical_resource_key("unknown", None, "workspace"));
+    }
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .map(
+            |resource_key| crate::execution_core::graph::ResourceFootprint {
+                resource_key,
+                mode,
+                idempotency: effect.idempotency,
+                generation: effect.descriptor_hash.clone(),
+            },
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -1794,9 +1853,9 @@ mod tests {
         assert_eq!(plan.tasks[0].resource_scope, scope);
         assert_eq!(plan.tasks[0].conflicts.len(), 2);
         assert_eq!(plan.tasks[0].conflicts[0].tool_call_id, "same");
-        assert_eq!(plan.tasks[0].conflicts[0].kind, "path_overlap");
+        assert_eq!(plan.tasks[0].conflicts[0].kind, "resource_footprint");
         assert_eq!(plan.tasks[0].conflicts[1].tool_call_id, "different");
-        assert_eq!(plan.tasks[0].conflicts[1].kind, "path_overlap");
+        assert_eq!(plan.tasks[0].conflicts[1].kind, "resource_footprint");
         assert_eq!(plan.tasks[1].predecessors, vec![0]);
         assert_eq!(
             plan.tasks[1].invocation.compiled_dependencies[0].depends_on,
@@ -2290,12 +2349,12 @@ mod tests {
             .idempotency_key
             .starts_with("tool-plan-task:v4:"));
         assert_eq!(plan.tasks[0].model_visible_name, "read");
-        assert!(plan.tasks[0].can_parallelize);
+        assert!(!plan.tasks[0].has_unknown_resource_footprint());
         assert_eq!(
             plan.tasks[2].execution_mode,
             GovernedToolExecutionMode::SerialDestructive
         );
-        assert!(!plan.tasks[2].can_parallelize);
+        assert_eq!(plan.tasks[2].safety_category, ToolSafetyCategory::Destructive);
     }
 
     #[test]
@@ -2318,7 +2377,7 @@ mod tests {
             request("read-2", "grep_search", Vec::new()),
         ]);
 
-        assert!(plan.tasks.iter().all(|task| task.can_parallelize));
+        assert!(plan.tasks.iter().all(|task| !task.has_unknown_resource_footprint()));
         assert!(plan
             .tasks
             .iter()
@@ -2509,9 +2568,9 @@ mod tests {
         ]);
 
         assert_eq!(plan.tasks[0].conflicts.len(), 1);
-        assert!(plan.tasks[0].can_parallelize);
+        assert!(!plan.tasks[0].has_unknown_resource_footprint());
         assert_eq!(plan.tasks[0].conflicts[0].tool_call_id, "edit-1");
-        assert_eq!(plan.tasks[0].conflicts[0].kind, "path_overlap");
+        assert_eq!(plan.tasks[0].conflicts[0].kind, "resource_footprint");
         assert_eq!(plan.tasks[1].conflicts[0].tool_call_id, "write-1");
         assert_eq!(plan.tasks[0].successors, vec![1]);
         assert_eq!(plan.tasks[1].predecessors, vec![0]);
@@ -2540,7 +2599,7 @@ mod tests {
         ]);
 
         assert!(plan.tasks.iter().all(|task| task.conflicts.is_empty()));
-        assert!(plan.tasks.iter().all(|task| task.can_parallelize));
+        assert!(plan.tasks.iter().all(|task| !task.has_unknown_resource_footprint()));
     }
 
     #[test]
@@ -2560,79 +2619,151 @@ mod tests {
     #[test]
     fn bounded_read_only_process_needs_no_mutation_checkpoint_but_writes_still_do() {
         let workspace = tempfile::tempdir().unwrap();
-        let lease = tools::ToolHost::builtin("checkpoint-process-contract", workspace.path()).pin_snapshot();
-        let input = serde_json::json!({"language":"python", "code":"print(1)", "input_files":["src/a.rs"]});
-        let request = ToolRequest { tool_use_id:"process".into(), tool_name:"execute_code".into(),
-            input:input.to_string(), depends_on:Vec::new() };
-        let invocation = lease.prepare_governed_invocation(&request.tool_use_id, &request.tool_name, &input, &[]);
+        let lease = tools::ToolHost::builtin("checkpoint-process-contract", workspace.path())
+            .pin_snapshot();
+        let input =
+            serde_json::json!({"language":"python", "code":"print(1)", "input_files":["src/a.rs"]});
+        let request = ToolRequest {
+            tool_use_id: "process".into(),
+            tool_name: "execute_code".into(),
+            input: input.to_string(),
+            depends_on: Vec::new(),
+        };
+        let invocation = lease.prepare_governed_invocation(
+            &request.tool_use_id,
+            &request.tool_name,
+            &input,
+            &[],
+        );
         assert!(tools::tool_orchestrator::effect_is_bounded_read_only_compute(&invocation.effect));
-        let mut plan = GovernedToolCompiler.compile_prepared_partial(workspace.path(), &[request], &[invocation], &Default::default())
-            .unwrap().plan.unwrap();
-        let decision = execution_decision(RuntimeCompileTarget::InlineModel, TaskRisk::Low, &[], &[]);
+        let mut plan = GovernedToolCompiler
+            .compile_prepared_partial(
+                workspace.path(),
+                &[request],
+                &[invocation],
+                &Default::default(),
+            )
+            .unwrap()
+            .plan
+            .unwrap();
+        let decision =
+            execution_decision(RuntimeCompileTarget::InlineModel, TaskRisk::Low, &[], &[]);
         let safe = plan.validate_against_execution_decision(&decision);
         assert!(safe.allowed && !safe.requires_checkpoint, "{safe:?}");
 
         use harness_contract::policy::{PermissionOperation, PermissionResource, PermissionScope};
-        let write = PermissionScope { resource:PermissionResource::File, operation:PermissionOperation::Write,
-            target:Some("out.txt".into()) };
+        let write = PermissionScope {
+            resource: PermissionResource::File,
+            operation: PermissionOperation::Write,
+            target: Some("out.txt".into()),
+        };
         plan.tasks[0].invocation.effect.scopes.push(write);
         plan.tasks[0].effect = plan.tasks[0].invocation.effect.clone();
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint,
-            "a process with a write scope must not bypass the checkpoint boundary");
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint,
+            "a process with a write scope must not bypass the checkpoint boundary"
+        );
         plan.tasks[0].invocation.effect.uses_network = true;
         plan.tasks[0].effect = plan.tasks[0].invocation.effect.clone();
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint,
-            "a networked process must remain conservative");
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint,
+            "a networked process must remain conservative"
+        );
     }
 
     #[test]
     fn checkpoint_uses_effect_scope_for_internal_control_and_keeps_other_writes() {
-        use harness_contract::policy::{EffectExternality, PermissionOperation, PermissionResource, PermissionScope};
-        use harness_contract::tool::{ToolApprovalClass, ToolEffectResolverSpec, ToolPermissionMode};
+        use harness_contract::policy::{
+            EffectExternality, PermissionOperation, PermissionResource, PermissionScope,
+        };
+        use harness_contract::tool::{
+            ToolApprovalClass, ToolEffectResolverSpec, ToolPermissionMode,
+        };
         let input = serde_json::json!({"actions": []});
         let effect = tools::tool_orchestrator::resolve_registered_tool_effect(
-            &ToolEffectResolverSpec { resolver_id: "runtime.agent_action".into(), resolver_version: 2 },
-            "agent_action_batch", &input, ToolPermissionMode::ReadOnly,
+            &ToolEffectResolverSpec {
+                resolver_id: "runtime.agent_action".into(),
+                resolver_version: 2,
+            },
+            "agent_action_batch",
+            &input,
+            ToolPermissionMode::ReadOnly,
         );
-        let request = request_with_input("batch", "agent_action_batch", &input.to_string(), Vec::new());
+        let request = request_with_input(
+            "batch",
+            "agent_action_batch",
+            &input.to_string(),
+            Vec::new(),
+        );
         let workspace = std::env::current_dir().unwrap();
-        let mut plan = GovernedToolCompiler.compile(&workspace, &[request], |_, _|
-            Some((effect.clone(), 1, "original-control".to_string()))).unwrap();
-        let decision = execution_decision(RuntimeCompileTarget::InlineModel, TaskRisk::Low, &[], &[]);
+        let mut plan = GovernedToolCompiler
+            .compile(&workspace, &[request], |_, _| {
+                Some((effect.clone(), 1, "original-control".to_string()))
+            })
+            .unwrap();
+        let decision =
+            execution_decision(RuntimeCompileTarget::InlineModel, TaskRisk::Low, &[], &[]);
         assert!(plan.validate_against_execution_decision(&decision).allowed);
-        assert!(!plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            !plan
+                .validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let original = plan.tasks[0].invocation.effect.clone();
         let mut changed = original.clone();
-        changed.scopes.push(PermissionScope { resource: PermissionResource::File,
-            operation: PermissionOperation::Write, target: Some("out.txt".into()) });
+        changed.scopes.push(PermissionScope {
+            resource: PermissionResource::File,
+            operation: PermissionOperation::Write,
+            target: Some("out.txt".into()),
+        });
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let mut changed = original.clone();
         changed.assessment.externality = EffectExternality::Unknown;
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let mut changed = original.clone();
         changed.uses_network = true;
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let mut changed = original.clone();
         changed.scopes.clear();
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let mut changed = original.clone();
         changed.spawns_process = true;
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let mut changed = original.clone();
         changed.required_permission = ToolPermissionMode::WorkspaceWrite;
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            plan.validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         let mut changed = original.clone();
         changed.effect_kind = ToolEffectKind::Unknown;
         plan.tasks[0].invocation.effect = changed.clone();
@@ -2650,7 +2781,11 @@ mod tests {
         changed.uses_network = true;
         plan.tasks[0].invocation.effect = changed.clone();
         plan.tasks[0].effect = changed;
-        assert!(!plan.validate_against_execution_decision(&decision).requires_checkpoint);
+        assert!(
+            !plan
+                .validate_against_execution_decision(&decision)
+                .requires_checkpoint
+        );
         plan.tasks[0].invocation.effect = original;
         assert!(!plan.validate_against_execution_decision(&decision).allowed);
     }
@@ -2922,7 +3057,7 @@ mod tests {
             task.resource_scope.kind == "internal_transaction"
                 && task.predecessors.is_empty()
                 && task.depends_on.is_empty()
-                && task.can_parallelize
+                && !task.has_unknown_resource_footprint()
         }));
         assert!(plan.tasks.iter().all(|task| task.conflicts.is_empty()));
     }

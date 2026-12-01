@@ -249,6 +249,8 @@ pub mod pairing;
 pub mod profile;
 #[path = "infrastructure/projection.rs"]
 pub mod projection;
+#[path = "projection/observer_cursor.rs"]
+pub mod observer_cursor;
 #[path = "provider/outcome_selector.rs"]
 pub mod provider_outcome_selector;
 #[path = "provider/prefix_attribution.rs"]
@@ -429,7 +431,7 @@ pub use context_evidence::{
     audit_projection as project_evidence_audit, AuditProjection, ModelReceipt,
 };
 pub use context_fanout::{plan_context_fanout, ContextFanoutPlan, FanoutToolCall};
-pub use context_tool_exposure::{ToolExposurePlanner, ToolExposurePolicy, ToolExposureState};
+pub use context_tool_exposure::{ExposurePlan, FallbackPolicy, IntentProfile, SERIAL_READ_ONLY_MINIMAL, SERIAL_READ_ONLY_MINIMAL_TOOLS, ToolExposureOverlay, ToolExposureResolver, ToolExposureRole, ToolExposurePlanner, ToolExposurePolicy, ToolExposureState};
 pub use conversation::{
     build_cc_memory_config, image_user_message_from_path, memory_project_id_for_workspace,
     ApiClient, ApiClientStream, ApiRequest, AssistantEvent, AssistantItemKind, AutoCompactionEvent,
@@ -680,7 +682,7 @@ pub use remote::{
     RemoteSessionContext, UpstreamProxyBootstrap, UpstreamProxyState, DEFAULT_REMOTE_BASE_URL,
     DEFAULT_SESSION_TOKEN_PATH, DEFAULT_SYSTEM_CA_BUNDLE, NO_PROXY_HOSTS, UPSTREAM_PROXY_ENV_KEYS,
 };
-pub use request_compiler::{PreparedRequestBasis, PreparedRequestCompiler, RequestCompilerStats};
+pub use request_compiler::{PreparedProviderRequest, PreparedRequestAudit, PreparedRequestCompiler, PreparedRequestContract, RequestCompilerStats};
 pub use resources::{
     render_resource_context_markdown, resource_hint, ResourceCapabilityIndex,
     ResourceCapabilitySnapshot, ResourceEvidence, ResourceHint, ResourceKind,

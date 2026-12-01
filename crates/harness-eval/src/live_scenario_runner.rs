@@ -2130,6 +2130,8 @@ pub fn run_live_gateway_scenarios(options: &HarnessEvalRunnerOptions) -> Value {
         claim_scope,
         u5_deadline: None,
         u5_host: None,
+        timeline_bodies: std::sync::Mutex::new(BTreeMap::new()),
+        message_bodies: std::sync::Mutex::new(BTreeMap::new()),
     };
     runner.run(provider_token_telemetry_limit)
 }
@@ -2143,6 +2145,11 @@ struct LiveScenarioRunner {
     claim_scope: LiveClaimScope,
     u5_deadline: Option<Instant>,
     u5_host: Option<std::sync::Arc<U5Host>>,
+    /// Exact RuntimeEvent bodies are evidence, not cursor state. They are kept
+    /// separately from the observer's compact refs and materialized only for
+    /// receipt-bound analysis.
+    timeline_bodies: std::sync::Mutex<BTreeMap<String, Value>>,
+    message_bodies: std::sync::Mutex<BTreeMap<String, Value>>,
 }
 
 #[derive(Clone, Copy)]
@@ -2785,7 +2792,7 @@ impl LiveScenarioRunner {
                 if expected_length.is_some_and(|size| size != body.len() as u64) {
                     return Err("U5 resource body length mismatch".into());
                 }
-                let page: Value = serde_json::from_slice(&body)
+                let mut page: Value = serde_json::from_slice(&body)
                     .map_err(|_| "U5 invalid resource timeline JSON")?;
                 if page["session_id"] != *session
                     || page.get("cursor")
@@ -2795,6 +2802,7 @@ impl LiveScenarioRunner {
                 {
                     return Err("U5 resource page Session/cursor/completeness mismatch".into());
                 }
+                self.hydrate_timeline_page(session, &mut page)?;
                 let events = page["events"]
                     .as_array()
                     .ok_or("U5 resource page events missing")?;
@@ -2892,6 +2900,8 @@ impl LiveScenarioRunner {
             claim_scope: self.claim_scope,
             u5_deadline: Some(deadline),
             u5_host: self.u5_host.clone(),
+            timeline_bodies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            message_bodies: std::sync::Mutex::new(std::collections::BTreeMap::new()),
         };
         let inputs = u5_inputs();
         let mut reads = Vec::new();
@@ -3912,6 +3922,8 @@ impl LiveScenarioRunner {
                 claim_scope: self.claim_scope,
                 u5_deadline: None,
                 u5_host: Some(host.clone()),
+                timeline_bodies: std::sync::Mutex::new(BTreeMap::new()),
+                message_bodies: std::sync::Mutex::new(BTreeMap::new()),
             };
             return runner.run_u5_pair(mode, spec, provider_token_telemetry_limit, host.as_ref());
         }
@@ -4695,6 +4707,14 @@ impl LiveScenarioRunner {
         let turn_id = Some(turn_id);
         let execution_id_ref = execution_id.as_deref().expect("admitted root");
         let turn_id_ref = turn_id.as_deref().expect("admitted turn");
+        self.timeline_bodies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.message_bodies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         let mut observer = LiveScenarioObserver::default();
         let terminal = self.wait_for_terminal_message(
             &session_id,
@@ -4721,7 +4741,7 @@ impl LiveScenarioRunner {
                 started,
                 &mut trace,
             );
-            let (observation_trace, observation_integrity) = observer.finalize();
+            let (mut observation_trace, observation_integrity) = observer.finalize();
             if let Some(object) = diagnostics.as_object_mut() {
                 object.insert("observation_integrity".to_string(), observation_integrity);
             }
@@ -4747,6 +4767,7 @@ impl LiveScenarioRunner {
                     ),
                 );
             }
+            self.materialize_observation_trace(&mut observation_trace);
             trace.extend(observation_trace);
             // The observer may end its own look; it may not end the work.
             // A stop that read a registered terminal fact leaves nothing
@@ -4802,10 +4823,11 @@ impl LiveScenarioRunner {
                 started,
                 &mut trace,
             );
-            let (observation_trace, observation_integrity) = observer.finalize();
+            let (mut observation_trace, observation_integrity) = observer.finalize();
             if let Some(object) = diagnostics.as_object_mut() {
                 object.insert("observation_integrity".into(), observation_integrity);
             }
+            self.materialize_observation_trace(&mut observation_trace);
             trace.extend(observation_trace);
             let agentic_program = self
                 .root_agentic_program(&session_id, turn_id_ref, &mut trace)
@@ -4944,7 +4966,7 @@ impl LiveScenarioRunner {
                 v2_known_failure = true;
             }
         }
-        let (observation_trace, observation_integrity) = observer.finalize();
+        let (mut observation_trace, observation_integrity) = observer.finalize();
         let observation_passed = observation_integrity.get("status").and_then(Value::as_str)
             == Some("passed")
             && observation_integrity
@@ -4965,6 +4987,7 @@ impl LiveScenarioRunner {
             "evidence": observation_integrity.clone(),
         }));
         acceptance.passed &= observation_passed;
+        self.materialize_observation_trace(&mut observation_trace);
         trace.extend(observation_trace);
         let is_v2 = matches!(
             spec.acceptance,
@@ -5217,7 +5240,7 @@ impl LiveScenarioRunner {
             // and a readable projection keeps authority through the exits
             // above.
             if let Some((class, commit_cursor)) = root_terminal_awaiting_review_reconstruction(
-                &observer.timeline(),
+                &self.materialized_timeline(&observer.timeline()),
                 root_execution_id,
                 finalized_non_success.as_deref(),
                 &root_terminal,
@@ -5252,7 +5275,8 @@ impl LiveScenarioRunner {
             // so stop now and release the lineage instead of burning the rest
             // of the window. The state machine is not touched: 035-3 owns the
             // absent terminal for unknown custody.
-            let unknown_custody_rounds = lease_custody_unknown_streak(&observer.timeline());
+            let unknown_custody_rounds =
+                lease_custody_unknown_streak(&self.materialized_timeline(&observer.timeline()));
             if unknown_custody_rounds >= LEASE_CUSTODY_UNKNOWN_STREAK
                 && finalized_non_success.is_none()
                 && root_terminal != RootExecutionTerminal::Completed
@@ -5288,7 +5312,10 @@ impl LiveScenarioRunner {
             // `poll_timeline_deltas` propagates it as an inferred stop.
             if finalized_non_success.is_none() && root_terminal != RootExecutionTerminal::Completed
             {
-                let halt = silent_custody_free_halt(&observer.timeline(), silent_stall_now_ms());
+                let halt = silent_custody_free_halt(
+                    &self.materialized_timeline(&observer.timeline()),
+                    silent_stall_now_ms(),
+                );
                 if let Some(halt) = halt {
                     observer.mark_stalled();
                     let silence_ms = halt.silence_ms;
@@ -5529,7 +5556,10 @@ impl LiveScenarioRunner {
     ) -> Result<(), String> {
         for _ in 0..MAX_DRAIN_PAGES_PER_PROBE {
             let path = observer.message_path(session_id);
-            let response = self.get_json(&path);
+            let mut response = self.get_json(&path);
+            if let Ok(page) = response.as_mut() {
+                self.hydrate_message_page(session_id, observer, page)?;
+            }
             let page = observer.observe_message_page(&path, &response, elapsed_ms)?;
             response.as_ref().map_err(Clone::clone)?;
             if !page.has_more {
@@ -5540,6 +5570,131 @@ impl LiveScenarioRunner {
             "message pagination exceeded {} pages without draining",
             MAX_DRAIN_PAGES_PER_PROBE
         ))
+    }
+
+    /// A message index row is only a receipt. Read the body at its exact
+    /// sequence before the observer records it, so no later consumer can
+    /// mistake a receipt for the message it describes.
+    fn hydrate_message_page(
+        &self,
+        session_id: &str,
+        observer: &LiveScenarioObserver,
+        page: &mut Value,
+    ) -> Result<(), String> {
+        let Some(messages) = page.get_mut("messages").and_then(Value::as_array_mut) else {
+            return Ok(());
+        };
+        for message in messages {
+            if message.get("blocks").is_some() {
+                if let Some(id) = message
+                    .get("id")
+                    .or_else(|| message.get("message_id"))
+                    .and_then(Value::as_str)
+                {
+                    self.message_bodies
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(id.to_string(), message.clone());
+                }
+                continue;
+            }
+            let Some(sequence) = message.get("sequence").and_then(Value::as_u64) else {
+                continue;
+            };
+            let path = observer.message_body_path(session_id, sequence);
+            let exact = self.get_json(&path)?;
+            if exact.get("session_id").and_then(Value::as_str) != Some(session_id) {
+                return Err("exact message body session identity mismatch".into());
+            }
+            let Some(bodies) = exact.get("messages").and_then(Value::as_array) else {
+                return Err("exact message body lacks messages array".into());
+            };
+            if bodies.len() != 1 {
+                return Err("exact message body read did not return one message".into());
+            }
+            let body = &bodies[0];
+            if body.get("session_id").and_then(Value::as_str) != Some(session_id)
+                || body.get("sequence").and_then(Value::as_u64) != Some(sequence)
+                || body.get("id").or_else(|| body.get("message_id"))
+                    != message.get("id").or_else(|| message.get("message_id"))
+            {
+                return Err("exact message body identity mismatch".into());
+            }
+            if let Some(expected) = message.get("payload_fingerprint").and_then(Value::as_str) {
+                if expected != payload_fingerprint(body) {
+                    return Err("exact message body fingerprint mismatch".into());
+                }
+            }
+            if let Some(id) = body
+                .get("id")
+                .or_else(|| body.get("message_id"))
+                .and_then(Value::as_str)
+            {
+                self.message_bodies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(id.to_string(), body.clone());
+            }
+            *message = body.clone();
+        }
+        Ok(())
+    }
+
+    /// Resolve compact timeline refs through the Gateway's exact event-id read.
+    /// The cursor remains owned by the observer; this method never replays or
+    /// advances it to obtain a body.
+    fn hydrate_timeline_page(&self, session_id: &str, page: &mut Value) -> Result<(), String> {
+        hydrate_timeline_page_with(session_id, page, &self.timeline_bodies, |path| {
+            self.get_json(path)
+        })
+    }
+
+    fn materialized_timeline(&self, compact: &Value) -> Value {
+        materialized_timeline_with(compact, &self.timeline_bodies)
+    }
+
+    /// Observer records intentionally retain compact refs. Receipt-bound
+    /// evaluators (for example U7/U8) still need the exact bodies, so restore
+    /// them in the final trace without changing the observer's cursor ledger.
+    fn materialize_observation_trace(&self, trace: &mut [Value]) {
+        let timeline_bodies = self
+            .timeline_bodies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let message_bodies = self
+            .message_bodies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for row in trace {
+            if let Some(events) = row
+                .pointer_mut("/response/events")
+                .and_then(Value::as_array_mut)
+            {
+                for event in events {
+                    if let Some(id) = event.get("event_id").and_then(Value::as_str) {
+                        if let Some(body) = timeline_bodies.get(id) {
+                            *event = body.clone();
+                        }
+                    }
+                }
+            }
+            if let Some(messages) = row
+                .pointer_mut("/response/messages")
+                .and_then(Value::as_array_mut)
+            {
+                for message in messages {
+                    if let Some(id) = message
+                        .get("id")
+                        .or_else(|| message.get("message_id"))
+                        .and_then(Value::as_str)
+                    {
+                        if let Some(body) = message_bodies.get(id) {
+                            *message = body.clone();
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Drain every durable Session/Runtime timeline delta from the last v2
@@ -5554,7 +5709,10 @@ impl LiveScenarioRunner {
     ) -> Result<(), String> {
         for _ in 0..MAX_DRAIN_PAGES_PER_PROBE {
             let path = observer.timeline_path(session_id);
-            let response = self.get_json(&path);
+            let mut response = self.get_json(&path);
+            if let Ok(page) = response.as_mut() {
+                self.hydrate_timeline_page(session_id, page)?;
+            }
             let page = observer.observe_timeline_page(&path, &response, elapsed_ms)?;
             response.as_ref().map_err(Clone::clone)?;
             if !page.has_more {
@@ -5589,7 +5747,7 @@ impl LiveScenarioRunner {
             response.unwrap_or_else(|error| json!({"error": error}))
         });
         json!({
-            "timeline": observer.timeline(),
+            "timeline": self.materialized_timeline(&observer.timeline()),
             "timeline_collection_error": timeline_error,
             "projection": projection.unwrap_or(Value::Null),
             // Where an Agent-first turn actually stopped, derived from the
@@ -5598,7 +5756,7 @@ impl LiveScenarioRunner {
             // checklist the framework owns; the model's own judgement is what
             // advances it, so knowing which rung was never reached is the whole
             // answer to "where did it stop".
-            "agentic_progress": Self::agentic_progress_from_timeline(&observer.timeline()),
+            "agentic_progress": Self::agentic_progress_from_timeline(&self.materialized_timeline(&observer.timeline())),
         })
     }
 
@@ -5786,7 +5944,7 @@ impl LiveScenarioRunner {
             ));
             if let Err(error) = actor.maintain_receipt_authority() {
                 return DescendantTeamWait {
-                    timeline: observer.timeline(),
+                    timeline: self.materialized_timeline(&observer.timeline()),
                     projections: Vec::new(),
                     agentic_program: None,
                     acceptance: LiveAcceptanceResult {
@@ -5806,7 +5964,7 @@ impl LiveScenarioRunner {
                     observer,
                 )
                 .err();
-            let mut timeline = observer.timeline();
+            let mut timeline = self.materialized_timeline(&observer.timeline());
             // The public projection makes child execution lineage explicit. A
             // session ingress graph often delegates provider/tool/team work to
             // descendants, so reporting only the root would incorrectly claim
@@ -9980,6 +10138,124 @@ fn failed_scenario_with_session_execution_and_program(
         "collected_evidence": collected_evidence,
         "production_trace": production_trace.unwrap_or(Value::Null),
     })
+}
+
+pub(crate) type TimelineBodies = std::sync::Mutex<BTreeMap<String, Value>>;
+
+/// Resolve compact timeline refs through exact event-id reads without moving
+/// the observer cursor. Shared by the live runner and paired-performance
+/// consumer so both analyze the same receipt-bound bodies.
+pub(crate) fn hydrate_timeline_page_with(
+    session_id: &str,
+    page: &mut Value,
+    timeline_bodies: &TimelineBodies,
+    mut get_json: impl FnMut(&str) -> Result<Value, String>,
+) -> Result<(), String> {
+    let Some(events) = page.get_mut("events").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for event in events {
+        if event.get("payload").is_some() {
+            if let Some(event_id) = event.get("event_id").and_then(Value::as_str) {
+                timeline_bodies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(event_id.to_string(), event.clone());
+            }
+            continue;
+        }
+        let Some(event_id) = event.get("event_id").and_then(Value::as_str) else {
+            return Err("compact timeline event lacks event_id".into());
+        };
+        let mut url = reqwest::Url::parse("http://observer.invalid/api/runtime/timeline")
+            .expect("static observer URL");
+        url.query_pairs_mut()
+            .append_pair("session_id", session_id)
+            .append_pair("event_id", event_id);
+        let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+        let exact = get_json(&path)?;
+        if exact.get("session_id").and_then(Value::as_str) != Some(session_id)
+            || exact.get("exact").and_then(Value::as_bool) != Some(true)
+            || exact.get("body_observed").and_then(Value::as_bool) != Some(true)
+        {
+            return Err("exact timeline body was not observed for its receipt".into());
+        }
+        let Some(bodies) = exact.get("events").and_then(Value::as_array) else {
+            return Err("exact timeline body lacks events array".into());
+        };
+        if bodies.len() != 1 {
+            return Err("exact timeline body read did not return one event".into());
+        }
+        let body = &bodies[0];
+        validate_exact_timeline_event(event, body)?;
+        if let Some(expected) = event.get("payload_fingerprint").and_then(Value::as_str) {
+            if expected != payload_fingerprint(&body["payload"]) {
+                return Err("exact timeline payload fingerprint mismatch".into());
+            }
+        }
+        if let Some(expected) = event.get("event_fingerprint").and_then(Value::as_str) {
+            if expected != payload_fingerprint(body) {
+                return Err("exact timeline event fingerprint mismatch".into());
+            }
+        }
+        timeline_bodies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(event_id.to_string(), body.clone());
+        *event = body.clone();
+    }
+    Ok(())
+}
+
+pub(crate) fn materialized_timeline_with(
+    compact: &Value,
+    timeline_bodies: &TimelineBodies,
+) -> Value {
+    let mut timeline = compact.clone();
+    let Some(events) = timeline.get_mut("events").and_then(Value::as_array_mut) else {
+        return timeline;
+    };
+    let bodies = timeline_bodies
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for event in events {
+        if event.get("payload").is_some() {
+            continue;
+        }
+        let Some(event_id) = event.get("event_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(body) = bodies.get(event_id) {
+            *event = body.clone();
+        }
+    }
+    timeline
+}
+
+fn payload_fingerprint(value: &Value) -> String {
+    let bytes = serde_json::to_vec(value).unwrap_or_default();
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+
+fn validate_exact_timeline_event(receipt: &Value, body: &Value) -> Result<(), String> {
+    for field in [
+        "event_id",
+        "source",
+        "sequence",
+        "commit_cursor",
+        "transaction_index",
+    ] {
+        if receipt.get(field).is_some() && receipt.get(field) != body.get(field) {
+            return Err(format!("exact timeline event {field} identity mismatch"));
+        }
+    }
+    if receipt.get("stream_id").is_some() && receipt.get("stream_id") != body.get("stream_id") {
+        return Err("exact timeline event stream identity mismatch".into());
+    }
+    if receipt.get("kind") != body.get("kind") || receipt.get("status") != body.get("status") {
+        return Err("exact timeline event receipt mismatch".into());
+    }
+    Ok(())
 }
 
 fn message_text(message: &Value) -> String {

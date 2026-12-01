@@ -694,6 +694,8 @@ fn u5_fixture_runner(url: &str) -> LiveScenarioRunner {
         claim_scope: LiveClaimScope::Focused,
         u5_deadline: None,
         u5_host: None,
+        timeline_bodies: std::sync::Mutex::new(BTreeMap::new()),
+        message_bodies: std::sync::Mutex::new(BTreeMap::new()),
     }
 }
 
@@ -953,6 +955,7 @@ fn u5_local_job(job: impl std::future::Future<Output = ()> + Send) {
         model: "fixture-no-model".into(),
         reasoning_effort_override: None,
         request_compiler_cache_hit: false,
+        prepared_request_audit: None,
         budget: runtime::context_ledger::RequestBudgetReport::for_attempt(
             "fixture-no-model",
             1000,
@@ -2045,6 +2048,7 @@ fn u5_no_real_u5_single_case_http_consumers_confirm_delivery_and_reject_wrong_ac
     // Reuse the established root-outcome contract, adding the observer's page identity.
     let mut timeline =
         successful_root_outcome_timeline(json!({"has_more":false,"next_cursor":"v2:0:30:0"}));
+    timeline["events"][0]["event_id"] = json!("outcome-1");
     timeline["events"][0]["source"] = json!("runtime");
     timeline["events"][0]["sequence"] = json!(1);
     timeline["events"][0]["commit_cursor"] = json!(30);
@@ -2079,6 +2083,10 @@ fn u5_no_real_u5_single_case_http_consumers_confirm_delivery_and_reject_wrong_ac
             (
                 "GET /api/sessions/session-1/messages?from_seq=0&limit=200",
                 json!({"messages":[{"id":"assistant:input-1","role":"assistant","sequence":0}],"next_seq":1,"has_more":false}),
+            ),
+            (
+                "GET /api/sessions/session-1/messages?from_seq=0&limit=1",
+                json!({"session_id":"session-1","messages":[{"id":"assistant:input-1","session_id":"session-1","role":"assistant","sequence":0,"blocks":[],"created_at_ms":1}],"next_seq":1,"has_more":false}),
             ),
             (
                 "GET /api/sessions/session-1/execution/live",
@@ -2283,6 +2291,123 @@ fn u5_subinput_envelopes_keep_exact_read_grants_and_original_business_oracles() 
                 "root"
             )
             .passed
+    );
+}
+
+#[test]
+fn timeline_poll_reads_exact_event_body_before_metrics_analysis() {
+    const PAGE: &str = "GET /api/runtime/timeline?session_id=session-1&limit=500";
+    const EXACT: &str = "GET /api/runtime/timeline?session_id=session-1&event_id=event-1";
+    let body = json!({
+        "event_id":"event-1", "source":"runtime", "stream_id":"session:session-1",
+        "sequence":1, "commit_cursor":1, "transaction_index":0,
+        "kind":"model.step_bound", "status":null, "refs":[], "created_at_ms":1,
+        "payload":{"identity":{"step_id":"step-1"},"provider_attempt":{"attempt_id":"attempt-1"}}
+    });
+    let mut receipt = body.clone();
+    let object = receipt.as_object_mut().unwrap();
+    object.remove("payload");
+    object.insert(
+        "payload_fingerprint".into(),
+        json!(payload_fingerprint(&body["payload"])),
+    );
+    object.insert(
+        "event_fingerprint".into(),
+        json!(payload_fingerprint(&body)),
+    );
+    object.insert("payload_observed".into(), json!(false));
+    let mut fixture = U5SingleCaseHttpFixture::start(vec![
+        (
+            PAGE,
+            json!({"session_id":"session-1","events":[receipt],"has_more":false,"next_cursor":"v2:0:1:0"}),
+        ),
+        (
+            EXACT,
+            json!({"session_id":"session-1","events":[body.clone()],"total":1,"exact":true,"body_observed":true,"has_more":false,"next_cursor":null}),
+        ),
+    ]);
+    let runner = u5_fixture_runner(&fixture.url);
+    let mut observer = LiveScenarioObserver::default();
+    runner
+        .poll_timeline_deltas("session-1", 1, &mut observer)
+        .unwrap();
+    assert_eq!(observer.integrity_report()["timeline_unobserved_bodies"], 0);
+    let timeline = runner.materialized_timeline(&observer.timeline());
+    assert_eq!(timeline["events"][0]["payload"], body["payload"]);
+    assert_eq!(
+        scenario_metrics(&timeline, &[], None, Duration::from_secs(1))["provider_rounds"],
+        1
+    );
+    let requests = fixture.finish();
+    assert_eq!(
+        requests.iter().filter(|(path, _, _)| path == EXACT).count(),
+        1
+    );
+}
+
+#[test]
+fn timeline_exact_body_refuses_an_unobserved_declaration() {
+    const PAGE: &str = "GET /api/runtime/timeline?session_id=session-1&limit=500";
+    const EXACT: &str = "GET /api/runtime/timeline?session_id=session-1&event_id=event-1";
+    let mut fixture = U5SingleCaseHttpFixture::start(vec![
+        (
+            PAGE,
+            json!({"events":[{"event_id":"event-1","source":"runtime","sequence":1,"kind":"model.step_bound"}],"has_more":false,"next_cursor":"v2:0:1:0"}),
+        ),
+        (
+            EXACT,
+            json!({"session_id":"session-1","events":[{"event_id":"event-1","source":"runtime","sequence":1,"kind":"model.step_bound","payload":{"_timeline_body":{"status":"unobserved"}}}],"exact":true,"body_observed":false}),
+        ),
+    ]);
+    let runner = u5_fixture_runner(&fixture.url);
+    let mut observer = LiveScenarioObserver::default();
+    let error = runner
+        .poll_timeline_deltas("session-1", 1, &mut observer)
+        .unwrap_err();
+    assert!(error.contains("not observed"));
+    assert_eq!(observer.timeline_cursor(), None);
+    fixture.finish();
+}
+
+#[test]
+fn message_poll_reads_assistant_body_at_the_receipt_sequence() {
+    const PAGE: &str = "GET /api/sessions/session-1/messages?from_seq=0&limit=200";
+    const EXACT: &str = "GET /api/sessions/session-1/messages?from_seq=0&limit=1";
+    let body = json!({"id":"assistant-1","session_id":"session-1","sequence":0,"role":"assistant","blocks":[{"type":"text","text":"answer"}],"created_at_ms":1});
+    let mut receipt = body.clone();
+    let object = receipt.as_object_mut().unwrap();
+    object.remove("blocks");
+    object.insert(
+        "payload_fingerprint".into(),
+        json!(payload_fingerprint(&body)),
+    );
+    let mut fixture = U5SingleCaseHttpFixture::start(vec![
+        (
+            PAGE,
+            json!({"session_id":"session-1","messages":[receipt],"next_seq":1,"has_more":false}),
+        ),
+        (
+            EXACT,
+            json!({"session_id":"session-1","messages":[body],"next_seq":1,"has_more":false}),
+        ),
+    ]);
+    let runner = u5_fixture_runner(&fixture.url);
+    let mut observer = LiveScenarioObserver::default();
+    runner
+        .poll_message_deltas("session-1", 1, &mut observer)
+        .unwrap();
+    assert_eq!(observer.assistant_message().unwrap()["id"], "assistant-1");
+    assert_eq!(observer.next_message_sequence(), 1);
+    let (mut trace, _) = observer.finalize();
+    runner.materialize_observation_trace(&mut trace);
+    assert_eq!(
+        trace[0]["response"]["messages"][0]["blocks"][0]["text"],
+        "answer"
+    );
+    let requests = fixture.finish();
+    assert_eq!(
+        requests.iter().filter(|(path, _, _)| path == EXACT).count(),
+        1
     );
 }
 
@@ -5440,6 +5565,8 @@ fn u7_correction_producer_patches_the_original_id_before_any_model_request() {
         claim_scope: LiveClaimScope::Focused,
         u5_deadline: None,
         u5_host: None,
+        timeline_bodies: std::sync::Mutex::new(BTreeMap::new()),
+        message_bodies: std::sync::Mutex::new(BTreeMap::new()),
     };
     let (old, new, id, evidence) = runner.prepare_u7_correction().unwrap();
     let frozen = std::path::PathBuf::from(std::env::var("COWD_EVAL_U7_FIXTURE_FILE").unwrap())
@@ -5655,7 +5782,7 @@ fn u8_long_input_uses_original_history_compiler_with_fixed_bounded_scale() {
         let prepared = compiler.prepare(
             &runtime::PromptAssembly::new(vec![]),
             &session.messages_view(),
-            inventory,
+            &inventory,
             0,
             "step-3.7-flash",
         );

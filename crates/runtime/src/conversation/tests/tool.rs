@@ -9,6 +9,7 @@ use futures::{
 };
 
 use super::*;
+use crate::RuntimeEventStore;
 
 pub(crate) fn r1_branch_state(session_id: &str, goal_id: &str) -> TurnGraphState {
     TurnGraphState {
@@ -3671,6 +3672,61 @@ async fn alternating_distinct_inputs_on_the_batch_path_is_not_a_repeat() {
         !text.contains("Runtime refused"),
         "a distinct input must not be refused as a repeat: {text}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serial_read_only_fallback_sets_runtime_ceiling_one() {
+    struct ReadExecutor {
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl ToolExecutor for ReadExecutor {
+        fn tool_discovery_receipt(&self) -> harness_contract::tool::ToolDiscoveryReceipt {
+            declared_host_fixture_catalog(&[("read_file", PermissionMode::ReadOnly)])
+        }
+        fn available_tool_names(&self) -> Vec<String> {
+            vec!["read_file".into()]
+        }
+        fn registered_tool_effect(
+            &self,
+            name: &str,
+            _input: &serde_json::Value,
+        ) -> Option<harness_contract::tool::ToolEffectDescriptor> {
+            use harness_contract::policy::{PermissionOperation, PermissionResource, PermissionScope};
+            use harness_contract::tool::{ToolApprovalClass, ToolEffectDescriptor, ToolEffectKind,
+                ToolIdempotency, ToolPermissionMode};
+            (name == "read_file").then(|| ToolEffectDescriptor {
+                tool_id: name.into(), descriptor_hash: "fallback-read-v1".into(),
+                effect_kind: ToolEffectKind::Read, idempotency: ToolIdempotency::Idempotent,
+                scopes: vec![PermissionScope::new(PermissionResource::File, PermissionOperation::Read)],
+                required_permission: ToolPermissionMode::ReadOnly,
+                approval_class: ToolApprovalClass::None, uses_network: false,
+                spawns_process: false, mutates_packages: false, mutates_system: false,
+                assessment: harness_contract::policy::EffectAssessment::default(),
+            })
+        }
+        async fn execute_output(&self, name: &str, _input: &str)
+            -> Result<harness_contract::context::ToolOutputDraft, ToolError> {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Ok(harness_contract::context::ToolOutputDraft::bounded_inline(format!("{name} complete")))
+        }
+    }
+    let active = Arc::new(AtomicUsize::new(0));
+    let max_active = Arc::new(AtomicUsize::new(0));
+    let mut runtime = crate::ConversationRuntime::new(
+        Session::new(), FinalAnswerClient,
+        ReadExecutor { active: Arc::clone(&active), max_active: Arc::clone(&max_active) },
+        PermissionPolicy::new(PermissionMode::ReadOnly), vec!["read only".into()],
+    ).without_memory()
+     .with_runtime_event_store(Arc::new(RuntimeEventStore::for_test()));
+    runtime.activate_provider_fallback();
+    runtime.begin_turn_strategy("fallback-serial", "read two files").unwrap();
+    assert_eq!(runtime.effective_tool_concurrency_ceiling(), 1);
+    assert_eq!(max_active.load(Ordering::SeqCst), 0);
 }
 
 #[test]

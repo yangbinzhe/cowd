@@ -792,6 +792,7 @@ fn synchronous_stream_collection_creates_the_stream_inside_tokio() {
             model: "test".to_string(),
             reasoning_effort_override: None,
             request_compiler_cache_hit: false,
+            prepared_request_audit: None,
             budget: crate::context_ledger::RequestBudgetReport::for_attempt(
                 "test", 128_000, 4_096, 128, 256, 0,
             ),
@@ -2169,6 +2170,7 @@ fn stable_prefix_metrics_track_wire_identity_and_provider_native_cache() {
         model: "test".to_string(),
         reasoning_effort_override: None,
         request_compiler_cache_hit: cache_hit,
+        prepared_request_audit: None,
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "test", 32_768, 4_096, 128, 256, 0,
         ),
@@ -2944,7 +2946,24 @@ async fn external_resume_context_enters_prompt_and_envelope_without_memory() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn recent_tool_trace_enters_next_prompt_and_envelope() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Arc::new(crate::test_support::session_store());
     let session = Session::new();
+    store.create_session(&session::SessionRecord {
+        session_id: session.session_id.clone(),
+        platform: "test".into(),
+        chat_id: "recent-tool-trace".into(),
+        user_id: None,
+        model: None,
+        created_at: "2026-11-01T00:00:00Z".into(),
+        last_activity: "2026-11-01T00:00:00Z".into(),
+        message_count: 0,
+        reset_policy: "manual".into(),
+        metadata_json: None,
+        input_tokens: 0,
+        output_tokens: 0,
+        status: "active".into(),
+    }).await.unwrap();
     let rt = ConversationRuntime::new(
         session,
         MockApi,
@@ -2952,12 +2971,24 @@ async fn recent_tool_trace_enters_next_prompt_and_envelope() {
         PermissionPolicy::new(PermissionMode::WorkspaceWrite),
         vec!["stable system".to_string()],
     )
-    .without_memory();
+    .without_memory()
+    .with_artifact_store(Arc::new(crate::ArtifactStore::for_test(
+        temp.path().join("artifacts"),
+        crate::ArtifactStoreConfig::default(),
+    ).unwrap()))
+    .with_session_journal_port(crate::session_runtime_port::TestSessionPortAdapter::new(
+        Arc::clone(&store),
+    ))
+    .with_session_history_reader(Arc::new(store.history_reader()));
 
+    let output = "cargo test passed for context runtime".to_string();
+    let (evidence, _) = rt.record_tool_raw_evidence(
+        "tool-1", "bash", "input-hash", &output, false, 1, None,
+    ).await.unwrap();
     let tool_result = ConversationMessage::tool_result(
             "tool-1".to_string(),
             "bash".to_string(),
-            "Tool `bash` completed. Evidence: tool://tool-raw-tool-1-deadbeef. cargo test passed for context runtime".to_string(),
+            format!("Tool `bash` completed. Evidence: tool://{}. {output}", evidence.id()),
             false,
         );
     rt.remember_tool_trace_from_message(&tool_result);
@@ -2977,7 +3008,7 @@ async fn recent_tool_trace_enters_next_prompt_and_envelope() {
         .any(|item| item.source == ContextSourceKind::ToolTrace));
     assert!(envelope.selected.iter().any(|item| item
         .evidence
-        .contains(&"tool://tool-raw-tool-1-deadbeef".to_string())));
+        .contains(&format!("tool://{}", evidence.id()))));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4035,20 +4066,29 @@ async fn goal_state_is_emitted_as_a_volatile_tail_section() {
     )
     .without_memory();
 
-    rt.push_next_model_context_item(ContextItem::new(
+    let mut goal_state = ContextItem::new(
         "goal-state:node-1".to_string(),
         ContextSourceKind::Task,
         ContextRole::Instruction,
         "#GoalState {\"elapsed_ms\":41489,\"rounds\":1}".to_string(),
-    ));
-    rt.push_next_model_context_item(ContextItem::new(
+    );
+    goal_state.authority = ContextAuthority::System;
+    rt.push_next_model_context_item(goal_state);
+    let mut stable_packet = ContextItem::new(
         "workspace:orientation".to_string(),
         ContextSourceKind::Workspace,
-        ContextRole::Orientation,
+        ContextRole::Instruction,
         "orientation content".to_string(),
-    ));
+    );
+    stable_packet.authority = ContextAuthority::System;
+    rt.push_next_model_context_item(stable_packet);
 
-    let prompt = rt.prepare_reality_context("turn").await;
+    // Use an explicit lease: full-suite tests mutate process-global provider
+    // configuration, and this fixture is only testing GoalState routing.
+    let prompt = rt.prepare_reality_context_with_budget("turn", 1_000_000).await;
+    let envelope = rt.last_context_envelope().expect("context envelope");
+    assert!(envelope.selected.iter().any(|item| item.id == "goal-state:node-1"),
+        "GoalState must survive selection before volatile-tail routing: {:?}", envelope.omitted);
 
     assert!(
         prompt

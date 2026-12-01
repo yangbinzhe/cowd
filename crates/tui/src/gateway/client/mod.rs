@@ -4,6 +4,7 @@
 //! all path construction is centralized here. P6 moves those methods behind
 //! the domain modules without changing their public behavior.
 
+pub(crate) mod observer;
 pub(crate) mod platform;
 pub(crate) mod runtime;
 pub(crate) mod session;

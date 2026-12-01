@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use harness_contract::context::{ContextComponentUsage, ContextLedgerProjection};
 use serde::{Deserialize, Serialize};
@@ -144,7 +144,8 @@ impl RequestBudgetReport {
     pub fn record_rendered_input(&mut self, tokens: u64, source: impl Into<String>) {
         self.rendered_input_tokens = Some(tokens);
         self.render_estimate_source = Some(source.into());
-        self.executable = self.executable && self.input_total_tokens() <= self.hard_input_cap_tokens;
+        self.executable =
+            self.executable && self.input_total_tokens() <= self.hard_input_cap_tokens;
     }
 }
 
@@ -191,7 +192,6 @@ pub struct ContextLedger {
     tool_result_limit: u64,
     tool_result_consumed: u64,
     entries: Vec<ContextLedgerEntry>,
-    evidence_hashes: BTreeSet<String>,
     request_sequence: usize,
     calibrated_input_tokens: Option<u64>,
 }
@@ -204,7 +204,6 @@ impl ContextLedger {
             tool_result_limit: tool_result_limit.min(max_tokens).max(1),
             tool_result_consumed: 0,
             entries: Vec::new(),
-            evidence_hashes: BTreeSet::new(),
             request_sequence: 0,
             calibrated_input_tokens: None,
         }
@@ -302,11 +301,6 @@ impl ContextLedger {
     pub fn remaining_tool_result_tokens(&self) -> u64 {
         self.tool_result_limit
             .saturating_sub(self.tool_result_consumed)
-    }
-
-    #[must_use]
-    pub fn register_evidence_hash(&mut self, hash: impl Into<String>) -> bool {
-        self.evidence_hashes.insert(hash.into())
     }
 
     #[must_use]

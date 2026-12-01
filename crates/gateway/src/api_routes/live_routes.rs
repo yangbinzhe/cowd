@@ -779,6 +779,18 @@ async fn abort_and_join_live_sources(tasks: &mut JoinSet<()>) {
     }
 }
 
+struct SessionReplayProgress {
+    cursor: u64,
+    complete: bool,
+}
+
+impl SessionReplayProgress {
+    fn apply(&mut self, page: &message_routes::ReplayTerminalPage) {
+        self.cursor = self.cursor.max(page.last_cursor.unwrap_or(self.cursor));
+        self.complete = !page.has_more && !page.requires_resync;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_session_source(
     state: Arc<AppState>,
@@ -814,11 +826,19 @@ async fn run_session_source(
 
     const PAGE_SIZE: usize = 500;
     const MAX_PAGES: usize = 100;
+    let mut replay = SessionReplayProgress {
+        cursor,
+        complete: false,
+    };
     for _ in 0..MAX_PAGES {
         let page = message_routes::replay_materialized_terminal_events(
-            &state, &source.id, cursor, PAGE_SIZE,
+            &state,
+            &source.id,
+            replay.cursor,
+            PAGE_SIZE,
         )
         .await;
+        replay.apply(&page);
         for raw in page.events {
             let payload = serde_json::from_str(&raw).unwrap_or_else(|_| {
                 serde_json::json!({"type": "session_stream_resync", "reason": "invalid_replay"})
@@ -840,13 +860,26 @@ async fn run_session_source(
                 event_cursor,
             );
         }
-        if page.requires_resync {
+        if page.requires_resync || replay.complete {
             break;
         }
-        cursor = cursor.max(page.last_cursor.unwrap_or(cursor));
-        if !page.has_more {
-            break;
-        }
+    }
+    cursor = replay.cursor;
+    // Never publish Connected after a byte-short/retention-limited replay. The
+    // client must reconcile from the last fully applied cursor instead of
+    // treating an unread suffix as a complete baseline.
+    if !replay.complete {
+        queue_source_resync(
+            &tx,
+            &terminal,
+            &entry,
+            revision,
+            &source,
+            cursor,
+            "session replay exceeded its bounded page budget or requires resync",
+        );
+        mark_source_baseline_ready(&mut baseline_ready);
+        return;
     }
 
     let baseline = envelope(
@@ -2799,6 +2832,35 @@ mod tests {
         mutate(&mut checkpoint);
         let key = derive_checkpoint_key(&TEST_CHECKPOINT_SECRET, checkpoint.key_revision).unwrap();
         sign_checkpoint(&checkpoint, &key, entry.limits.checkpoint_max_bytes).unwrap()
+    }
+
+    #[test]
+    fn session_replay_never_marks_an_incomplete_page_connected() {
+        let mut progress = SessionReplayProgress {
+            cursor: 4,
+            complete: false,
+        };
+        progress.apply(&message_routes::ReplayTerminalPage {
+            events: vec!["event".into()],
+            has_more: true,
+            last_cursor: Some(5),
+            requires_resync: false,
+        });
+        assert_eq!(progress.cursor, 5);
+        assert!(!progress.complete);
+        progress.apply(&message_routes::ReplayTerminalPage {
+            has_more: true,
+            last_cursor: None,
+            requires_resync: true,
+            ..message_routes::ReplayTerminalPage::default()
+        });
+        assert!(!progress.complete);
+        progress.apply(&message_routes::ReplayTerminalPage {
+            last_cursor: Some(6),
+            ..message_routes::ReplayTerminalPage::default()
+        });
+        assert!(progress.complete);
+        assert_eq!(progress.cursor, 6);
     }
 
     #[test]

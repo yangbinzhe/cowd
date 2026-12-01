@@ -3560,7 +3560,6 @@ where
                 depends_on: call.depends_on.clone(),
             })
             .collect::<Vec<_>>();
-        let _ = crate::intent_planner::infer_tool_dependencies(&mut requests);
         let pending = calls
             .iter()
             .filter(|call| !refused_ids.contains(&call.id))
@@ -4061,6 +4060,19 @@ where
             }
             max_concurrency_observed = report.max_active;
             parallel_batches = usize::from(report.max_active > 1);
+            self.append_execution_runtime_event(
+                RuntimeEventScope::Tool,
+                "tool.schedule.observed",
+                Some("observed".to_string()),
+                report.lifecycles.iter().map(|lifecycle| RuntimeEventRef {
+                    kind: "tool_call".into(), id: lifecycle.task_id.clone(),
+                }).collect(),
+                serde_json::json!({
+                    "plan_id": ticket_context.admission_plan.plan_id,
+                    "lifecycles": report.lifecycles,
+                    "overlap": report.overlap,
+                }),
+            );
             let unknown_effects = ticket_context
                 .unknown_effects
                 .into_inner()

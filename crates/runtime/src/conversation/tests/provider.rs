@@ -302,6 +302,7 @@ async fn outcome_append_failure_leaves_packed_attempt_unknown() {
         turn_id: "turn-fail".to_string(),
         request_sequence: 1,
         request_compiler_cache_hit: false,
+        prepared_request_audit: None,
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "model", 8_192, 1_024, 0, 0, 1,
         ),
@@ -726,6 +727,15 @@ async fn exact_provider_wire_evidence_is_artifact_backed_and_durably_pinned() {
         turn_id: "turn-evidence".to_string(),
         request_sequence: 7,
         request_compiler_cache_hit: true,
+        prepared_request_audit: Some(crate::PreparedRequestAudit {
+            canonical_model_visible_digest: "canonical-request".into(),
+            schema_digest: "schema-digest".into(),
+            profile_id: Some("profile".into()), profile_digest: Some("profile-digest".into()),
+            exposure_digest: Some("exposure-digest".into()),
+            schema_ids: BTreeSet::from(["read_file".into()]),
+            selected_receipt_ids: BTreeSet::from(["tool://receipt".into()]),
+            fallback_id: None,
+        }),
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "test-model",
             128_000,
@@ -829,6 +839,8 @@ async fn exact_provider_wire_evidence_is_artifact_backed_and_durably_pinned() {
         "checked"
     );
     assert_eq!(body["provider_request"]["request_context"]["attempt"], 7);
+    assert_eq!(body["prepared_request"]["canonical_model_visible_digest"], "canonical-request");
+    assert_eq!(body["prepared_request"]["selected_receipt_ids"][0], "tool://receipt");
     assert_eq!(artifacts.stats().unwrap().pins, 1);
     let outcome = events
         .events
@@ -1281,6 +1293,7 @@ fn model_observation_promotes_only_a_matching_packed_provider_result() {
         model: "qwen3.8-max".to_string(),
         reasoning_effort_override: None,
         request_compiler_cache_hit: false,
+        prepared_request_audit: None,
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "qwen3.8-max",
             32_768,
@@ -1308,6 +1321,7 @@ fn model_observation_promotes_only_a_matching_packed_provider_result() {
                 turn_id: "unobserved-turn".into(),
                 request_sequence: 2,
                 request_compiler_cache_hit: false,
+                prepared_request_audit: None,
                 budget: request.budget.clone(),
                 attempt: 1,
             },
@@ -1856,6 +1870,7 @@ fn provider_transport_policy_scales_with_actual_request_size() {
         model: "test".to_string(),
         reasoning_effort_override: None,
         request_compiler_cache_hit: false,
+        prepared_request_audit: None,
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "test", 32_768, 4_096, 128, 256, 0,
         ),
@@ -1869,6 +1884,7 @@ fn provider_transport_policy_scales_with_actual_request_size() {
         model: "test".to_string(),
         reasoning_effort_override: None,
         request_compiler_cache_hit: false,
+        prepared_request_audit: None,
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "test", 1_000_000, 32_000, 128, 256, 0,
         ),
@@ -1890,6 +1906,7 @@ fn token_reservation_request() -> ApiRequest {
         model: "test".to_string(),
         reasoning_effort_override: None,
         request_compiler_cache_hit: false,
+        prepared_request_audit: None,
         budget: crate::context_ledger::RequestBudgetReport::for_attempt(
             "test", 1_000, 100, 20, 5, 10,
         ),
@@ -2210,7 +2227,7 @@ fn candidate_packer_accounts_for_history_schema_and_omits_packet_tail() {
             &prompt,
             &history,
             "test",
-            super::ProviderContextInventory {
+            &super::ProviderContextInventory {
                 tool_count: 2,
                 tool_schema_tokens: 1_200,
                 ..Default::default()
@@ -2254,7 +2271,7 @@ fn custom_model_output_budget_preserves_production_input_window() {
             &PromptAssembly::new(vec!["production system policy ".repeat(400)]),
             &history,
             "custom-model-with-generic-cap",
-            super::ProviderContextInventory {
+            &super::ProviderContextInventory {
                 tool_count: 3,
                 tool_schema_tokens: 1_740,
                 ..Default::default()
@@ -2274,6 +2291,7 @@ fn custom_model_output_budget_preserves_production_input_window() {
 #[derive(Clone)]
 struct RouteRecordingApi {
     requests: Arc<std::sync::Mutex<Vec<ApiRequest>>>,
+    exposure: Arc<std::sync::Mutex<Option<harness_contract::tool::ToolExposureProjection>>>,
 }
 
 impl ApiClient for RouteRecordingApi {
@@ -2302,6 +2320,43 @@ impl ApiClient for RouteRecordingApi {
             ]
         };
         Box::pin(futures::stream::iter(events))
+    }
+
+    fn configure_tool_exposure(
+        &mut self,
+        projection: harness_contract::tool::ToolExposureProjection,
+    ) {
+        *self.exposure.lock().unwrap() = Some(projection);
+    }
+
+    fn step_tool_definitions(&self) -> Option<Vec<crate::ProviderToolDefinition>> {
+        let exposure = self.exposure.lock().unwrap();
+        let ids = exposure.as_ref().map(|projection| {
+            projection.bootstrap_ids.iter().chain(&projection.active_ids)
+                .cloned().collect::<BTreeSet<_>>()
+        }).unwrap_or_default();
+        Some(ids.into_iter().map(|name| crate::ProviderToolDefinition {
+            name, description: Some("fixture".into()), input_schema: serde_json::json!({"type":"object"}),
+        }).collect())
+    }
+
+    fn context_inventory(&self) -> super::ProviderContextInventory {
+        let exposure = self.exposure.lock().unwrap();
+        let definitions = exposure.as_ref().map(|projection| {
+            projection.bootstrap_ids.iter().chain(&projection.active_ids)
+                .cloned().collect::<Vec<_>>()
+        }).unwrap_or_default();
+        let schema = serde_json::to_vec(&definitions).unwrap();
+        super::ProviderContextInventory {
+            tool_count: definitions.len(),
+            tool_schema_tokens: crate::context_ledger::estimate_text_tokens(
+                std::str::from_utf8(&schema).unwrap_or_default()),
+            catalog_revision: exposure.as_ref().map_or(0, |value| value.catalog_revision),
+            exposure_revision: exposure.as_ref().map_or(0, |value| value.exposure_revision),
+            schema_fingerprint: model_protocol::fingerprint::stable_hash_bytes(&schema),
+            provider_registry_revision: 1,
+            intent: None,
+        }
     }
 }
 
@@ -2677,14 +2732,38 @@ async fn ordinary_conversations_share_one_provider_admission_owner() {
 
 #[tokio::test]
 async fn runtime_owns_fallback_attempts_and_repacks_each_candidate() {
+    struct FallbackCatalog(harness_contract::tool::ToolDiscoveryReceipt);
+    #[async_trait::async_trait]
+    impl ToolExecutor for FallbackCatalog {
+        fn available_tool_names(&self) -> Vec<String> {
+            self.0.descriptors.iter().map(|descriptor| descriptor.canonical_id.clone()).collect()
+        }
+        fn tool_discovery_receipt(&self) -> harness_contract::tool::ToolDiscoveryReceipt {
+            self.0.clone()
+        }
+        async fn execute_output(&self, _: &str, _: &str)
+            -> Result<harness_contract::context::ToolOutputDraft, crate::ToolError> {
+            panic!("provider fallback fixture must not execute tools")
+        }
+    }
+    let workspace = tempfile::tempdir().unwrap();
+    let host = tools::ToolHost::builtin("provider-fallback-catalog", workspace.path());
+    let mut discovery = host.pin_snapshot().catalog_receipt();
+    discovery.descriptors.retain(|descriptor| {
+        matches!(descriptor.canonical_id.as_str(), "read_file" | "edit")
+    });
+    discovery.activation_candidates.retain(|name| {
+        matches!(name.as_str(), "read_file" | "edit")
+    });
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let api = RouteRecordingApi {
         requests: Arc::clone(&requests),
+        exposure: Arc::new(std::sync::Mutex::new(None)),
     };
     let mut runtime = ConversationRuntime::new(
         Session::new(),
         api,
-        StaticToolExecutor::new(),
+        FallbackCatalog(discovery),
         PermissionPolicy::new(PermissionMode::WorkspaceWrite),
         SystemPromptBuilder::new().build(),
     )
@@ -2715,6 +2794,14 @@ async fn runtime_owns_fallback_attempts_and_repacks_each_candidate() {
             head.contains("You are Cowd") && head.contains(COWD_IDENTITY_CONTRACT_VERSION)
         })
     }));
+    let normal = requests[0].prepared_request_audit.as_ref().unwrap();
+    let fallback = requests[1].prepared_request_audit.as_ref().unwrap();
+    assert!(normal.schema_ids.contains("edit"));
+    assert_eq!(fallback.schema_ids, BTreeSet::from(["read_file".into()]));
+    assert_eq!(fallback.fallback_id.as_deref(), Some(crate::SERIAL_READ_ONLY_MINIMAL));
+    assert_eq!(fallback.profile_digest, normal.profile_digest);
+    assert!(requests[1].prompt.runtime_context.iter().any(|text| text.contains("SerialReadOnlyMinimal")));
+    assert!(runtime.provider_fallback_active());
 }
 
 #[tokio::test]
@@ -3004,6 +3091,7 @@ async fn one_shot_reasoning_effort_is_request_local_and_survives_fallback() {
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let api = RouteRecordingApi {
         requests: Arc::clone(&requests),
+        exposure: Arc::new(std::sync::Mutex::new(None)),
     };
     let mut runtime = ConversationRuntime::new(
         Session::new(),
@@ -3228,7 +3316,7 @@ fn stale_context_policy_is_refused_instead_of_relabelled_as_current() {
             &prompt,
             &Vec::new().into(),
             "fixture",
-            ProviderContextInventory::default(),
+            &ProviderContextInventory::default(),
         )
         .unwrap_err();
     assert!(error
@@ -3240,7 +3328,7 @@ fn stale_context_policy_is_refused_instead_of_relabelled_as_current() {
             &required,
             &Vec::new().into(),
             "fixture",
-            ProviderContextInventory::default(),
+            &ProviderContextInventory::default(),
         )
         .unwrap_err();
     assert_eq!(
@@ -3637,7 +3725,8 @@ async fn manual_compaction_uses_one_semantic_checkpoint_and_preserves_recent_tur
     .with_artifact_store(Arc::clone(&artifacts))
     .with_session_journal_port(crate::session_runtime_port::TestSessionPortAdapter::new(
         Arc::clone(&store),
-    ));
+    ))
+    .with_session_history_reader(Arc::new(store.history_reader()));
     runtime.session_compaction_config.preserve_recent = 2;
 
     let receipt = runtime
@@ -3695,7 +3784,8 @@ async fn manual_compaction_uses_one_semantic_checkpoint_and_preserves_recent_tur
         .with_artifact_store(Arc::clone(&artifacts))
         .with_session_journal_port(
             crate::session_runtime_port::TestSessionPortAdapter::new(Arc::clone(&store)),
-        );
+        )
+        .with_session_history_reader(Arc::new(store.history_reader()));
         runtime.session_compaction_config.preserve_recent = 2;
         runtime.compact_active_session().await.unwrap().unwrap();
         last_summary = runtime.session_snapshot().await.compaction.unwrap().summary;
@@ -3927,6 +4017,52 @@ fn strategy_selected_event_failure_restores_unbound_owner_and_blocks_execution()
             .and_then(|state| state.execution_graph_ref),
         None
     );
+}
+
+#[test]
+fn terminal_request_has_an_explicit_empty_resolved_intent_contract() {
+    let mut runtime = ConversationRuntime::new(
+        Session::new(), MockApi, StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::WorkspaceWrite), vec!["system".into()],
+    ).without_memory();
+    let contract = runtime.configure_terminal_tool_exposure("terminal test").unwrap();
+    assert!(contract.schema_ids.is_empty());
+    assert_eq!(contract.profile.digest, runtime.intent_profile().digest);
+    assert!(!contract.exposure_digest.is_empty());
+}
+
+#[tokio::test]
+async fn prepared_request_receipt_ids_come_from_selected_context_evidence() {
+    let runtime = ConversationRuntime::new(
+        Session::new(), MockApi, StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::ReadOnly), vec!["system".into()],
+    ).without_memory();
+    let mut selected = ContextItem::new("selected", ContextSourceKind::ToolTrace,
+        ContextRole::Evidence, "bounded evidence");
+    selected.evidence = vec!["tool://receipt-a".into(), "not-a-receipt".into()];
+    let envelope = runtime.build_context_envelope("turn", vec![selected], Vec::new(), Vec::new(),
+        8_192, &crate::prompt::RuntimeClockStamp::now());
+    *runtime.last_context_envelope.lock().unwrap() = Some(envelope);
+    assert_eq!(runtime.selected_context_receipt_ids(), BTreeSet::from(["tool://receipt-a".into()]));
+}
+
+#[test]
+fn admitted_intent_profile_cannot_change_during_retry_or_turn_replay() {
+    let store = Arc::new(RuntimeEventStore::for_test());
+    let mut runtime = ConversationRuntime::new(
+        Session::new(), MockApi, StaticToolExecutor::new(),
+        PermissionPolicy::new(PermissionMode::WorkspaceWrite), vec!["system".into()],
+    ).without_memory().with_runtime_event_store(Arc::clone(&store));
+    let admitted = runtime.intent_profile();
+    runtime.begin_turn_strategy("intent-turn", "explain this function").unwrap();
+    runtime.begin_turn_strategy("intent-turn", "retry wording").unwrap();
+    assert_eq!(runtime.intent_profile(), admitted);
+    let mut revised = admitted.clone();
+    revised.policy_revision += 1;
+    revised.digest = revised.compute_digest().unwrap();
+    assert!(runtime.admit_intent_profile(revised).is_err(),
+        "retry/replay cannot silently revise intent");
+    assert_eq!(runtime.intent_profile().digest, admitted.digest);
 }
 
 #[test]

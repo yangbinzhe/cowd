@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -402,12 +402,7 @@ impl ProviderClientTemplateCache {
             }
         }
 
-        let template = build_provider_template(
-            snapshot,
-            transport_fingerprint,
-            http,
-            &resolved,
-        )?;
+        let template = build_provider_template(snapshot, transport_fingerprint, http, &resolved)?;
         let entry = template.request_entry();
         let mut state = self
             .state
@@ -504,6 +499,7 @@ pub struct ProviderRequestEvidenceContext {
     pub request_sequence: usize,
     pub graph_owner: Option<Box<ProviderGraphOwner>>,
     pub request_compiler_cache_hit: bool,
+    pub prepared_request_audit: Option<crate::PreparedRequestAudit>,
     pub budget: crate::context_ledger::RequestBudgetReport,
     /// Monotonic Runtime-owned attempt within this model-step operation.
     pub attempt: u32,
@@ -575,18 +571,32 @@ pub(crate) struct AuthenticatedProviderCancellation {
     receipt: ProviderPhysicalReceipt,
 }
 impl AuthenticatedProviderCancellation {
-    pub(crate) fn matches_original(&self, owner: &ProviderGraphOwner, ticket: &crate::execution_core::NodeExecutionTicket) -> bool {
-        let ProviderPhysicalObservation::CancellationObserved { identity, .. } = &self.observation else { return false; };
+    pub(crate) fn matches_original(
+        &self,
+        owner: &ProviderGraphOwner,
+        ticket: &crate::execution_core::NodeExecutionTicket,
+    ) -> bool {
+        let ProviderPhysicalObservation::CancellationObserved { identity, .. } = &self.observation
+        else {
+            return false;
+        };
         identity.graph_owner.as_deref() == Some(owner)
-            && owner.attempt == ticket.attempt && owner.activity.node_id.as_deref() == Some(ticket.node_id.as_str())
-            && owner.activity.root_execution_id == ticket.graph_id && identity.execution_id == ticket.graph_id
-            && identity.session_id == owner.activity.session_id && identity.turn_id == owner.activity.turn_id
+            && owner.attempt == ticket.attempt
+            && owner.activity.node_id.as_deref() == Some(ticket.node_id.as_str())
+            && owner.activity.root_execution_id == ticket.graph_id
+            && identity.execution_id == ticket.graph_id
+            && identity.session_id == owner.activity.session_id
+            && identity.turn_id == owner.activity.turn_id
             && self.receipt.identity == *identity
             && self.receipt.observation_digest == self.observation.digest().unwrap_or_default()
     }
     pub(crate) fn durable_reference(&self) -> String {
-        format!("session:{}:physical:{}:{}", self.receipt.identity.session_id,
-            self.receipt.session_sequence, self.receipt.observation_digest)
+        format!(
+            "session:{}:physical:{}:{}",
+            self.receipt.identity.session_id,
+            self.receipt.session_sequence,
+            self.receipt.observation_digest
+        )
     }
 }
 
@@ -678,11 +688,16 @@ impl ProviderPhysicalObservation {
             ));
         }
         if let Some(owner) = &id.graph_owner {
-            if owner.attempt == 0 || owner.activity.validate().is_err()
+            if owner.attempt == 0
+                || owner.activity.validate().is_err()
                 || owner.activity.root_execution_id != id.execution_id
-                || owner.activity.session_id != id.session_id || owner.activity.turn_id != id.turn_id
-                || owner.activity.node_id.as_deref().is_none_or(str::is_empty) {
-                return Err(RuntimeError::new("physical Provider graph owner does not match its original activity"));
+                || owner.activity.session_id != id.session_id
+                || owner.activity.turn_id != id.turn_id
+                || owner.activity.node_id.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(RuntimeError::new(
+                    "physical Provider graph owner does not match its original activity",
+                ));
             }
         }
         if let Self::CancellationObserved {
@@ -865,7 +880,10 @@ impl ProviderAttemptControl {
                 "cancel observation acknowledgement belongs to another physical response",
             ));
         }
-        Ok(Some(AuthenticatedProviderCancellation { observation, receipt: ack.receipt }))
+        Ok(Some(AuthenticatedProviderCancellation {
+            observation,
+            receipt: ack.receipt,
+        }))
     }
 }
 #[async_trait::async_trait]
@@ -901,15 +919,6 @@ pub struct ProviderRuntimeClient {
     tool_exposure: Option<ToolExposureProjection>,
     tool_choice_required: bool,
     tool_choice_required_tool_name: Option<String>,
-    /// Delegated hosts receive an already capability/resource-cropped tool
-    /// catalog. Keeping that bounded schema stable across logical exposure
-    /// overlays preserves Provider prefixes; Runtime still owns and validates
-    /// the narrower per-request execution lease.
-    stable_tool_schema: bool,
-    /// Whether this request belongs to a delegated leaf. A worker never owns
-    /// the Program's closure surface, so the six root-only tools are not shown
-    /// to it (plan P1b: 5.65% of every leaf request).
-    delegated_leaf_schema: bool,
     reasoning_effort: Option<String>,
     emit_output: bool,
     stream_callback: Option<tokio::sync::mpsc::Sender<crate::CowdEvent>>,
@@ -1097,8 +1106,6 @@ impl ProviderRuntimeClient {
             tool_exposure: None,
             tool_choice_required: false,
             tool_choice_required_tool_name: None,
-            stable_tool_schema: false,
-            delegated_leaf_schema: false,
             reasoning_effort: None,
             emit_output: false,
             stream_callback: None,
@@ -1238,11 +1245,9 @@ impl ProviderRuntimeClient {
         max_tokens: u32,
     ) -> Result<PreparedControlAnalysis, String> {
         let snapshot = self.registry.pin();
-        let entry = self.template_cache.resolve(
-            &snapshot,
-            &self.transport_pool,
-            model,
-        )?;
+        let entry = self
+            .template_cache
+            .resolve(&snapshot, &self.transport_pool, model)?;
         self.validate_control_account(&entry)?;
         let capacity = snapshot.context_window_resolution(model);
         if capacity.source == provider::ModelContextWindowSource::Assumed {
@@ -1287,19 +1292,21 @@ impl ProviderRuntimeClient {
             .with_parent_class_ceiling(class)
             .with_fairness_key(key)
             .with_deadline_at_ms(now.saturating_add(5000));
-            let decision =
-                match admit_preparation_resources(manager, admission, self.turn_cancellation.as_ref())
-                    .await
-                    .map_err(|error| error.to_string())?
-                {
-                    Some(decision) => decision,
-                    None => {
-                        return Err(
-                            "control preparation cancelled while waiting for context capacity"
-                                .into(),
-                        );
-                    }
-                };
+            let decision = match admit_preparation_resources(
+                manager,
+                admission,
+                self.turn_cancellation.as_ref(),
+            )
+            .await
+            .map_err(|error| error.to_string())?
+            {
+                Some(decision) => decision,
+                None => {
+                    return Err(
+                        "control preparation cancelled while waiting for context capacity".into(),
+                    );
+                }
+            };
             match decision {
                 ResourceAdmissionDecision::Granted { lease, .. } => Some(lease),
                 decision => {
@@ -1324,7 +1331,11 @@ impl ProviderRuntimeClient {
                 &entry.model,
                 &entry.request_context.profile.model_capabilities,
                 None,
-                self.reasoning_effort.clone().or_else(|| snapshot.resolve(&entry.model).and_then(|provider| provider.reasoning_effort.clone())),
+                self.reasoning_effort.clone().or_else(|| {
+                    snapshot
+                        .resolve(&entry.model)
+                        .and_then(|provider| provider.reasoning_effort.clone())
+                }),
             ),
             protocol_capabilities: entry.request_context.profile.model_capabilities.clone(),
             context_window_limit: Some(capacity.tokens),
@@ -1466,42 +1477,19 @@ impl ProviderRuntimeClient {
     }
 
     #[must_use]
-    pub(crate) fn with_stable_tool_schema(mut self, stable: bool) -> Self {
-        self.stable_tool_schema = stable;
+    pub(crate) fn with_stable_tool_schema(self, _stable: bool) -> Self {
         self
     }
 
-    /// P1b: a delegated leaf never gets the six root-only collaboration tools.
+    /// The adapter consumes the resolver output verbatim. It must not apply
+    /// a second root/delegated or exposure filter at the Provider boundary.
     #[must_use]
-    pub(crate) fn with_delegated_leaf(mut self, delegated_leaf: bool) -> Self {
-        self.delegated_leaf_schema = delegated_leaf;
+    pub(crate) fn with_delegated_leaf(self, _delegated_leaf: bool) -> Self {
         self
     }
-
-    /// Tools only the root of a Program may hold.
-    const ROOT_ONLY_TOOLS: [&str; 6] = [
-        "objective_complete_request",
-        "team_create",
-        "team_update",
-        "membership_update",
-        "agent_invite",
-        "objective_update",
-    ];
 
     fn active_tool_definitions(&self) -> Vec<ToolDefinition> {
-        let definitions = if self.stable_tool_schema {
-            self.tool_definitions.clone()
-        } else {
-            tool_definitions_for_exposure(&self.tool_definitions, self.tool_exposure.as_ref())
-        };
-        if self.delegated_leaf_schema {
-            definitions
-                .into_iter()
-                .filter(|definition| !Self::ROOT_ONLY_TOOLS.contains(&definition.name.as_str()))
-                .collect()
-        } else {
-            definitions
-        }
+        tool_definitions_for_exposure(&self.tool_definitions, self.tool_exposure.as_ref())
     }
 
     fn compiled_tool_schema(&self) -> CompiledToolSchema {
@@ -1514,11 +1502,7 @@ impl ProviderRuntimeClient {
             .as_ref()
             .map_or(0, |projection| projection.exposure_revision);
         let provider_registry_revision = self.registry.revision();
-        let exposure_digest = if self.stable_tool_schema {
-            tool_definition_identity_digest(&self.tool_definitions)
-        } else {
-            tool_exposure_digest(self.tool_exposure.as_ref())
-        };
+        let exposure_digest = tool_exposure_digest(self.tool_exposure.as_ref());
         let mut cache = self
             .tool_schema_cache
             .lock()
@@ -1544,6 +1528,7 @@ impl ProviderRuntimeClient {
             exposure_revision,
             schema_fingerprint: model_protocol::fingerprint::stable_hash_bytes(&schema_json),
             provider_registry_revision,
+            intent: None,
         };
         let compiled = CompiledToolSchema {
             exposure_digest,
@@ -1613,23 +1598,6 @@ fn tool_exposure_digest(exposure: Option<&ToolExposureProjection>) -> u64 {
     model_protocol::fingerprint::stable_hash_bytes(canonical.as_bytes())
 }
 
-fn tool_definition_identity_digest(definitions: &[ToolDefinition]) -> u64 {
-    let mut ids = definitions
-        .iter()
-        .map(|definition| definition.name.as_str())
-        .collect::<Vec<_>>();
-    ids.sort_unstable();
-    ids.dedup();
-    let mut canonical = String::new();
-    for id in ids {
-        canonical.push_str(&id.len().to_string());
-        canonical.push(':');
-        canonical.push_str(id);
-        canonical.push('\n');
-    }
-    model_protocol::fingerprint::stable_hash_bytes(canonical.as_bytes())
-}
-
 fn tool_definitions_for_exposure(
     definitions: &[ToolDefinition],
     exposure: Option<&ToolExposureProjection>,
@@ -1660,13 +1628,8 @@ fn build_provider_entry(
     let (transport_fingerprint, http) = transport_pool
         .checkout_default()
         .map_err(|error| error.to_string())?;
-    build_provider_template(
-        snapshot,
-        transport_fingerprint,
-        http,
-        &resolved,
-    )
-    .map(|template| template.request_entry())
+    build_provider_template(snapshot, transport_fingerprint, http, &resolved)
+        .map(|template| template.request_entry())
 }
 
 fn build_provider_template(
@@ -1834,7 +1797,9 @@ fn preparation_capacity_failure(
         crate::execution_core::graph::ResourceAdmissionDecision::Granted { .. } => {
             format!("{prefix}: wait_reason=granted")
         }
-        crate::execution_core::graph::ResourceAdmissionDecision::Deferred { wait_reason, .. }
+        crate::execution_core::graph::ResourceAdmissionDecision::Deferred {
+            wait_reason, ..
+        }
         | crate::execution_core::graph::ResourceAdmissionDecision::Overloaded {
             wait_reason, ..
         } => format!("{prefix}: wait_reason={wait_reason:?}"),
@@ -1909,7 +1874,7 @@ impl ProviderRuntimeClient {
         // The guard reads the answer, not the byte count. A model that streams
         // the same answer again and again used to reset the inactivity window
         // on every delta, so the ladder never fired and nothing in the
-       // framework helped it: one live run sat at 0.958 consecutive-answer
+        // framework helped it: one live run sat at 0.958 consecutive-answer
         // similarity while the tracker reported steady progress, and the eval
         // monitor stopped the run because the runtime would not.
         Box::pin(crate::liveness::guard_liveness_with_progress(
@@ -2321,62 +2286,101 @@ impl ProviderRuntimeClient {
         request: &ApiRequest,
         snapshot: &ProviderRegistrySnapshot,
     ) -> Result<(ProviderEntry, MessageRequest), RuntimeError> {
-        if request.budget.compiled_provider_registry_revision
+        if request
+            .budget
+            .compiled_provider_registry_revision
             .is_some_and(|revision| revision != snapshot.revision())
         {
             return Err(RuntimeError::new("provider_profile_changed_after_compile"));
         }
         let active_tools = self.compiled_tool_schema().tools.to_vec();
         let required_tool_name = self.tool_choice_required_tool_name.as_deref();
-        if required_tool_name.is_some_and(|name| !active_tools.iter().any(|tool| tool.name == name)) {
+        if required_tool_name.is_some_and(|name| !active_tools.iter().any(|tool| tool.name == name))
+        {
             return Err(RuntimeError::new("required governed tool is not exposed"));
         }
-        let mut entry = self.template_cache.resolve(
-            snapshot,
-            &self.transport_pool,
-            &request.model,
-        )
-            .map_err(|error| RuntimeError::new(format!("provider candidate unavailable: {error}")))?;
+        let mut entry = self
+            .template_cache
+            .resolve(snapshot, &self.transport_pool, &request.model)
+            .map_err(|error| {
+                RuntimeError::new(format!("provider candidate unavailable: {error}"))
+            })?;
         if self.transport_pool.provider_account_is_fenced(
             entry.request_context.profile.registry_revision,
             &entry.request_context.profile.provider_name,
         ) {
-            return Err(provider_account_fenced_error(&entry.request_context.profile.provider_name));
+            return Err(provider_account_fenced_error(
+                &entry.request_context.profile.provider_name,
+            ));
         }
         let reasoning_effort = request_reasoning_effort(
             &entry.model,
             &entry.request_context.profile.model_capabilities,
             request.reasoning_effort_override.clone(),
-            self.reasoning_effort.clone().or_else(|| snapshot.resolve(&entry.model).and_then(|provider| provider.reasoning_effort.clone())),
+            self.reasoning_effort.clone().or_else(|| {
+                snapshot
+                    .resolve(&entry.model)
+                    .and_then(|provider| provider.reasoning_effort.clone())
+            }),
         );
-        if let Some(protocol) = entry.request_context.profile.protocol.as_deref()
+        if let Some(protocol) = entry
+            .request_context
+            .profile
+            .protocol
+            .as_deref()
             .and_then(ProviderProtocol::parse)
         {
             entry.request_context.profile.capabilities =
                 ProviderCapabilityProfile::resolve_for_reasoning_mode(
-                    protocol, &entry.model, reasoning_effort.as_deref(),
+                    protocol,
+                    &entry.model,
+                    reasoning_effort.as_deref(),
                 );
         }
         let tool_choice = provider_tool_choice_for_required_tool(
             !active_tools.is_empty(),
             self.tool_choice_required,
-            entry.request_context.profile.capabilities.supports_explicit_tool_choice.state,
+            entry
+                .request_context
+                .profile
+                .capabilities
+                .supports_explicit_tool_choice
+                .state,
             required_tool_name,
-        ).map_err(|error| RuntimeError::new(format!(
-            "{error} (model={}, reasoning_effort={reasoning_effort:?})", entry.model,
-        )))?;
-        entry.request_context.attempt = provider_attempt(request.provider_evidence_context.as_ref());
+        )
+        .map_err(|error| {
+            RuntimeError::new(format!(
+                "{error} (model={}, reasoning_effort={reasoning_effort:?})",
+                entry.model,
+            ))
+        })?;
+        entry.request_context.attempt =
+            provider_attempt(request.provider_evidence_context.as_ref());
         let message_request = MessageRequest {
             model: entry.model.clone(),
             protocol_capabilities: entry.request_context.profile.model_capabilities.clone(),
-            max_tokens: request.budget.requested_output_tokens.min(u64::from(u32::MAX)) as u32,
-            context_window_limit: Some(request.budget.context_window_tokens.min(u64::from(u32::MAX)) as u32),
+            max_tokens: request
+                .budget
+                .requested_output_tokens
+                .min(u64::from(u32::MAX)) as u32,
+            context_window_limit: Some(
+                request
+                    .budget
+                    .context_window_tokens
+                    .min(u64::from(u32::MAX)) as u32,
+            ),
             messages: self.provider_input_messages(request),
             system: request.prompt.wire_system_text(),
             system_cache_prefix: request.prompt.cache_cohort_system_text(),
             tools: (!active_tools.is_empty()).then_some(active_tools),
             tool_choice,
-            parallel_tool_calls: entry.request_context.profile.effective_parallel_tool_calls,
+            parallel_tool_calls: if request.prepared_request_audit.as_ref()
+                .is_some_and(|audit| audit.fallback_id.as_deref() == Some(crate::SERIAL_READ_ONLY_MINIMAL))
+            {
+                Some(false)
+            } else {
+                entry.request_context.profile.effective_parallel_tool_calls
+            },
             stream: true,
             reasoning_effort,
             temperature: evaluation_request_temperature(),
@@ -2449,7 +2453,11 @@ fn bound_step_evidence_mismatch(
     let Some(context) = context else {
         return true;
     };
-    let step_execution = snapshot.identity.execution_id.as_deref().unwrap_or_default();
+    let step_execution = snapshot
+        .identity
+        .execution_id
+        .as_deref()
+        .unwrap_or_default();
     let mismatched = context.session_id != snapshot.identity.session_id
         || context.turn_id != snapshot.identity.turn_id
         || crate::execution_core::graph::graph_id_for_lookup(&context.execution_id)
@@ -2510,7 +2518,11 @@ async fn forward_provider_attempt(
         let snapshot = step.snapshot();
         let context_mismatch = bound_step_evidence_mismatch(evidence_context.as_ref(), &snapshot);
         if context_mismatch || evidence_writer.is_none() {
-            let step_execution = snapshot.identity.execution_id.as_deref().unwrap_or_default();
+            let step_execution = snapshot
+                .identity
+                .execution_id
+                .as_deref()
+                .unwrap_or_default();
             return Err(RuntimeError::new(format!(
                 "bound provider step requires matching durable wire evidence (context_mismatch={context_mismatch}, writer_present={}, context_present={}, context_session={:?}, step_session={:?}, context_turn={:?}, step_turn={:?}, context_execution={:?}, step_execution={:?})",
                 evidence_writer.is_some(),
@@ -2650,7 +2662,9 @@ async fn forward_provider_attempt(
         let terminal_status = match &stream_result {
             Ok(ForwardedProviderStream::Completed) => "completed",
             Ok(ForwardedProviderStream::ConsumerDropped) => "consumer_dropped",
-            Ok(ForwardedProviderStream::Stopped | ForwardedProviderStream::UserCancelled(_)) => "cancelled",
+            Ok(ForwardedProviderStream::Stopped | ForwardedProviderStream::UserCancelled(_)) => {
+                "cancelled"
+            }
             Err(_) => "failed",
         };
         if let Err(error) = writer
@@ -2678,8 +2692,12 @@ async fn forward_provider_attempt(
     // let followers stampede into a cache entry that may never have existed.
     let provider_completed = matches!(stream_result, Ok(ForwardedProviderStream::Completed));
     let local_exit = match &stream_result {
-        Ok(ForwardedProviderStream::UserCancelled(proof)) => crate::conversation::ProviderLocalExit::UserCancelled(proof.clone()),
-        Ok(ForwardedProviderStream::Stopped | ForwardedProviderStream::ConsumerDropped) => crate::conversation::ProviderLocalExit::Stopped,
+        Ok(ForwardedProviderStream::UserCancelled(proof)) => {
+            crate::conversation::ProviderLocalExit::UserCancelled(proof.clone())
+        }
+        Ok(ForwardedProviderStream::Stopped | ForwardedProviderStream::ConsumerDropped) => {
+            crate::conversation::ProviderLocalExit::Stopped
+        }
         _ => crate::conversation::ProviderLocalExit::Completed,
     };
     // `MessageStop` is the Runtime consumer's terminal boundary. Publishing
@@ -3049,27 +3067,70 @@ impl ProviderStreamDiag {
                 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
                 let path = std::path::Path::new(&path);
                 let parent = std::fs::symlink_metadata(path.parent()?).ok()?;
-                if !parent.is_dir() || parent.uid() != unsafe { libc::geteuid() } || parent.mode() & 0o777 != 0o700 { return None; }
-                let file = std::fs::OpenOptions::new().append(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+                if !parent.is_dir()
+                    || parent.uid() != unsafe { libc::geteuid() }
+                    || parent.mode() & 0o777 != 0o700
+                {
+                    return None;
+                }
+                let file = std::fs::OpenOptions::new()
+                    .append(true)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(path)
+                    .ok()?;
                 let meta = file.metadata().ok()?;
-                if !meta.is_file() || meta.uid() != parent.uid() || meta.mode() & 0o777 != 0o600 || meta.len() >= 1_048_576 { return None; }
+                if !meta.is_file()
+                    || meta.uid() != parent.uid()
+                    || meta.mode() & 0o777 != 0o600
+                    || meta.len() >= 1_048_576
+                {
+                    return None;
+                }
                 Some(file)
             }
             #[cfg(not(unix))]
-            { let _ = path; None }
+            {
+                let _ = path;
+                None
+            }
         });
-        Self { file, request: request.to_owned(), response: response.to_owned(), transport_records: 0, activity }
+        Self {
+            file,
+            request: request.to_owned(),
+            response: response.to_owned(),
+            transport_records: 0,
+            activity,
+        }
     }
     fn record(&mut self, stage: &str, activity: &provider::TransportActivity) {
-        let Some(file) = self.file.as_mut() else { return; };
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
         if stage == "transport" {
-            if self.transport_records >= 8 { return; }
+            if self.transport_records >= 8 {
+                return;
+            }
             self.transport_records += 1;
         }
-        let (chunks, bytes, frames, decoded, first_byte_ms, first_frame_ms, first_decoded_ms, first_consumed_ms) = activity.counters();
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis());
+        let (
+            chunks,
+            bytes,
+            frames,
+            decoded,
+            first_byte_ms,
+            first_frame_ms,
+            first_decoded_ms,
+            first_consumed_ms,
+        ) = activity.counters();
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_millis());
         let row = serde_json::json!({"request_id":self.request,"response_id":self.response,"stage":stage,"at_ms":at,"chunks":chunks,"bytes":bytes,"frames":frames,"decoded_chunks":decoded,"first_byte_ms":first_byte_ms,"first_frame_ms":first_frame_ms,"first_decoded_ms":first_decoded_ms,"first_consumed_ms":first_consumed_ms});
-        if let Ok(mut data) = serde_json::to_vec(&row) { data.push(b'\n'); let _ = file.write_all(&data); }
+        if let Ok(mut data) = serde_json::to_vec(&row) {
+            data.push(b'\n');
+            let _ = file.write_all(&data);
+        }
     }
 }
 impl Drop for ProviderStreamDiag {
@@ -3105,7 +3166,11 @@ async fn forward_provider_stream(
     let identity = control
         .physical_identity(request_id)
         .map_err(ProviderStreamError::physical)?;
-    let mut diag = ProviderStreamDiag::new(request_id, identity.as_ref().map_or("", |id| id.response_id.as_str()), transport_activity.clone());
+    let mut diag = ProviderStreamDiag::new(
+        request_id,
+        identity.as_ref().map_or("", |id| id.response_id.as_str()),
+        transport_activity.clone(),
+    );
     diag.record("response_opened", &transport_activity);
     let opened = if let Some(identity) = identity {
         let context = control
@@ -3184,10 +3249,20 @@ async fn forward_provider_stream(
             diag.record("stream_eof", &transport_activity);
             break;
         };
-        if !provider_model_emitted { diag.record("first_decoded_event", &transport_activity); }
-        if matches!(&event, ApiStreamEvent::MessageStop(_)) { diag.record("decoded_finish", &transport_activity); }
-        let first_semantic = !semantic_recorded && matches!(&event, ApiStreamEvent::ContentBlockDelta(_) | ApiStreamEvent::ContentBlockStart(_));
-        if first_semantic { diag.record("first_content_event", &transport_activity); }
+        if !provider_model_emitted {
+            diag.record("first_decoded_event", &transport_activity);
+        }
+        if matches!(&event, ApiStreamEvent::MessageStop(_)) {
+            diag.record("decoded_finish", &transport_activity);
+        }
+        let first_semantic = !semantic_recorded
+            && matches!(
+                &event,
+                ApiStreamEvent::ContentBlockDelta(_) | ApiStreamEvent::ContentBlockStart(_)
+            );
+        if first_semantic {
+            diag.record("first_content_event", &transport_activity);
+        }
         if !provider_model_emitted {
             diag.record("runtime_queue_send_start", &transport_activity);
             if !forward_event(
@@ -3210,13 +3285,26 @@ async fn forward_provider_stream(
         // A single event advances one action at a time. The shared action
         // executor keeps the original send/flush order and backpressure.
         if !Box::pin(forward_provider_event(
-            event, &mut pending_tools, &mut cumulative_usage, attempt_usage,
-            attempt_cache_dimensions_observed, &mut saw_stop, sender, emit_output,
-            &stream_callback, &mut pending_text, &mut emitted,
-        )).await {
+            event,
+            &mut pending_tools,
+            &mut cumulative_usage,
+            attempt_usage,
+            attempt_cache_dimensions_observed,
+            &mut saw_stop,
+            sender,
+            emit_output,
+            &stream_callback,
+            &mut pending_text,
+            &mut emitted,
+        ))
+        .await
+        {
             return Ok(ForwardedProviderStream::ConsumerDropped);
         }
-        if first_semantic { diag.record("first_content_handler_complete", &transport_activity); semantic_recorded = true; }
+        if first_semantic {
+            diag.record("first_content_handler_complete", &transport_activity);
+            semantic_recorded = true;
+        }
     }
 
     if !flush_pending_text(
@@ -3250,10 +3338,19 @@ async fn forward_provider_stream(
     // deliberately out of scope: it cannot certify active cancellation here.
     drop(stream);
     forward_provider_nonstream_fallback(
-        client, message_request, effective_model, resolved_profile, emit_output,
-        &stream_callback, sender, attempt_usage, attempt_cache_dimensions_observed,
-        control, &mut emitted,
-    ).await
+        client,
+        message_request,
+        effective_model,
+        resolved_profile,
+        emit_output,
+        &stream_callback,
+        sender,
+        attempt_usage,
+        attempt_cache_dimensions_observed,
+        control,
+        &mut emitted,
+    )
+    .await
 }
 
 // Process one decoded event on the original producer task, preserving its
@@ -3284,63 +3381,103 @@ async fn forward_provider_event(
     loop {
         let action = if phase == 0 {
             phase = 1;
-            if matches!(event.as_ref(), Some(
-                ApiStreamEvent::MessageStart(_)
-                | ApiStreamEvent::ContentBlockStart(_)
-                | ApiStreamEvent::ContentBlockStop(_)
-                | ApiStreamEvent::MessageDelta(_)
-                | ApiStreamEvent::MessageStop(_)
-            )) { EventAction::Flush } else { EventAction::Continue }
+            if matches!(
+                event.as_ref(),
+                Some(
+                    ApiStreamEvent::MessageStart(_)
+                        | ApiStreamEvent::ContentBlockStart(_)
+                        | ApiStreamEvent::ContentBlockStop(_)
+                        | ApiStreamEvent::MessageDelta(_)
+                        | ApiStreamEvent::MessageStop(_)
+                )
+            ) {
+                EventAction::Flush
+            } else {
+                EventAction::Continue
+            }
         } else if phase == 1 {
-            match event.as_mut().expect("event remains until its action is prepared") {
+            match event
+                .as_mut()
+                .expect("event remains until its action is prepared")
+            {
                 ApiStreamEvent::MessageStart(start) => {
                     let mut events = Vec::new();
-                    for (index, block) in std::mem::take(&mut start.message.content).into_iter().enumerate() {
-                        let Ok(index) = u32::try_from(index) else { break; };
+                    for (index, block) in std::mem::take(&mut start.message.content)
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let Ok(index) = u32::try_from(index) else {
+                            break;
+                        };
                         push_provider_output_block(block, index, &mut events, pending_tools, true);
                     }
                     phase = 2;
                     EventAction::SendMany(events)
                 }
                 ApiStreamEvent::ContentBlockStart(_) => {
-                    let Some(ApiStreamEvent::ContentBlockStart(start)) = event.take() else { unreachable!() };
+                    let Some(ApiStreamEvent::ContentBlockStart(start)) = event.take() else {
+                        unreachable!()
+                    };
                     let mut events = Vec::new();
-                    push_provider_output_block(start.content_block, start.index, &mut events, pending_tools, true);
+                    push_provider_output_block(
+                        start.content_block,
+                        start.index,
+                        &mut events,
+                        pending_tools,
+                        true,
+                    );
                     phase = 3;
                     EventAction::SendMany(events)
                 }
                 ApiStreamEvent::ContentBlockDelta(_) => {
-                    let Some(ApiStreamEvent::ContentBlockDelta(delta)) = event.take() else { unreachable!() };
+                    let Some(ApiStreamEvent::ContentBlockDelta(delta)) = event.take() else {
+                        unreachable!()
+                    };
                     phase = 3;
                     match delta.delta {
-                        ContentBlockDelta::TextDelta { text } if !text.is_empty() => EventAction::Text(text),
+                        ContentBlockDelta::TextDelta { text } if !text.is_empty() => {
+                            EventAction::Text(text)
+                        }
                         ContentBlockDelta::TextDelta { .. } => EventAction::Continue,
                         ContentBlockDelta::InputJsonDelta { partial_json } => {
-                            if let Some((_, _, input)) = pending_tools.get_mut(&delta.index) { input.push_str(&partial_json); }
+                            if let Some((_, _, input)) = pending_tools.get_mut(&delta.index) {
+                                input.push_str(&partial_json);
+                            }
                             EventAction::Continue
                         }
-                        ContentBlockDelta::ReasoningSummaryDelta { text } => EventAction::Send(AssistantEvent::ReasoningSummaryDelta(text)),
-                        ContentBlockDelta::ThinkingDelta { thinking } => EventAction::Send(AssistantEvent::PrivateReasoningDelta(thinking)),
-                        ContentBlockDelta::SignatureDelta { signature } => EventAction::Send(AssistantEvent::SignatureDelta(signature)),
+                        ContentBlockDelta::ReasoningSummaryDelta { text } => {
+                            EventAction::Send(AssistantEvent::ReasoningSummaryDelta(text))
+                        }
+                        ContentBlockDelta::ThinkingDelta { thinking } => {
+                            EventAction::Send(AssistantEvent::PrivateReasoningDelta(thinking))
+                        }
+                        ContentBlockDelta::SignatureDelta { signature } => {
+                            EventAction::Send(AssistantEvent::SignatureDelta(signature))
+                        }
                     }
                 }
                 ApiStreamEvent::ContentBlockStop(stop) => {
                     phase = 2;
                     match pending_tools.remove(&stop.index) {
-                        Some((id, name, input)) => EventAction::Send(AssistantEvent::ToolUse { id, name, input }),
+                        Some((id, name, input)) => {
+                            EventAction::Send(AssistantEvent::ToolUse { id, name, input })
+                        }
                         None => EventAction::Continue,
                     }
                 }
                 ApiStreamEvent::MessageDelta(delta) => {
                     if delta.usage_observed {
-                        let usage = merge_provider_usage_max(*cumulative_usage, delta.usage.token_usage());
+                        let usage =
+                            merge_provider_usage_max(*cumulative_usage, delta.usage.token_usage());
                         *cumulative_usage = Some(usage);
                         *attempt_usage = Some(usage);
                         *attempt_cache_dimensions_observed |= delta.cache_dimensions_observed;
                     }
                     phase = 3;
                     match delta.delta.stop_reason.clone() {
-                        Some(stop_reason) => EventAction::Send(AssistantEvent::MessageBoundary { stop_reason: Some(stop_reason) }),
+                        Some(stop_reason) => EventAction::Send(AssistantEvent::MessageBoundary {
+                            stop_reason: Some(stop_reason),
+                        }),
                         None => EventAction::Continue,
                     }
                 }
@@ -3357,29 +3494,57 @@ async fn forward_provider_event(
             match event.take().expect("event retained for its post-action") {
                 ApiStreamEvent::MessageStart(start) => {
                     if start.message.usage_observed {
-                        let usage = merge_provider_usage_max(*cumulative_usage, start.message.usage.token_usage());
+                        let usage = merge_provider_usage_max(
+                            *cumulative_usage,
+                            start.message.usage.token_usage(),
+                        );
                         *cumulative_usage = Some(usage);
                         *attempt_usage = Some(usage);
-                        *attempt_cache_dimensions_observed |= start.message.cache_dimensions_observed;
+                        *attempt_cache_dimensions_observed |=
+                            start.message.cache_dimensions_observed;
                     }
                     EventAction::Continue
                 }
-                ApiStreamEvent::ContentBlockStop(stop) => EventAction::Send(AssistantEvent::ItemCompleted { index: stop.index }),
-                ApiStreamEvent::MessageStop(_) => { *saw_stop = true; EventAction::Continue }
+                ApiStreamEvent::ContentBlockStop(stop) => {
+                    EventAction::Send(AssistantEvent::ItemCompleted { index: stop.index })
+                }
+                ApiStreamEvent::MessageStop(_) => {
+                    *saw_stop = true;
+                    EventAction::Continue
+                }
                 _ => unreachable!("only events with a post-action reach this phase"),
             }
         } else {
             EventAction::Done
         };
         let accepted = match action {
-            EventAction::Flush => flush_pending_text(sender, pending_text, emit_output, stream_callback, emitted).await,
-            EventAction::Send(event) => forward_event(sender, event, emit_output, stream_callback, emitted).await,
-            EventAction::SendMany(events) => forward_events(sender, events, emit_output, stream_callback, emitted).await,
-            EventAction::Text(text) => forward_text_delta(sender, text, pending_text, emit_output, stream_callback, emitted).await,
+            EventAction::Flush => {
+                flush_pending_text(sender, pending_text, emit_output, stream_callback, emitted)
+                    .await
+            }
+            EventAction::Send(event) => {
+                forward_event(sender, event, emit_output, stream_callback, emitted).await
+            }
+            EventAction::SendMany(events) => {
+                forward_events(sender, events, emit_output, stream_callback, emitted).await
+            }
+            EventAction::Text(text) => {
+                forward_text_delta(
+                    sender,
+                    text,
+                    pending_text,
+                    emit_output,
+                    stream_callback,
+                    emitted,
+                )
+                .await
+            }
             EventAction::Continue => true,
             EventAction::Done => break,
         };
-        if !accepted { return false; }
+        if !accepted {
+            return false;
+        }
     }
     true
 }
@@ -3758,40 +3923,83 @@ mod tests {
     use serde_json::json;
     use std::collections::{BTreeMap, HashMap};
     use std::sync::{
-        Arc,
         atomic::{AtomicUsize, Ordering},
+        Arc,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
     async fn provider_event_phase_preserves_text_before_original_tool_completion() {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
-        let mut pending = BTreeMap::from([(7, ("original-call".to_string(),
-            "read_ref".to_string(), r#"{"reference":"artifact://x"}"#.to_string()))]);
+        let mut pending = BTreeMap::from([(
+            7,
+            (
+                "original-call".to_string(),
+                "read_ref".to_string(),
+                r#"{"reference":"artifact://x"}"#.to_string(),
+            ),
+        )]);
         let mut cumulative = None;
         let mut usage = None;
         let mut cache_observed = false;
         let mut saw_stop = false;
         let mut text = "earlier text".to_string();
         let mut emitted = false;
-        let event = provider::StreamEvent::ContentBlockStop(provider::ContentBlockStopEvent { index: 7 });
-        assert!(super::forward_provider_event(event, &mut pending, &mut cumulative,
-            &mut usage, &mut cache_observed, &mut saw_stop, &sender, false,
-            &None, &mut text, &mut emitted).await);
-        assert!(matches!(receiver.recv().await.unwrap().unwrap(), AssistantEvent::TextDelta(value)
-            if value == "earlier text"));
-        assert!(matches!(receiver.recv().await.unwrap().unwrap(), AssistantEvent::ToolUse { id, name, input }
-            if id == "original-call" && name == "read_ref" && input == r#"{"reference":"artifact://x"}"#));
-        assert!(matches!(receiver.recv().await.unwrap().unwrap(), AssistantEvent::ItemCompleted { index: 7 }));
+        let event =
+            provider::StreamEvent::ContentBlockStop(provider::ContentBlockStopEvent { index: 7 });
+        assert!(
+            super::forward_provider_event(
+                event,
+                &mut pending,
+                &mut cumulative,
+                &mut usage,
+                &mut cache_observed,
+                &mut saw_stop,
+                &sender,
+                false,
+                &None,
+                &mut text,
+                &mut emitted
+            )
+            .await
+        );
+        assert!(
+            matches!(receiver.recv().await.unwrap().unwrap(), AssistantEvent::TextDelta(value)
+            if value == "earlier text")
+        );
+        assert!(
+            matches!(receiver.recv().await.unwrap().unwrap(), AssistantEvent::ToolUse { id, name, input }
+            if id == "original-call" && name == "read_ref" && input == r#"{"reference":"artifact://x"}"#)
+        );
+        assert!(matches!(
+            receiver.recv().await.unwrap().unwrap(),
+            AssistantEvent::ItemCompleted { index: 7 }
+        ));
         assert!(pending.is_empty());
         assert!(!saw_stop);
         drop(receiver);
         text.push_str("unobserved");
         let event = provider::StreamEvent::MessageStop(provider::MessageStopEvent {});
-        assert!(!super::forward_provider_event(event, &mut pending, &mut cumulative,
-            &mut usage, &mut cache_observed, &mut saw_stop, &sender, false,
-            &None, &mut text, &mut emitted).await);
-        assert!(!saw_stop, "a dropped consumer cannot be recorded as completed");
+        assert!(
+            !super::forward_provider_event(
+                event,
+                &mut pending,
+                &mut cumulative,
+                &mut usage,
+                &mut cache_observed,
+                &mut saw_stop,
+                &sender,
+                false,
+                &None,
+                &mut text,
+                &mut emitted
+            )
+            .await
+        );
+        assert!(
+            !saw_stop,
+            "a dropped consumer cannot be recorded as completed"
+        );
     }
 
     /// P-2: a preparation that was not granted says WHICH wait held it
@@ -3806,10 +4014,7 @@ mod tests {
             policy_revision: 1,
         };
         assert_eq!(
-            super::preparation_capacity_failure(
-                "prepared content capacity unavailable",
-                &deferred,
-            ),
+            super::preparation_capacity_failure("prepared content capacity unavailable", &deferred,),
             "prepared content capacity unavailable: wait_reason=DeadlineExpired",
         );
         let overloaded = ResourceAdmissionDecision::Overloaded {
@@ -3835,10 +4040,7 @@ mod tests {
             super::preparation_fairness_key(Some("session-1")),
             "session:session-1",
         );
-        assert_eq!(
-            super::preparation_fairness_key(None),
-            "provider-prepare",
-        );
+        assert_eq!(super::preparation_fairness_key(None), "provider-prepare",);
     }
 
     /// P-2: a cancelled turn stops waiting for the admission instead of
@@ -3939,16 +4141,12 @@ mod tests {
             cache_dimensions_observed: false,
             request_id: None,
         });
-        assert!(
-            events
-                .iter()
-                .all(|event| !matches!(event, AssistantEvent::Usage(_)))
-        );
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, AssistantEvent::MessageStop))
-        );
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, AssistantEvent::Usage(_))));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, AssistantEvent::MessageStop)));
     }
 
     #[test]
@@ -4374,11 +4572,9 @@ mod tests {
             protocol_diagnostic: None,
         };
 
-        assert!(
-            error
-                .to_string()
-                .contains("provider stream ended before terminal message_stop")
-        );
+        assert!(error
+            .to_string()
+            .contains("provider stream ended before terminal message_stop"));
     }
 
     #[tokio::test]
@@ -4433,12 +4629,10 @@ mod tests {
             "original_outcome_receipt_only"
         );
         assert!(!format!("{bound:?}").contains("PRIVATE_BOUND_FRAME_302"));
-        assert!(
-            !bound
-                .metadata()
-                .to_string()
-                .contains("PRIVATE_BOUND_FRAME_302")
-        );
+        assert!(!bound
+            .metadata()
+            .to_string()
+            .contains("PRIVATE_BOUND_FRAME_302"));
         let outcome = super::ProviderAttemptOutcomeEvidence {
             request_id: "original-request".into(),
             logical_attempt: context.attempt,
@@ -4514,18 +4708,14 @@ mod tests {
         }
         let mut tampered = bound.clone();
         tampered.opened_digest.push('x');
-        assert!(
-            tampered
-                .outcome_metadata(context, &outcome, &packed)
-                .is_err()
-        );
+        assert!(tampered
+            .outcome_metadata(context, &outcome, &packed)
+            .is_err());
         let mut other_step = packed.clone();
         other_step.step_id.push_str("-foreign");
-        assert!(
-            bound
-                .outcome_metadata(context, &outcome, &other_step)
-                .is_err()
-        );
+        assert!(bound
+            .outcome_metadata(context, &outcome, &other_step)
+            .is_err());
         let large = provider::ApiError::CompatibilityToolProtocol(
             provider::CompatibilityToolProtocolFailure::FrameTooLarge,
         )
@@ -4618,11 +4808,9 @@ mod tests {
             }
             assert!(bind(&foreign).is_none(), "must refuse {mutation}");
         }
-        assert!(
-            super::ProviderStreamError::unbound(error)
-                .protocol_diagnostic
-                .is_none()
-        );
+        assert!(super::ProviderStreamError::unbound(error)
+            .protocol_diagnostic
+            .is_none());
     }
 
     #[tokio::test]
@@ -5066,30 +5254,70 @@ mod tests {
             // to an actual original Graph attempt, then reconstruct its effect
             // through a fresh commit service and Session reader below.
             let cold_graph = if condition == "user_cancel" {
-                use harness_contract::execution_graph::{ExecutionGraph, ExecutionGraphLineage, ExecutionNodeKind, ExecutionNodeSpec};
+                use harness_contract::execution_graph::{
+                    ExecutionGraph, ExecutionGraphLineage, ExecutionNodeKind, ExecutionNodeSpec,
+                };
                 let runner = ExecutionGraphRunner::new(
-                    services.executor_registry().clone(), services.graph_state_store().clone(),
-                    services.commit_service().clone(), Arc::new(ExecutionResourceManager::new([])),
-                    Arc::new(ScopeLockManager::persistent(root.path().join("k05-cold-scopes")).unwrap()),
-                    Arc::new(WorktreeLeaseManager::open(root.path().join("k05-cold-leases.json")).unwrap()),
-                    "k05-cold-sdk", root.path());
+                    services.executor_registry().clone(),
+                    services.graph_state_store().clone(),
+                    services.commit_service().clone(),
+                    Arc::new(ExecutionResourceManager::new([])),
+                    Arc::new(
+                        ScopeLockManager::persistent(root.path().join("k05-cold-scopes")).unwrap(),
+                    ),
+                    Arc::new(
+                        WorktreeLeaseManager::open(root.path().join("k05-cold-leases.json"))
+                            .unwrap(),
+                    ),
+                    "k05-cold-sdk",
+                    root.path(),
+                );
                 let mut graph = ExecutionGraph::new("original SDK cancellation cold replay");
                 graph.id = original_receipt.execution_id.clone();
-                graph.lineage = Some(ExecutionGraphLineage { session_id:ingress.session_id.clone(),
-                    turn_id:ingress.turn_id.clone(), root_task_id:ingress.root_task_id.clone(),
-                    task_id:ingress.primary_task_id.clone(), generation:ingress.session_generation });
-                let node = ExecutionNodeSpec::new(ExecutionNodeKind::InlineModel, "inline_model", "cold-sdk-model");
-                let node_id = node.id.clone(); graph.nodes.push(node);
+                graph.lineage = Some(ExecutionGraphLineage {
+                    session_id: ingress.session_id.clone(),
+                    turn_id: ingress.turn_id.clone(),
+                    root_task_id: ingress.root_task_id.clone(),
+                    task_id: ingress.primary_task_id.clone(),
+                    generation: ingress.session_generation,
+                });
+                let node = ExecutionNodeSpec::new(
+                    ExecutionNodeKind::InlineModel,
+                    "inline_model",
+                    "cold-sdk-model",
+                );
+                let node_id = node.id.clone();
+                graph.nodes.push(node);
                 runner.register(graph).await.unwrap();
-                let snapshot = runner.pump_snapshot(&original_receipt.execution_id, &Default::default()).await.unwrap();
-                let prepared = runner.prepare_ready_wave(&original_receipt.execution_id, snapshot.ready).await.unwrap();
+                let snapshot = runner
+                    .pump_snapshot(&original_receipt.execution_id, &Default::default())
+                    .await
+                    .unwrap();
+                let prepared = runner
+                    .prepare_ready_wave(&original_receipt.execution_id, snapshot.ready)
+                    .await
+                    .unwrap();
                 assert_eq!(prepared.len(), 1);
-                let current = services.graph_state_store().load(&original_receipt.execution_id).unwrap();
-                let binding = services.graph_state_store().current_binding(&current, &node_id, 1).unwrap();
-                let (ticket, _) = services.graph_state_store().binding_start_ticket(&current, &node_id, &binding).unwrap();
-                let owner = services.commit_service().k05_test_original_provider_owner(&ticket).unwrap();
+                let current = services
+                    .graph_state_store()
+                    .load(&original_receipt.execution_id)
+                    .unwrap();
+                let binding = services
+                    .graph_state_store()
+                    .current_binding(&current, &node_id, 1)
+                    .unwrap();
+                let (ticket, _) = services
+                    .graph_state_store()
+                    .binding_start_ticket(&current, &node_id, &binding)
+                    .unwrap();
+                let owner = services
+                    .commit_service()
+                    .k05_test_original_provider_owner(&ticket)
+                    .unwrap();
                 Some((runner, prepared, ticket, owner))
-            } else { None };
+            } else {
+                None
+            };
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -5135,7 +5363,9 @@ mod tests {
             context.session_id = ingress.session_id.clone();
             context.turn_id = ingress.turn_id.clone();
             context.execution_id = original_receipt.execution_id.clone();
-            if let Some((_, _, _, owner)) = &cold_graph { context.graph_owner = Some(Box::new(owner.clone())); }
+            if let Some((_, _, _, owner)) = &cold_graph {
+                context.graph_owner = Some(Box::new(owner.clone()));
+            }
             let original_step = request.bound_step.take().unwrap();
             let mut identity = original_step.snapshot().identity.clone();
             identity.session_id = ingress.session_id.clone();
@@ -5247,39 +5477,105 @@ mod tests {
             } else {
                 let actual = physical.unwrap();
                 if eof_first {
-                    assert!(matches!(actual, crate::conversation::ProviderLocalExit::Completed));
+                    assert!(matches!(
+                        actual,
+                        crate::conversation::ProviderLocalExit::Completed
+                    ));
                 } else if operational_first {
-                    assert!(matches!(actual, crate::conversation::ProviderLocalExit::Stopped));
+                    assert!(matches!(
+                        actual,
+                        crate::conversation::ProviderLocalExit::Stopped
+                    ));
                 } else {
-                    let crate::conversation::ProviderLocalExit::UserCancelled(proof) = actual else { panic!("original user cancellation proof missing") };
+                    let crate::conversation::ProviderLocalExit::UserCancelled(proof) = actual
+                    else {
+                        panic!("original user cancellation proof missing")
+                    };
                     original_cancel_reference = Some(proof.durable_reference());
                 }
             }
             if let Some((_runner, _prepared, ticket, _owner)) = cold_graph {
-                use harness_contract::execution_graph::{ExecutionGraphCommand, ExecutionNodeResult, ExecutionNodeStatus};
+                use harness_contract::execution_graph::{
+                    ExecutionGraphCommand, ExecutionNodeResult, ExecutionNodeStatus,
+                };
                 let current = services.graph_state_store().load(&ticket.graph_id).unwrap();
-                let result = ExecutionNodeResult { status:ExecutionNodeStatus::Cancelled,
-                    result_ref:original_cancel_reference, summary:Some("original local provider response observed authorized cancellation".into()),
-                    wait_class:None, evidence_refs:Vec::new(), failure:None, usage:Default::default(), finished_at_ms:1 };
-                let command = ExecutionGraphCommand::Cancel { expected_revision:current.revision, reason:"original requested cancellation".into() };
-                services.commit_service().apply_command_with_cancelled_outcomes(&current, &command,
-                    vec![ExecutionTerminalCommit { node_id:ticket.node_id.clone(), outcome:NodeExecutionOutcome::new(result.clone()), effect_ticket:Some(ticket.clone()) }]).unwrap();
+                let result = ExecutionNodeResult {
+                    status: ExecutionNodeStatus::Cancelled,
+                    result_ref: original_cancel_reference,
+                    summary: Some(
+                        "original local provider response observed authorized cancellation".into(),
+                    ),
+                    wait_class: None,
+                    evidence_refs: Vec::new(),
+                    failure: None,
+                    usage: Default::default(),
+                    finished_at_ms: 1,
+                };
+                let command = ExecutionGraphCommand::Cancel {
+                    expected_revision: current.revision,
+                    reason: "original requested cancellation".into(),
+                };
+                services
+                    .commit_service()
+                    .apply_command_with_cancelled_outcomes(
+                        &current,
+                        &command,
+                        vec![ExecutionTerminalCommit {
+                            node_id: ticket.node_id.clone(),
+                            outcome: NodeExecutionOutcome::new(result.clone()),
+                            effect_ticket: Some(ticket.clone()),
+                        }],
+                    )
+                    .unwrap();
                 let committed_graph = services.graph_state_store().load(&ticket.graph_id).unwrap();
-                assert_eq!(services.authenticated_provider_graph_cancellation(&committed_graph).unwrap().unwrap().0, "after-real-open");
+                assert_eq!(
+                    services
+                        .authenticated_provider_graph_cancellation(&committed_graph)
+                        .unwrap()
+                        .unwrap()
+                        .0,
+                    "after-real-open"
+                );
                 let mut failed_graph = committed_graph.clone();
-                failed_graph.node_statuses.insert(ticket.node_id.clone(), ExecutionNodeStatus::Failed);
-                assert!(services.authenticated_provider_graph_cancellation(&failed_graph).unwrap().is_none());
-                failed_graph.node_statuses.insert(ticket.node_id.clone(), ExecutionNodeStatus::Blocked);
-                assert!(services.authenticated_provider_graph_cancellation(&failed_graph).unwrap().is_none());
+                failed_graph
+                    .node_statuses
+                    .insert(ticket.node_id.clone(), ExecutionNodeStatus::Failed);
+                assert!(services
+                    .authenticated_provider_graph_cancellation(&failed_graph)
+                    .unwrap()
+                    .is_none());
+                failed_graph
+                    .node_statuses
+                    .insert(ticket.node_id.clone(), ExecutionNodeStatus::Blocked);
+                assert!(services
+                    .authenticated_provider_graph_cancellation(&failed_graph)
+                    .unwrap()
+                    .is_none());
                 let slot = Arc::new(std::sync::OnceLock::new());
-                let query: Arc<dyn crate::SessionRuntimeQueryPort> = crate::session_runtime_port::TestSessionPortAdapter::new(Arc::clone(&store));
+                let query: Arc<dyn crate::SessionRuntimeQueryPort> =
+                    crate::session_runtime_port::TestSessionPortAdapter::new(Arc::clone(&store));
                 assert!(slot.set(query).is_ok());
-                let cold = ExecutionCommitService::new(Arc::clone(services.event_store())).with_session_query_slot(slot);
-                assert!(matches!(cold.inspect_execution_effect(&ticket).unwrap(), ExecutionEffectState::Completed(_)));
-                let mut forged = result.clone(); forged.result_ref = Some(format!("session:{}:physical:1:sha256:{}", ingress.session_id, "0".repeat(64)));
-                assert!(cold.validate_cold_provider_cancellation(&ticket, &forged).is_err());
-                let mut foreign = ticket.clone(); foreign.attempt += 1;
-                assert!(!matches!(cold.inspect_execution_effect(&foreign), Ok(ExecutionEffectState::Completed(_))));
+                let cold = ExecutionCommitService::new(Arc::clone(services.event_store()))
+                    .with_session_query_slot(slot);
+                assert!(matches!(
+                    cold.inspect_execution_effect(&ticket).unwrap(),
+                    ExecutionEffectState::Completed(_)
+                ));
+                let mut forged = result.clone();
+                forged.result_ref = Some(format!(
+                    "session:{}:physical:1:sha256:{}",
+                    ingress.session_id,
+                    "0".repeat(64)
+                ));
+                assert!(cold
+                    .validate_cold_provider_cancellation(&ticket, &forged)
+                    .is_err());
+                let mut foreign = ticket.clone();
+                foreign.attempt += 1;
+                assert!(!matches!(
+                    cold.inspect_execution_effect(&foreign),
+                    Ok(ExecutionEffectState::Completed(_))
+                ));
             }
             assert_eq!(
                 delivered.load(Ordering::SeqCst),
@@ -5590,7 +5886,13 @@ mod tests {
             }
             Ok(())
         }
-        async fn persist_outcome(&self, _: &super::ProviderRequestEvidenceContext, _: super::ProviderAttemptOutcomeEvidence) -> Result<(), crate::RuntimeError> { Ok(()) }
+        async fn persist_outcome(
+            &self,
+            _: &super::ProviderRequestEvidenceContext,
+            _: super::ProviderAttemptOutcomeEvidence,
+        ) -> Result<(), crate::RuntimeError> {
+            Ok(())
+        }
     }
 
     fn step_wire_fixture(
@@ -5620,11 +5922,29 @@ mod tests {
         );
         let host = tools::ToolHost::builtin("wire-fixture", workspace);
         let lease = host.pin_snapshot();
-        let definitions = lease.snapshot().catalog.definitions(None).into_iter().filter(|definition| definition.name == "read_file")
-            .map(|definition| ToolDefinition { name: definition.name, description: definition.description, input_schema: definition.input_schema }).collect();
-        let mut client = ProviderRuntimeClient::new(registry, "fixture-model".into(), definitions).unwrap();
+        let definitions = lease
+            .snapshot()
+            .catalog
+            .definitions(None)
+            .into_iter()
+            .filter(|definition| definition.name == "read_file")
+            .map(|definition| ToolDefinition {
+                name: definition.name,
+                description: definition.description,
+                input_schema: definition.input_schema,
+            })
+            .collect();
+        let mut client =
+            ProviderRuntimeClient::new(registry, "fixture-model".into(), definitions).unwrap();
         client.configure_tool_exposure(exposure(&["read_file"], &[], 1));
-        let budget = crate::context_ledger::RequestBudgetReport::for_attempt("fixture-model", 32_768, 4_096, 0, 0, 0);
+        let budget = crate::context_ledger::RequestBudgetReport::for_attempt(
+            "fixture-model",
+            32_768,
+            4_096,
+            0,
+            0,
+            0,
+        );
         let mut request = ApiRequest {
             bound_step: None,
             prompt: PromptAssembly::new(vec!["fixture system".into()]),
@@ -5632,25 +5952,50 @@ mod tests {
             model: "fixture-model".into(),
             reasoning_effort_override: None,
             request_compiler_cache_hit: false,
+            prepared_request_audit: None,
             budget: budget.clone(),
             preparation: Default::default(),
             provider_evidence_context: Some(super::ProviderRequestEvidenceContext {
-            graph_owner: None,
+                graph_owner: None,
                 session_id: "wire-session".into(),
                 execution_id: "wire-execution".into(),
                 turn_id: "wire-turn".into(),
                 request_sequence: 1,
                 request_compiler_cache_hit: false,
+                prepared_request_audit: None,
                 budget,
                 attempt: 1,
             }),
         };
-        let step = crate::step_snapshot::BoundStep::bind(harness_contract::step::StepIdentity {
-            step_id: "wire-step".into(), session_id: "wire-session".into(), turn_id: "wire-turn".into(), execution_id: Some("wire-execution".into()),
-            actor_ref: None, run_ref: None, attempt: Some(1), epoch: None, goal_ref: None, program_ref: None, task_ref: None,
-            build_ref: "isolated-wire-fixture".into(),
-        }, lease, &client.step_tool_definitions().unwrap(), &json!({}), &crate::step_snapshot::request_material(&request),
-            BTreeMap::from([("provider_registry".into(), client.context_inventory().provider_registry_revision.to_string())]), i64::MAX).unwrap();
+        let step = crate::step_snapshot::BoundStep::bind(
+            harness_contract::step::StepIdentity {
+                step_id: "wire-step".into(),
+                session_id: "wire-session".into(),
+                turn_id: "wire-turn".into(),
+                execution_id: Some("wire-execution".into()),
+                actor_ref: None,
+                run_ref: None,
+                attempt: Some(1),
+                epoch: None,
+                goal_ref: None,
+                program_ref: None,
+                task_ref: None,
+                build_ref: "isolated-wire-fixture".into(),
+            },
+            lease,
+            &client.step_tool_definitions().unwrap(),
+            &json!({}),
+            &crate::step_snapshot::request_material(&request),
+            BTreeMap::from([(
+                "provider_registry".into(),
+                client
+                    .context_inventory()
+                    .provider_registry_revision
+                    .to_string(),
+            )]),
+            i64::MAX,
+        )
+        .unwrap();
         request.bound_step = Some(Arc::new(step));
         (client, request)
     }
@@ -6126,15 +6471,29 @@ mod tests {
     #[tokio::test]
     async fn provider_config_effort_reaches_actual_wire_and_follows_selected_model() {
         let workspace = tempfile::tempdir().unwrap();
-        let (mut root, mut request) = step_wire_fixture("http://127.0.0.1:1/v1".into(), workspace.path());
+        let (mut root, mut request) =
+            step_wire_fixture("http://127.0.0.1:1/v1".into(), workspace.path());
         let prior_snapshot = root.registry.pin();
-        let (prior_entry, prior_message) = root.prepare_message_request(&request, &prior_snapshot).unwrap();
-        assert!(prior_entry.client.wire_request(&prior_message).unwrap().body.get("reasoning_effort").is_none());
+        let (prior_entry, prior_message) = root
+            .prepare_message_request(&request, &prior_snapshot)
+            .unwrap();
+        assert!(prior_entry
+            .client
+            .wire_request(&prior_message)
+            .unwrap()
+            .body
+            .get("reasoning_effort")
+            .is_none());
         std::fs::write(workspace.path().join("config.yaml"),
             "model: fixture-model\nproviders:\n  fixture:\n    base_url: http://127.0.0.1:1/v1\n    api_key: fixture-secret\n    protocol: completions\n    models: [fixture-model]\n    reasoning_effort: high\n").unwrap();
-        let config = crate::ConfigLoader::new(workspace.path(), workspace.path()).load().unwrap();
+        let config = crate::ConfigLoader::new(workspace.path(), workspace.path())
+            .load()
+            .unwrap();
         let mut providers = config.providers().clone();
-        assert_eq!(providers.providers["fixture"].reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(
+            providers.providers["fixture"].reasoning_effort.as_deref(),
+            Some("high")
+        );
         let mut other = providers.providers["fixture"].clone();
         other.name = "other".into();
         other.models = vec!["other-model".into()];
@@ -6142,29 +6501,70 @@ mod tests {
         providers.providers.insert("other".into(), other);
         root.registry.replace(providers).unwrap();
         let snapshot = root.registry.pin();
-        let (old_entry, old_message) = root.prepare_message_request(&request, &prior_snapshot).unwrap();
-        assert!(old_entry.client.wire_request(&old_message).unwrap().body.get("reasoning_effort").is_none());
+        let (old_entry, old_message) = root
+            .prepare_message_request(&request, &prior_snapshot)
+            .unwrap();
+        assert!(old_entry
+            .client
+            .wire_request(&old_message)
+            .unwrap()
+            .body
+            .get("reasoning_effort")
+            .is_none());
         let (entry, message) = root.prepare_message_request(&request, &snapshot).unwrap();
-        assert_eq!(entry.client.wire_request(&message).unwrap().body["reasoning_effort"], "high");
-        let control = root.prepare_control_analysis("fixture-model", "system", "input", 64).await.unwrap();
+        assert_eq!(
+            entry.client.wire_request(&message).unwrap().body["reasoning_effort"],
+            "high"
+        );
+        let control = root
+            .prepare_control_analysis("fixture-model", "system", "input", 64)
+            .await
+            .unwrap();
         assert_eq!(control.wire.wire_request().body["reasoning_effort"], "high");
-        let member = ProviderRuntimeClient::new(Arc::clone(&root.registry), "fixture-model".into(), Vec::new()).unwrap();
+        let member = ProviderRuntimeClient::new(
+            Arc::clone(&root.registry),
+            "fixture-model".into(),
+            Vec::new(),
+        )
+        .unwrap();
         let (entry, message) = member.prepare_message_request(&request, &snapshot).unwrap();
-        assert_eq!(entry.client.wire_request(&message).unwrap().body["reasoning_effort"], "high");
+        assert_eq!(
+            entry.client.wire_request(&message).unwrap().body["reasoning_effort"],
+            "high"
+        );
         request.model = "other-model".into();
         let (entry, message) = root.prepare_message_request(&request, &snapshot).unwrap();
-        assert!(entry.client.wire_request(&message).unwrap().body.get("reasoning_effort").is_none());
-        assert_eq!(request_reasoning_effort("fixture-model", &["openai_compat_enable_thinking".into()], Some("none".into()), Some("high".into())).as_deref(), Some("none"));
+        assert!(entry
+            .client
+            .wire_request(&message)
+            .unwrap()
+            .body
+            .get("reasoning_effort")
+            .is_none());
+        assert_eq!(
+            request_reasoning_effort(
+                "fixture-model",
+                &["openai_compat_enable_thinking".into()],
+                Some("none".into()),
+                Some("high".into())
+            )
+            .as_deref(),
+            Some("none")
+        );
         root.set_reasoning_effort(Some("medium".into()));
         request.model = "fixture-model".into();
         let (entry, message) = root.prepare_message_request(&request, &snapshot).unwrap();
-        assert_eq!(entry.client.wire_request(&message).unwrap().body["reasoning_effort"], "medium");
+        assert_eq!(
+            entry.client.wire_request(&message).unwrap().body["reasoning_effort"],
+            "medium"
+        );
     }
 
     #[tokio::test]
     async fn wire_budget_preview_preserves_required_choice_and_counts_the_actual_adapter_body() {
         let workspace = tempfile::tempdir().unwrap();
-        let (mut client, mut request) = step_wire_fixture("http://127.0.0.1:1/v1".into(), workspace.path());
+        let (mut client, mut request) =
+            step_wire_fixture("http://127.0.0.1:1/v1".into(), workspace.path());
         request.budget.set_context_window_source("configured");
         request.budget.compiled_provider_registry_revision = Some(client.registry.revision());
         client.configure_tool_choice(true, Some("read_file".into()));
@@ -6424,7 +6824,10 @@ mod tests {
                 let count = socket.read(&mut buffer).await.unwrap();
                 assert!(count > 0 && request_bytes.len() < 1024 * 1024);
                 request_bytes.extend_from_slice(&buffer[..count]);
-                if let Some(offset) = request_bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                if let Some(offset) = request_bytes
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                {
                     let headers = String::from_utf8_lossy(&request_bytes[..offset]);
                     let length = headers
                         .lines()
@@ -6444,16 +6847,24 @@ mod tests {
             body
         });
         let workspace = tempfile::tempdir().unwrap();
-        let (mut client, mut request) = step_wire_fixture(format!("http://{address}/v1"), workspace.path());
+        let (mut client, mut request) =
+            step_wire_fixture(format!("http://{address}/v1"), workspace.path());
         request.budget.set_context_window_source("configured");
         let skill_source = bind_skill_fixture(&client, &mut request);
         client.prepare_request_budget(&mut request).await.unwrap();
         let budget_input = request.budget.rendered_input_tokens;
         let snapshot = request.bound_step.as_ref().unwrap().snapshot().clone();
         client.configure_provider_wire_evidence(Some(recorder.clone()));
-        let events = tokio::time::timeout(std::time::Duration::from_secs(5), client.stream(request).collect::<Vec<_>>()).await.unwrap();
+        let events = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.stream(request).collect::<Vec<_>>(),
+        )
+        .await
+        .unwrap();
         assert!(events.iter().all(Result::is_ok), "{events:?}");
-        assert!(events.iter().any(|event| matches!(event, Ok(AssistantEvent::MessageStop))));
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, Ok(AssistantEvent::MessageStop))));
         let sent_body = fixture.await.unwrap();
         assert!(String::from_utf8_lossy(&sent_body).contains("ORIGINAL_APPROVED_WIRE_SKILL"));
         assert!(
@@ -6475,8 +6886,17 @@ mod tests {
         let render = records[0].step_render.as_ref().unwrap();
         assert_eq!(render.step_id, snapshot.identity.step_id);
         assert_eq!(render.catalog_digest, snapshot.catalog_digest);
-        assert_eq!(render.render_digest, harness_contract::step::canonical_digest("provider-wire-render", &serde_json::to_value(&records[0].wire_request).unwrap()).unwrap());
-        assert!(!serde_json::to_string(&records[0]).unwrap().contains("fixture-secret"));
+        assert_eq!(
+            render.render_digest,
+            harness_contract::step::canonical_digest(
+                "provider-wire-render",
+                &serde_json::to_value(&records[0].wire_request).unwrap()
+            )
+            .unwrap()
+        );
+        assert!(!serde_json::to_string(&records[0])
+            .unwrap()
+            .contains("fixture-secret"));
         assert_eq!(client.transport_pool.stats().in_flight, 0);
         assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
@@ -6486,14 +6906,33 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        for condition in ["missing_writer", "wrong_session", "persist_failed", "changed_request", "stale_registry"] {
-            let (mut client, mut request) = step_wire_fixture(format!("http://{address}/v1"), workspace.path());
+        for condition in [
+            "missing_writer",
+            "wrong_session",
+            "persist_failed",
+            "changed_request",
+            "stale_registry",
+        ] {
+            let (mut client, mut request) =
+                step_wire_fixture(format!("http://{address}/v1"), workspace.path());
             request.budget.set_context_window_source("configured");
             let recorder = Arc::new(StepWireRecorder::default());
-            if condition != "missing_writer" { client.configure_provider_wire_evidence(Some(recorder.clone())); }
-            if condition == "wrong_session" { request.provider_evidence_context.as_mut().unwrap().session_id = "other-session".into(); }
-            if condition == "persist_failed" { recorder.refuse.store(true, Ordering::SeqCst); }
-            if condition == "changed_request" { request.prompt = PromptAssembly::new(vec!["changed system".into()]); }
+            if condition != "missing_writer" {
+                client.configure_provider_wire_evidence(Some(recorder.clone()));
+            }
+            if condition == "wrong_session" {
+                request
+                    .provider_evidence_context
+                    .as_mut()
+                    .unwrap()
+                    .session_id = "other-session".into();
+            }
+            if condition == "persist_failed" {
+                recorder.refuse.store(true, Ordering::SeqCst);
+            }
+            if condition == "changed_request" {
+                request.prompt = PromptAssembly::new(vec!["changed system".into()]);
+            }
             if condition == "stale_registry" {
                 let step = request.bound_step.as_ref().unwrap();
                 let mut snapshot = step.snapshot().clone();
@@ -6513,7 +6952,12 @@ mod tests {
                     .unwrap(),
                 ));
             }
-            let events = tokio::time::timeout(std::time::Duration::from_secs(2), client.stream(request).collect::<Vec<_>>()).await.unwrap();
+            let events = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                client.stream(request).collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap();
             assert!(events.iter().any(Result::is_err), "{condition}: {events:?}");
             assert_eq!(recorder.records.lock().unwrap().len(), 0, "{condition}");
             assert_eq!(
@@ -6523,7 +6967,11 @@ mod tests {
             );
             assert_eq!(client.transport_pool.stats().in_flight, 0);
         }
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept()).await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 
@@ -6972,6 +7420,7 @@ mod tests {
             turn_id: "turn-1".to_string(),
             request_sequence: 1,
             request_compiler_cache_hit: false,
+            prepared_request_audit: None,
             budget: crate::context_ledger::RequestBudgetReport::for_attempt(
                 "model", 8_192, 1_024, 0, 0, 1,
             ),
@@ -6981,7 +7430,7 @@ mod tests {
         assert_eq!(provider_attempt(None), 1);
         assert_eq!(
             provider_attempt(Some(&super::ProviderRequestEvidenceContext {
-            graph_owner: None,
+                graph_owner: None,
                 attempt: 0,
                 ..context
             })),
@@ -7060,6 +7509,7 @@ mod tests {
             model: "qwen3.8-max".to_string(),
             reasoning_effort_override: None,
             request_compiler_cache_hit: false,
+            prepared_request_audit: None,
             budget: crate::context_ledger::RequestBudgetReport::for_attempt(
                 "qwen3.8-max",
                 32_768,
@@ -7152,6 +7602,7 @@ mod tests {
             model: "qwen3.8-max".to_string(),
             reasoning_effort_override: None,
             request_compiler_cache_hit: false,
+            prepared_request_audit: None,
             budget: crate::context_ledger::RequestBudgetReport::for_attempt(
                 "qwen3.8-max",
                 32_768,
@@ -7260,14 +7711,15 @@ mod tests {
         let read_overlay = delegated.compiled_tool_schema();
         delegated.configure_tool_exposure(exposure(&[], &[], 2));
         let terminal_overlay = delegated.compiled_tool_schema();
-        assert_eq!(read_overlay.inventory.tool_count, 2);
-        assert_eq!(terminal_overlay.inventory.tool_count, 2);
-        assert_eq!(
+        assert_eq!(read_overlay.inventory.tool_count, 1);
+        assert_eq!(terminal_overlay.inventory.tool_count, 0);
+        assert_ne!(
             read_overlay.inventory.schema_fingerprint,
-            terminal_overlay.inventory.schema_fingerprint
+            terminal_overlay.inventory.schema_fingerprint,
+            "the adapter never bypasses the single resolver with a stable full catalog"
         );
-        assert_eq!(delegated.tool_schema_cache_stats().compilations, 1);
-        assert_eq!(delegated.tool_schema_cache_stats().cache_hits, 1);
+        assert_eq!(delegated.tool_schema_cache_stats().compilations, 2);
+        assert_eq!(delegated.tool_schema_cache_stats().cache_hits, 0);
     }
 
     #[test]

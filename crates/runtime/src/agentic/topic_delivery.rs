@@ -48,7 +48,9 @@ pub(crate) fn prepare(
         crate::ContextRole::Evidence,
         content,
     );
-    item.authority = crate::ContextAuthority::Tool;
+    // Authorized Topic metadata is a peer/protocol source, not a Tool
+    // observation. Entry ids remain explicit source refs for state_inspect.
+    item.authority = crate::ContextAuthority::Agent;
     item.visibility = crate::ContextVisibility::Private;
     item.evidence = page
         .entries

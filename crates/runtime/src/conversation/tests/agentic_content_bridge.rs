@@ -41,7 +41,11 @@ async fn current_program_evidence_survives_allocator_and_reaches_provider_reques
     program.revision = 1;
     let finding = "CURRENT_AGENT_FINDING: gateway consumes the leaf contract";
     retain_agentic_program_checkpoint(&mut persistent, &program, finding.into());
-    assert!(matches!(persistent.as_slice(), [item] if item.id == "agentic-program-checkpoint:program:continuity" && item.content == finding && item.source_version.as_deref() == Some("1")));
+    assert!(matches!(persistent.as_slice(), [item] if item.id == "agentic-program-checkpoint:program:continuity"
+        && item.content == finding
+        && item.authority == ContextAuthority::System
+        && item.evidence == vec!["program_revision:1".to_string()]
+        && item.source_version.as_deref() == Some("1")));
 
 }
 

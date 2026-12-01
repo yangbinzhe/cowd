@@ -12,6 +12,8 @@ use base64::Engine;
 use fact_kernel::FactExtractionTokenUsage;
 use tokio::sync::RwLock;
 
+#[path = "context_artifact_first.rs"]
+mod context_artifact_first;
 #[path = "context_plane.rs"]
 mod context_plane;
 #[path = "evidence_terminal_plane.rs"]
@@ -1357,6 +1359,8 @@ pub struct ApiRequest {
     /// Whether Runtime reused a previously compiled immutable request basis.
     /// This is diagnostic metadata only and is never serialized to Provider.
     pub request_compiler_cache_hit: bool,
+    /// Canonical model-visible request identity; never serialized to Provider.
+    pub prepared_request_audit: Option<crate::PreparedRequestAudit>,
     /// Request-local capacity contract used for diagnostics and ledger
     /// reconciliation. Provider must not mutate routing or budget ownership.
     pub budget: crate::context_ledger::RequestBudgetReport,
@@ -1365,7 +1369,7 @@ pub struct ApiRequest {
     pub provider_evidence_context: Option<crate::ProviderRequestEvidenceContext>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProviderContextInventory {
     pub tool_count: usize,
     pub tool_schema_tokens: u64,
@@ -1373,6 +1377,8 @@ pub struct ProviderContextInventory {
     pub exposure_revision: u64,
     pub schema_fingerprint: u64,
     pub provider_registry_revision: u64,
+    /// Bound by the single exposure resolver before request compilation.
+    pub intent: Option<crate::request_compiler::PreparedRequestContract>,
 }
 
 /// Streamed events emitted while processing a single assistant turn.
@@ -6121,12 +6127,13 @@ fn provider_wire_evidence_payload(
     evidence: &crate::ProviderWireEvidence,
 ) -> Result<Vec<u8>, RuntimeError> {
     serde_json::to_vec(&serde_json::json!({
-        "schema_version": 4,
+        "schema_version": 5,
         "session_id": context.session_id,
         "execution_id": context.execution_id,
         "turn_id": context.turn_id,
         "request_sequence": context.request_sequence,
         "request_compiler_cache_hit": context.request_compiler_cache_hit,
+        "prepared_request": context.prepared_request_audit,
         "budget": context.budget,
         "provider_request": evidence,
     }))
@@ -6757,7 +6764,28 @@ impl<C: ApiClient, T: ToolExecutor> ConversationRuntime<C, T> {
     }
 }
 
-impl<C: ApiClient, T> ConversationRuntime<C, T> {
+impl<C: ApiClient, T: ToolExecutor> ConversationRuntime<C, T> {
+    #[must_use]
+    pub fn intent_profile(&self) -> crate::context_tool_exposure::IntentProfile {
+        self.intent_profile.clone()
+    }
+
+    /// Explicit admission is the only way to replace the mission/turn profile.
+    /// Once a turn strategy exists its identity is immutable.
+    pub fn admit_intent_profile(
+        &mut self,
+        profile: crate::context_tool_exposure::IntentProfile,
+    ) -> Result<(), RuntimeError> {
+        profile.validate().map_err(RuntimeError::new)?;
+        if self.active_turn_strategy().is_some() {
+            return Err(RuntimeError::new(
+                "intent profile cannot change after turn admission",
+            ));
+        }
+        self.intent_profile = profile;
+        Ok(())
+    }
+
     pub fn install_provider_cancellation_control(
         &mut self,
         control: Option<Arc<crate::execution_core::services::TurnCancellationControl>>,
@@ -6977,6 +7005,12 @@ pub struct ConversationRuntime<C, T> {
     /// graph compilation; every later checkpoint reads or revises this state.
     active_turn_strategy:
         std::sync::Mutex<Option<crate::execution_core::TurnStrategyDecisionState>>,
+    /// Immutable mission/turn intent, admitted before the first model request.
+    /// Retry, Provider fallback and compaction only borrow this value.
+    intent_profile: crate::context_tool_exposure::IntentProfile,
+    /// Provider failure degrades this turn to SerialReadOnlyMinimal. It never
+    /// changes the intent profile and is reset only by a new turn entrance.
+    provider_fallback_active: AtomicBool,
     /// Revisioned tool set visible to the next provider request.
     tool_exposure_state: std::sync::Mutex<Option<ToolExposureState>>,
     /// Turn-local Tool exposure evidence and provider-account circuit state.
@@ -7122,7 +7156,7 @@ where
     type Receipt = (ConversationMessage, Option<String>);
 
     fn local_ceiling(&self) -> usize {
-        crate::governed_tool_plan::default_parallel_tool_concurrency()
+        self.runtime.effective_tool_concurrency_ceiling()
     }
 
     fn precompleted(

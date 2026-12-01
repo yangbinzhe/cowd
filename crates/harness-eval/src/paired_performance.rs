@@ -365,6 +365,7 @@ impl<'a> EndpointRunner<'a> {
 
         let mut first_surface_delta = None;
         let mut first_durable_assistant_ms = None;
+        let mut last_assistant_body_sequence = None;
         let mut message_observer = crate::live_scenario_observer::LiveScenarioObserver::default();
         loop {
             if let Err(error) = actor.maintain_receipt_authority() {
@@ -378,12 +379,38 @@ impl<'a> EndpointRunner<'a> {
             {
                 return failed_sample(self.label, pair_index, "poll_messages", error);
             }
-            if first_durable_assistant_ms.is_none()
-                && message_observer
-                    .assistant_message()
-                    .is_some_and(|message| !message_text(&message).trim().is_empty())
-            {
-                first_durable_assistant_ms = Some(started.elapsed().as_millis() as u64);
+            if first_durable_assistant_ms.is_none() {
+                if let Some(receipt) = message_observer.assistant_message() {
+                    let sequence = receipt.get("sequence").and_then(Value::as_u64);
+                    if sequence.is_some() && sequence != last_assistant_body_sequence {
+                        let sequence = sequence.unwrap_or_default();
+                        let path = message_observer.message_body_path(&session_id, sequence);
+                        let response = match self.get_before(&path, deadline) {
+                            Ok(response) => response,
+                            Err(error) => {
+                                return failed_sample(
+                                    &self.label,
+                                    pair_index,
+                                    "read_assistant_body",
+                                    error,
+                                )
+                            }
+                        };
+                        last_assistant_body_sequence = Some(sequence);
+                        let has_text = response
+                            .get("messages")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .find(|message| {
+                                message.get("sequence").and_then(Value::as_u64) == Some(sequence)
+                            })
+                            .is_some_and(|message| !message_text(message).trim().is_empty());
+                        if has_text {
+                            first_durable_assistant_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                    }
+                }
             }
             let projection = match self
                 .get_before(&format!("/api/runtime/executions/{execution_id}"), deadline)
@@ -528,26 +555,53 @@ impl<'a> EndpointRunner<'a> {
         deadline: Instant,
     ) -> Result<Value, String> {
         let mut observer = crate::live_scenario_observer::LiveScenarioObserver::default();
+        let timeline_bodies = crate::live_scenario_runner::TimelineBodies::default();
         for _ in 0..crate::live_scenario_observer::MAX_DRAIN_PAGES_PER_PROBE {
             let remaining = deadline
                 .checked_duration_since(Instant::now())
                 .filter(|remaining| !remaining.is_zero())
                 .ok_or_else(|| "provider evidence observation deadline exceeded".to_string())?;
             let path = observer.timeline_path(session_id);
-            let response = self
+            let mut response = self
                 .client
                 .get(format!("{}{}", self.base_url, path))
                 .timeout(remaining)
                 .send()
                 .map_err(|_| "provider evidence observation transport failed".to_string())
                 .and_then(response_json);
+            if let Ok(page) = response.as_mut() {
+                crate::live_scenario_runner::hydrate_timeline_page_with(
+                    session_id,
+                    page,
+                    &timeline_bodies,
+                    |exact_path| {
+                        let remaining = deadline
+                            .checked_duration_since(Instant::now())
+                            .filter(|remaining| !remaining.is_zero())
+                            .ok_or_else(|| {
+                                "provider evidence observation deadline exceeded".to_string()
+                            })?;
+                        self.client
+                            .get(format!("{}{}", self.base_url, exact_path))
+                            .timeout(remaining)
+                            .send()
+                            .map_err(|_| {
+                                "provider evidence exact-body transport failed".to_string()
+                            })
+                            .and_then(response_json)
+                    },
+                )?;
+            }
             if usage_page_drained(
                 &mut observer,
                 &path,
                 &response,
                 started.elapsed().as_millis() as u64,
             )? {
-                let timeline = observer.timeline();
+                let timeline = crate::live_scenario_runner::materialized_timeline_with(
+                    &observer.timeline(),
+                    &timeline_bodies,
+                );
                 let execution_id = projection
                     .get("execution_id")
                     .and_then(Value::as_str)
@@ -990,13 +1044,25 @@ mod tests {
     #[test]
     fn later_timeline_page_error_cannot_certify_a_successful_prefix() {
         let mut observer = crate::live_scenario_observer::LiveScenarioObserver::default();
-        let first = Ok(json!({"events":[{
-            "source":"runtime_lifecycle","stream_id":"session:test","sequence":0,"commit_cursor":1,"transaction_index":0,
+        let mut first = Ok(json!({"events":[{
+            "event_id":"event-1","source":"runtime_lifecycle","stream_id":"session:test","sequence":0,"commit_cursor":1,"transaction_index":0,
             "kind":"context.provider_attempt_outcome","payload":{"request_id":"original","usage_status":"known","cache_dimensions_status":"known","terminal_status":"completed","usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}
         }],"next_cursor":"v2:1:1:0","has_more":true}));
+        let timeline_bodies = crate::live_scenario_runner::TimelineBodies::default();
+        crate::live_scenario_runner::hydrate_timeline_page_with(
+            "test",
+            first.as_mut().unwrap(),
+            &timeline_bodies,
+            |_| -> Result<Value, String> { panic!("inline body must not require an exact read") },
+        )
+        .unwrap();
         assert!(!usage_page_drained(&mut observer, "/timeline", &first, 1).unwrap());
-        let prefix = crate::live_scenario_runner::scenario_metrics(
+        let timeline = crate::live_scenario_runner::materialized_timeline_with(
             &observer.timeline(),
+            &timeline_bodies,
+        );
+        let prefix = crate::live_scenario_runner::scenario_metrics(
+            &timeline,
             &[],
             None,
             Duration::from_secs(1),

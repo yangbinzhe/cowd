@@ -903,7 +903,7 @@ impl crate::GovernedToolExecutionContext for HostGovernedToolContext<'_> {
     type Receipt = HostGovernedReceipt;
 
     fn local_ceiling(&self) -> usize {
-        crate::governed_tool_plan::default_parallel_tool_concurrency()
+        self.local_ceiling
     }
 
     fn try_admit<'a>(
@@ -1516,6 +1516,7 @@ pub(super) async fn execute_governed_runtime_tool_batch(
     prepared_effects: Option<&HashMap<String, crate::conversation::PreparedCallEffect>>,
     prepared_requests: Option<&HashMap<String, crate::RuntimeToolExecutionRequest>>,
     strategy_gate: Option<&dyn HostOriginalStrategyGate>,
+    local_ceiling: usize,
 ) -> Result<GovernedToolBatchResult, String> {
     let mut refused_before_dispatch = Vec::new();
     let compilation = match compilation {
@@ -1719,6 +1720,7 @@ pub(super) async fn execute_governed_runtime_tool_batch(
         original_replays: Some(original_replays),
         idempotency_keys: None,
         invocations: Arc::clone(&invocations),
+        local_ceiling,
     };
     let report = crate::GovernedToolExecutor.execute(&plan, &context).await;
     let max_concurrency_observed = report.max_active;
